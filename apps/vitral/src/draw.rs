@@ -56,6 +56,8 @@ pub struct MediaView<'a> {
     pub art: Option<&'a ID2D1Bitmap1>,
     pub art_px: f32,
     pub accent: [f32; 3],
+    /// Linha da letra cantada agora (se houver letra sincronizada).
+    pub line: Option<&'a str>,
 }
 
 /// Posições dos elementos da ilha aberta com música (px).
@@ -70,6 +72,7 @@ pub struct MediaLayout {
     pub prev: D2D_RECT_F,
     pub play: D2D_RECT_F,
     pub next: D2D_RECT_F,
+    pub lyric: D2D_RECT_F,
 }
 
 pub fn media_layout(shape: ShapeRect, scale: f32) -> MediaLayout {
@@ -95,6 +98,7 @@ pub fn media_layout(shape: ShapeRect, scale: f32) -> MediaLayout {
         prev: rect(cx - b * 1.5 - s(12.0), cy - b * 0.5, b, b),
         play: rect(cx - b * 0.5, cy - b * 0.5, b, b),
         next: rect(cx + b * 0.5 + s(12.0), cy - b * 0.5, b, b),
+        lyric: rect(x + pad, cy + b * 0.5 + s(6.0), w - 2.0 * pad, s(24.0)),
     }
 }
 
@@ -153,7 +157,12 @@ fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     let tw = right - c.s(22.0) - tx;
     if tw > 10.0 {
         c.white(0.9);
-        let label = if m.info.artist.is_empty() { m.info.title.clone() } else { format!("{} · {}", m.info.title, m.info.artist) };
+        let label = match m.line {
+            Some(l) if !l.is_empty() => l.to_string(),
+            Some(_) => "♪".to_string(),
+            None if m.info.artist.is_empty() => m.info.title.clone(),
+            None => format!("{} · {}", m.info.title, m.info.artist),
+        };
         text::draw(c.d2d, &c.fonts.body, c.brush, &label, rect(tx, shape.y, tw, shape.h));
     }
     indicators(c, island, shape);
@@ -199,6 +208,13 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     btn(l.prev, glyph::PREV, m.info.can_prev, false);
     btn(l.play, if m.info.playing { glyph::PAUSE } else { glyph::PLAY }, true, true);
     btn(l.next, glyph::NEXT, m.info.can_next, false);
+
+    // Letra: linha atual, centralizada, na cor da capa.
+    if let Some(line) = m.line {
+        c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
+        let t = if line.is_empty() { "♪" } else { line };
+        text::draw(c.d2d, &c.fonts.lyric, c.brush, t, l.lyric);
+    }
 }
 
 /// Desenha o conteúdo do estado atual da ilha.

@@ -60,6 +60,8 @@ pub struct Island {
     pub popup: Option<(Popup, Instant)>,
     /// Há mídia para mostrar e se ela está tocando.
     pub has_media: bool,
+    /// A música atual tem letra sincronizada (a ilha aberta ganha uma linha a mais).
+    pub has_lyrics: bool,
     pub media_playing: bool,
     /// Quando a música pausou (a ilha continua compacta por um tempo, sem piscar).
     paused_at: Option<Instant>,
@@ -70,12 +72,14 @@ pub struct Island {
     pub mic: bool,
 }
 
-fn size_of(kind: Kind, has_media: bool, indicators: u32) -> (f32, f32) {
+fn size_of(kind: Kind, has_media: bool, lyrics: bool, indicators: u32) -> (f32, f32) {
     let extra = indicators as f32 * 22.0;
     match kind {
         Kind::Idle => (120.0 + extra, 30.0),
+        Kind::Compact if lyrics => (320.0 + extra, 34.0),
         Kind::Compact => (230.0 + extra, 34.0),
         Kind::Popup => (320.0, 50.0),
+        Kind::Expanded if has_media && lyrics => (440.0, 228.0),
         Kind::Expanded if has_media => (440.0, 192.0),
         Kind::Expanded => (320.0, 78.0),
     }
@@ -83,7 +87,7 @@ fn size_of(kind: Kind, has_media: bool, indicators: u32) -> (f32, f32) {
 
 impl Island {
     pub fn new() -> Self {
-        let (w, h) = size_of(Kind::Idle, false, 0);
+        let (w, h) = size_of(Kind::Idle, false, false, 0);
         Self {
             w: Spring::new(w, 0.42, 0.78).with_epsilon(0.05),
             h: Spring::new(h, 0.42, 0.82).with_epsilon(0.05),
@@ -93,6 +97,7 @@ impl Island {
             hover_since: None,
             popup: None,
             has_media: false,
+            has_lyrics: false,
             media_playing: false,
             paused_at: None,
             agent_busy: false,
@@ -181,7 +186,7 @@ impl Island {
             }
         }
         let kind = self.wanted_kind(now);
-        let (tw, th) = size_of(kind, self.has_media, self.indicators());
+        let (tw, th) = size_of(kind, self.has_media, self.has_lyrics, self.indicators());
         let changed = kind != self.kind || tw != self.w.target || th != self.h.target;
         if kind != self.kind {
             self.kind = kind;

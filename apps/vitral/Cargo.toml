@@ -17,3 +17,4 @@ vitral-glass.workspace = true
 vitral-ui.workspace = true
 vitral-media.workspace = true
 vitral-system.workspace = true
+vitral-lyrics.workspace = true

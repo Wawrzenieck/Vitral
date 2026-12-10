@@ -33,6 +33,8 @@ use vitral_core::process_stats;
 use vitral_glass::capture::{BackendKind, Capture};
 use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect, WM_APP_CAPTURE};
 use vitral_media::{Artwork, Command, Media, MediaInfo, WM_APP_MEDIA};
+use vitral_core::settings::Settings;
+use vitral_lyrics::{Lyrics, Track, WM_APP_LYRICS};
 use vitral_render::{Gpu, Surface};
 use vitral_system::privacy::PrivacyWatcher;
 use vitral_system::volume::VolumeWatcher;
@@ -57,6 +59,7 @@ const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
 const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
+const CMD_LYRICS: usize = 113;
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
@@ -92,6 +95,13 @@ pub struct App {
     volume: Option<VolumeWatcher>,
     privacy: Option<PrivacyWatcher>,
     media_info: Option<MediaInfo>,
+    settings: Settings,
+    lyrics_on: bool,
+    lyrics: Option<Arc<Lyrics>>,
+    lyrics_req: Option<vitral_lyrics::Request>,
+    lyrics_seq: usize,
+    /// Música para a qual a letra já foi pedida (título, artista, álbum).
+    lyrics_for: Option<(String, String, String)>,
     media_art: Option<Arc<Artwork>>,
     cursor: Option<(f32, f32)>,
     tracking: bool,
@@ -185,12 +195,19 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             }
         }
 
+        let settings = Settings::load();
         let app = Box::new(App {
             hwnd,
             hmon,
             backend: opts.backend.unwrap_or_else(BackendKind::auto),
-            quality: opts.quality,
-            print_visible: opts.prints,
+            quality: if opts.quality_set { opts.quality } else { settings.get("qualidade").and_then(Quality::from_label).unwrap_or(opts.quality) },
+            print_visible: opts.prints || settings.get_bool("aparecer_nos_prints", false),
+            lyrics_on: settings.get_bool("letras", true),
+            settings,
+            lyrics: None,
+            lyrics_req: None,
+            lyrics_seq: 0,
+            lyrics_for: None,
             opts,
             gfx: None,
             capture: None,
@@ -228,7 +245,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             log::error!("falha ao iniciar a parte gráfica: {e}");
             return 1;
         }
-        app.media = Some(Media::start(hwnd));
+        if !app.opts.demo.as_deref().is_some_and(|d| d.starts_with("musica")) {
+            app.media = Some(Media::start(hwnd));
+        }
         match VolumeWatcher::start(hwnd) {
             Ok(v) => {
                 log::info!("volume: acompanhando ({:?})", v.get());
@@ -367,6 +386,13 @@ impl App {
             return Action::Render;
         }
         let mut wait: Option<Instant> = self.island.next_deadline();
+        // Acorda só quando a letra troca de linha (nada de quadros por segundo).
+        if matches!(self.island.kind, Kind::Compact | Kind::Expanded) {
+            if let Some((_, Some(d))) = self.lyric_now() {
+                let t = now + d + Duration::from_millis(15);
+                wait = Some(wait.map_or(t, |w| w.min(t)));
+            }
+        }
         if let (Some(t), Some(_)) = (self.settle_at, &self.capture) {
             if now >= t {
                 return Action::Render;
@@ -450,6 +476,7 @@ impl App {
         self.params.corner_radius = self.island.corner_radius();
         let radius_px = self.params.corner_radius * self.scale;
         self.apply_region(shape, radius_px);
+        let line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
         if live && self.bg_dirty {
@@ -515,6 +542,7 @@ impl App {
                 alpha: self.island.fade.value.clamp(0.0, 1.0),
             };
             let view = self.media_info.as_ref().map(|info| draw::MediaView {
+                line: line.as_deref(),
                 info,
                 art: g.art.as_ref().map(|(_, b)| b),
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
@@ -613,7 +641,56 @@ impl App {
         self.island.set_media(has, playing, Instant::now());
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
+        self.request_lyrics();
         self.dirty = true;
+    }
+
+    /// Pede a letra quando a música muda (se as letras estiverem ligadas).
+    fn request_lyrics(&mut self) {
+        let key = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone(), i.album.clone()));
+        if key == self.lyrics_for {
+            return;
+        }
+        self.lyrics_for = key;
+        self.lyrics = None;
+        self.lyrics_req = None;
+        self.island.has_lyrics = false;
+        if !self.lyrics_on {
+            return;
+        }
+        if let Some(i) = &self.media_info {
+            self.lyrics_seq += 1;
+            let track = Track { title: i.title.clone(), artist: i.artist.clone(), album: i.album.clone(), duration: i.duration };
+            self.lyrics_req = Some(vitral_lyrics::fetch(track, self.lyrics_seq, self.hwnd));
+        }
+    }
+
+    fn on_lyrics(&mut self, id: usize) {
+        let Some(req) = &self.lyrics_req else { return };
+        if req.id != id {
+            return;
+        }
+        match req.take() {
+            Some(vitral_lyrics::Outcome::Found(l)) => {
+                self.lyrics = Some(l);
+                self.island.has_lyrics = true;
+            }
+            Some(vitral_lyrics::Outcome::Failed) => {
+                // Sem internet: tenta de novo quando a música mudar.
+                self.lyrics_for = None;
+            }
+            _ => {}
+        }
+        self.lyrics_req = None;
+        self.dirty = true;
+    }
+
+    /// Linha atual da letra e quanto falta para a próxima.
+    fn lyric_now(&self) -> Option<(&str, Option<Duration>)> {
+        let (l, info) = (self.lyrics.as_ref()?, self.media_info.as_ref()?);
+        let pos = info.position_now();
+        let line = l.index_at(pos).map(|i| l.lines[i].text.as_str()).unwrap_or("");
+        Some((line, if info.playing { l.next_change(pos) } else { None }))
     }
 
     /// Clique na ilha aberta com música: botões de controle.
@@ -672,6 +749,31 @@ impl App {
                 self.island.set_hovered(true, Instant::now() - Duration::from_secs(5));
                 self.island.open_now();
             }
+            "musica" | "musica-aberta" => {
+                // Música e letra inventadas, só para demonstração.
+                self.media_info = Some(MediaInfo {
+                    title: "Manhã de Vidro".into(),
+                    artist: "Banda Exemplo".into(),
+                    album: "Demonstração".into(),
+                    source: "Spotify".into(),
+                    playing: true,
+                    can_prev: true,
+                    can_next: true,
+                    position: Duration::from_secs(64),
+                    duration: Duration::from_secs(215),
+                    position_at: Some(Instant::now()),
+                });
+                self.lyrics = Some(Arc::new(Lyrics::parse(
+                    "[00:58.00] A luz atravessa a janela\n[01:03.00] e pinta a parede de azul\n[01:09.00] o café esfria na mesa\n",
+                )));
+                self.lyrics_for = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone(), i.album.clone()));
+                self.island.has_lyrics = true;
+                self.island.set_media(true, true, Instant::now());
+                if what == "musica-aberta" {
+                    self.island.set_hovered(true, Instant::now() - Duration::from_secs(5));
+                    self.island.open_now();
+                }
+            }
             "volume" => self.island.show_popup(Popup::Volume { level: 0.62, muted: false }, now),
             "fone" => self.island.show_popup(
                 Popup::Device { name: "Fones de ouvido".into(), battery: Some(80), connected: true },
@@ -694,6 +796,8 @@ impl App {
                 let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &HSTRING::from(q.label()));
             }
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Qualidade do vidro"));
+            let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -714,6 +818,8 @@ impl App {
             c if (CMD_Q_BASE..CMD_Q_BASE + 4).contains(&c) => {
                 self.quality = [Quality::Baixo, Quality::Medio, Quality::Alto, Quality::Economia][c - CMD_Q_BASE];
                 log::info!("qualidade: {}", self.quality.label());
+                self.settings.set("qualidade", self.quality.label());
+                self.save_settings();
                 if let Some(g) = &mut self.gfx {
                     g.glass.release_background();
                 }
@@ -722,17 +828,33 @@ impl App {
             }
             CMD_PRINT => {
                 self.print_visible = !self.print_visible;
+                self.settings.set_bool("aparecer_nos_prints", self.print_visible);
+                self.save_settings();
                 let aff = if self.print_visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
                 unsafe {
                     let _ = SetWindowDisplayAffinity(self.hwnd, aff);
                 }
                 self.update_capture();
             }
+            CMD_LYRICS => {
+                self.lyrics_on = !self.lyrics_on;
+                log::info!("letras {}", if self.lyrics_on { "ligadas" } else { "desligadas" });
+                self.settings.set_bool("letras", self.lyrics_on);
+                self.save_settings();
+                self.lyrics_for = None;
+                self.request_lyrics();
+            }
             CMD_HIDE => self.toggle_hidden(),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
             _ => {}
         }
         self.dirty = true;
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.settings.save() {
+            log::warn!("não deu para salvar as configurações: {e}");
+        }
     }
 
     fn toggle_hidden(&mut self) {
@@ -950,6 +1072,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.island.mic = st.mic.is_some();
                     a.dirty = true;
                 }
+                LRESULT(0)
+            }
+            m if m == WM_APP_LYRICS => {
+                a.on_lyrics(wp.0);
                 LRESULT(0)
             }
             m if m == WM_APP_MEDIA => {

@@ -22,6 +22,17 @@ impl Quality {
         }
     }
 
+    /// Lê o nome salvo nas configurações (aceita com ou sem acento).
+    pub fn from_label(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "baixo" => Some(Quality::Baixo),
+            "médio" | "medio" => Some(Quality::Medio),
+            "alto" => Some(Quality::Alto),
+            "economia" => Some(Quality::Economia),
+            _ => None,
+        }
+    }
+
     pub fn uses_capture(self) -> bool {
         self != Quality::Economia
     }

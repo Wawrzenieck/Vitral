@@ -4,6 +4,7 @@ pub mod alloc;
 pub mod logging;
 pub mod paths;
 pub mod process_stats;
+pub mod settings;
 pub mod winver;
 
 pub const APP_NAME: &str = "Vitral";

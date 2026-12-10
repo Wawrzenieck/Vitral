@@ -12,6 +12,8 @@ pub struct Fonts {
     pub clock: IDWriteTextFormat,
     pub icon: IDWriteTextFormat,
     pub icon_big: IDWriteTextFormat,
+    /// Letra da música: semibold, centralizada.
+    pub lyric: IDWriteTextFormat,
 }
 
 fn format(
@@ -54,6 +56,7 @@ impl Fonts {
             clock: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 28.0 * scale, l)?,
             icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0 * scale, c)?,
             icon_big: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 18.0 * scale, c)?,
+            lyric: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0 * scale, c)?,
         })
     }
 }

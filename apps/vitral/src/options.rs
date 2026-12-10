@@ -11,6 +11,8 @@ use vitral_glass::capture::BackendKind;
 pub struct Options {
     pub backend: Option<BackendKind>,
     pub quality: Quality,
+    /// `--quality` foi passado (senão vale o que está salvo nas configurações).
+    pub quality_set: bool,
     pub monitor: Option<usize>,
     pub quit_after: Option<f32>,
     /// Começa aparecendo nos prints (vidro estático). Útil para fotos de tela.
@@ -40,6 +42,7 @@ impl Options {
                     }
                 }
                 "--quality" => {
+                    o.quality_set = true;
                     o.quality = match next(&mut i).as_deref() {
                         Some("baixo") => Quality::Baixo,
                         Some("medio") => Quality::Medio,
