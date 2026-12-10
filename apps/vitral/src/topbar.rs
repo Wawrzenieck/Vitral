@@ -154,6 +154,10 @@ pub(crate) enum PHit {
     AppMute(u8),
     SoundSettings,
     Mixer,
+    /// Fixar na barra / ocultar um limite das IAs (índice na lista mostrada).
+    AiPin(u8),
+    AiHide(u8),
+    AiUnhide,
 }
 
 struct Panel {
@@ -184,6 +188,8 @@ struct Panel {
     shown_secs: Option<u64>,
     /// Saídas de som e volume por programa (painel de controle).
     audio: AudioView,
+    /// Limites das IAs na ordem mostrada (para Fixar/Ocultar).
+    ai_keys: Vec<String>,
 }
 
 /// O que o painel de controle mostra do som: saídas e programas.
@@ -269,8 +275,15 @@ pub struct TopBar {
     ai_at: Option<Instant>,
     /// Consultar o uso do Claude no servidor da Anthropic (usa a internet; desligado por padrão).
     ai_claude: bool,
-    /// Por IA e janela (sessão/semana): (quando renova, já avisou dos 80%, último uso visto).
-    ai_seen: std::collections::HashMap<(&'static str, bool), (i64, bool, f32)>,
+    /// Avisos já dados: (limite, quando renova, tipo).
+    ai_alerted: std::collections::HashSet<(String, i64, u8)>,
+    /// A primeira leitura só marca o que já vale (avisa só quando algo muda depois).
+    ai_primed: bool,
+    /// Quantos limites mostrar na barra (os mais urgentes; os fixados sempre aparecem).
+    ai_count: usize,
+    /// Limites fixados na barra e ocultos (chaves como "codex.sessao").
+    ai_pinned: Vec<String>,
+    ai_hidden: Vec<String>,
     /// Servidores de desenvolvimento abertos (porta, programa), lidos num thread à parte.
     dev: Arc<Mutex<Vec<vitral_system::devports::DevServer>>>,
     dev_at: Option<Instant>,
@@ -365,7 +378,11 @@ impl TopBar {
             ai_at: None,
             ai_claude: settings.get_bool("uso_claude_online", false),
             search_key: "",
-            ai_seen: std::collections::HashMap::new(),
+            ai_alerted: std::collections::HashSet::new(),
+            ai_primed: false,
+            ai_count: settings.get("ias_barra").and_then(|v| v.parse().ok()).unwrap_or(2usize).clamp(1, 5),
+            ai_pinned: list_setting(settings, "ias_fixadas"),
+            ai_hidden: list_setting(settings, "ias_ocultas"),
             dev: Arc::new(Mutex::new(Vec::new())),
             dev_at: None,
             dev_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -590,6 +607,17 @@ impl TopBar {
         }
     }
 
+    /// Os limites que vão para a barra: fixados primeiro, depois os mais urgentes.
+    fn ai_chips(&self) -> Vec<(String, f32)> {
+        let now = unix_now();
+        let list = self.ai.lock().unwrap();
+        let mut m: Vec<_> = vitral_productivity::aiusage::metrics(&list, now).into_iter().filter(|m| !self.ai_hidden.contains(&m.key)).collect();
+        m.sort_by_key(|x| self.ai_pinned.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
+        let pinned = m.iter().filter(|x| self.ai_pinned.contains(&x.key)).count();
+        m.truncate(self.ai_count.max(pinned));
+        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, x.tag, x.used(now)), x.used(now))).collect()
+    }
+
     /// A saída de som mudou: o painel relê saídas e programas.
     pub fn audio_changed(&mut self) {
         if let Some(p) = &mut self.panel {
@@ -605,8 +633,8 @@ impl TopBar {
         self.dirty = true;
     }
 
-    /// Relê o uso das IAs (a cada minuto; a cada 10 s com o painel aberto). Só lê arquivos locais.
-    /// Avisos para a ilha: passou de 80% ou renovou (depois de ter passado da metade).
+    /// Avisos para a ilha, uma vez por limite e por janela: sobram 30% e 10%, vai acabar antes
+    /// de renovar no ritmo atual, e a semana vai renovar quase sem uso.
     pub fn take_ai_alerts(&mut self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         if !self.ai_on {
@@ -614,27 +642,43 @@ impl TopBar {
         }
         let now = unix_now();
         let list = self.ai.lock().unwrap().clone();
-        for u in &list {
-            for (week, w) in [(false, &u.session), (true, &u.week)] {
-                let Some(w) = w else { continue };
-                let label = if week { "da semana" } else { "da sessão" };
-                let used = w.used_now(now);
-                let e = self.ai_seen.entry((u.provider, week)).or_insert((w.resets_at, used >= 80.0, used));
-                if now >= e.0 && e.2 >= 50.0 {
-                    out.push((u.provider.to_string(), format!("o limite {label} renovou")));
-                    e.2 = 0.0;
-                }
-                if w.resets_at != e.0 && now < w.resets_at {
-                    *e = (w.resets_at, false, used);
-                }
-                if used >= 80.0 && !e.1 {
-                    out.push((u.provider.to_string(), format!("já usou {used:.0}% {label}")));
-                    e.1 = true;
-                }
-                if now < e.0 {
-                    e.2 = used;
-                }
+        let metrics = vitral_productivity::aiusage::metrics(&list, now);
+        if metrics.is_empty() {
+            return out;
+        }
+        for m in metrics {
+            if self.ai_hidden.contains(&m.key) || now >= m.win.resets_at {
+                continue;
             }
+            let left = m.left(now);
+            let label = if m.tag == "5h" { "da sessão" } else { "da semana" };
+            let seen = &mut self.ai_alerted;
+            let mut once = |kind: u8, text: String, out: &mut Vec<(String, String)>| {
+                if seen.insert((m.key.clone(), m.win.resets_at, kind)) {
+                    out.push((m.short.to_string(), text));
+                }
+            };
+            if left <= 10.0 {
+                once(10, format!("sobram só {left:.0}% {label}"), &mut out);
+                // Já avisou do pior: o aviso dos 30% não vem depois.
+                once(30, String::new(), &mut Vec::new());
+            } else if left <= 30.0 {
+                once(30, format!("sobram {left:.0}% {label}"), &mut out);
+            }
+            if let Some(t) = m.pace(now).and_then(|p| p.runs_out_at)
+                && t > now
+                && t < m.win.resets_at
+            {
+                once(1, format!("no ritmo atual, o limite {label} acaba em {} (antes de renovar)", ai_in(t - now)), &mut out);
+            }
+            // Semana renovando em menos de 1 dia com mais da metade sobrando.
+            if m.tag == "sem" && m.win.resets_at - now < 86_400 && left > 50.0 {
+                once(2, format!("a semana renova em {} e ainda sobram {left:.0}%", ai_in(m.win.resets_at - now)), &mut out);
+            }
+        }
+        if !self.ai_primed {
+            self.ai_primed = true;
+            out.clear();
         }
         out
     }
@@ -798,6 +842,11 @@ impl TopBar {
         };
         let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0);
         let clock_w = measure(&self.win.fonts.body_right, &format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)) + 18.0;
+        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on {
+            self.ai_chips().into_iter().map(|(l, u)| { let w = measure(&self.win.fonts.body, &l) + 24.0; (l, u, w) }).collect()
+        } else {
+            Vec::new()
+        };
         let mut name_rect = rect(0.0, 0.0, 0.0, 0.0);
         let floating = self.floating;
         let clock = format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute);
@@ -828,7 +877,7 @@ impl TopBar {
             None
         };
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
-        let ai_peak = if self.ai_on { ai_peak(&self.ai.lock().unwrap()) } else { None };
+
         let dev_n = self.dev.lock().unwrap().len();
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
@@ -986,18 +1035,16 @@ impl TopBar {
                 hits.push((Hit::Dev, r));
                 x -= dw + 4.0;
             }
-            // Uso das IAs: o maior uso agora (sessão ou semana) entre as que têm números.
-            if let Some(peak) = ai_peak {
-                let aw = 62.0;
+            // Uso das IAs: os limites mais perto de acabar (e os fixados), como "Codex 5h 42%".
+            for (label, used, aw) in ai_chips.iter().rev() {
+                let aw = *aw;
                 let r = rect(x - aw, 3.0, aw, bh - 6.0);
                 hl(c, r, Hit::Ai);
-                let col = ai_color(peak);
+                let col = ai_color(*used);
                 c.color(col.0, col.1, col.2, 0.95);
-                c.fill_round(sr(c, rect(r.left + 5.0, cy - 7.0, 22.0, 14.0)), c.s(4.0));
-                c.color(0.05, 0.06, 0.08, 1.0);
-                text::draw(c.d2d, &c.fonts.button, c.brush, "IA", sr(c, rect(r.left + 5.0, cy - 7.0, 22.0, 14.0)));
+                c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
                 c.white(0.92);
-                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{peak:.0}%"), sr(c, rect(r.left + 29.0, 0.0, aw - 29.0, bh)));
+                text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, aw - 19.0, bh)));
                 hits.push((Hit::Ai, r));
                 x -= aw + 4.0;
             }
@@ -1120,7 +1167,7 @@ impl TopBar {
         let audio = if kind == PanelKind::Control { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
             PanelKind::Control => (330.0, 330.0 + audio.extra_h()),
-            PanelKind::Ai => (360.0, 360.0),
+            PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (320.0, 570.0),
             PanelKind::Focus => (360.0, 476.0),
@@ -1179,6 +1226,7 @@ impl TopBar {
             surrogate: None,
             shown_secs: None,
             audio,
+            ai_keys: Vec::new(),
         });
         Ok(())
     }
@@ -1201,6 +1249,7 @@ impl TopBar {
         let ai = self.ai.lock().unwrap().clone();
         let dev = self.dev.lock().unwrap().clone();
         let dw = self.dwrite.clone();
+        let (ai_pinned, ai_hidden) = (self.ai_pinned.clone(), self.ai_hidden.clone());
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
         if p.kind == PanelKind::Control && p.drag.is_none() && p.audio.loaded.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
@@ -1213,7 +1262,7 @@ impl TopBar {
                 let _ = p.win.move_to(gpu, rc);
             }
         }
-        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, .. } = p;
+        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, .. } = p;
         let (w, h) = win.size_px();
         let s = win.scale;
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
@@ -1234,7 +1283,7 @@ impl TopBar {
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
             PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright, audio),
-            PanelKind::Ai => draw_ai(c, pw, &ai),
+            PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
                 let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
@@ -1251,6 +1300,16 @@ impl TopBar {
         *phits = hits;
         *content_h = ch;
         *dirty = false;
+        if kind == PanelKind::Ai && (ch - ph).abs() > 2.0 {
+            // O conteúdo mudou de tamanho: ajusta a janela e redesenha.
+            let m = sys::monitor_info(self.hmon).rcMonitor;
+            let mut rc = win.rect;
+            rc.bottom = (rc.top + (ch * s) as i32).min(m.bottom - 6);
+            if rc.bottom != win.rect.bottom {
+                let _ = win.move_to(gpu, rc);
+                *dirty = true;
+            }
+        }
         Ok(())
     }
 
@@ -1412,6 +1471,7 @@ impl TopBar {
         const C_RULE: usize = 29;
         const C_RULES_CLEAR: usize = 30;
         const C_TASKVIEW: usize = 31;
+        const C_AI_N: usize = 40; // 40 + quantidade (1..=5)
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -1422,6 +1482,14 @@ impl TopBar {
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, w!("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
                 let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, w!("Consultar o uso do Claude na internet (com o login do Claude Code)"));
+                if let Ok(sub) = CreatePopupMenu() {
+                    for n in [1usize, 2, 3, 5] {
+                        let f = if n == self.ai_count { MF_STRING | MF_CHECKED } else { MF_STRING };
+                        let t = if n == 1 { "1 limite (o que acaba antes)".to_string() } else { format!("{n} limites") };
+                        let _ = AppendMenuW(sub, f, C_AI_N + n, &HSTRING::from(t));
+                    }
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Limites das IAs na barra"));
+                }
             }
             if vitral_productivity::agenthooks::claude_present() {
                 let on = vitral_productivity::agenthooks::claude_installed();
@@ -1499,6 +1567,11 @@ impl TopBar {
                 } else {
                     self.ai.lock().unwrap().clear();
                 }
+            }
+            n if (C_AI_N + 1..=C_AI_N + 5).contains(&n) => {
+                self.ai_count = n - C_AI_N;
+                settings.set("ias_barra", &self.ai_count.to_string());
+                let _ = settings.save();
             }
             C_AI_CLAUDE => {
                 self.ai_claude = !self.ai_claude;
@@ -1714,6 +1787,28 @@ impl TopBar {
                             a.muted = !a.muted;
                             vitral_system::audio::set_app(&a.key, None, Some(a.muted));
                         }
+                    }
+                    Some(PHit::AiPin(i)) => {
+                        if let Some(k) = p.ai_keys.get(i as usize).cloned() {
+                            if let Some(pos) = self.ai_pinned.iter().position(|x| *x == k) {
+                                self.ai_pinned.remove(pos);
+                            } else {
+                                self.ai_pinned.push(k);
+                            }
+                            save_list(settings, "ias_fixadas", &self.ai_pinned);
+                        }
+                    }
+                    Some(PHit::AiHide(i)) => {
+                        if let Some(k) = p.ai_keys.get(i as usize).cloned() {
+                            self.ai_pinned.retain(|x| *x != k);
+                            self.ai_hidden.push(k);
+                            save_list(settings, "ias_fixadas", &self.ai_pinned);
+                            save_list(settings, "ias_ocultas", &self.ai_hidden);
+                        }
+                    }
+                    Some(PHit::AiUnhide) => {
+                        self.ai_hidden.clear();
+                        save_list(settings, "ias_ocultas", &self.ai_hidden);
                     }
                     Some(PHit::SoundSettings) => {
                         open_uri("ms-settings:sound");
@@ -2117,14 +2212,17 @@ fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &
 
 // ---------- uso das IAs ----------
 
-fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+fn list_setting(settings: &Settings, key: &str) -> Vec<String> {
+    settings.get(key).unwrap_or("").split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
 }
 
-/// Maior uso agora entre as IAs com números (None = nenhuma tem).
-fn ai_peak(v: &[vitral_productivity::aiusage::Usage]) -> Option<f32> {
-    let now = unix_now();
-    v.iter().filter_map(|u| u.peak(now)).reduce(f32::max)
+fn save_list(settings: &mut Settings, key: &str, v: &[String]) {
+    settings.set(key, &v.join(","));
+    let _ = settings.save();
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Verde até 60%, amarelo até 85%, vermelho depois.
@@ -2148,31 +2246,6 @@ fn ai_in(secs: i64) -> String {
     } else {
         format!("em {} dias", m / 1440)
     }
-}
-
-fn draw_ai_window(c: &Ctx, x: f32, y: f32, w: f32, label: &str, win: &vitral_productivity::aiusage::Window, now: i64) -> f32 {
-    let used = win.used_now(now);
-    c.white(0.78);
-    text::draw(c.d2d, &c.fonts.small, c.brush, label, sr(c, rect(x, y, w * 0.6, 16.0)));
-    c.white(0.95);
-    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{used:.0}%"), sr(c, rect(x + w * 0.5, y - 1.0, w * 0.5, 18.0)));
-    let by = y + 20.0;
-    c.white(0.14);
-    c.fill_round(sr(c, rect(x, by, w, 6.0)), c.s(3.0));
-    let col = ai_color(used);
-    c.color(col.0, col.1, col.2, 0.95);
-    if used > 0.5 {
-        c.fill_round(sr(c, rect(x, by, (w * used / 100.0).max(6.0), 6.0)), c.s(3.0));
-    }
-    let when = if now >= win.resets_at {
-        "Já renovou".to_string()
-    } else {
-        let local = prod::utc_to_local(win.resets_at.div_euclid(60));
-        format!("Renova {} · {}", vitral_productivity::time::describe(local, prod::now_min()), ai_in(win.resets_at - now))
-    };
-    c.white(0.55);
-    text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x, by + 10.0, w, 16.0)));
-    by + 30.0 - y
 }
 
 fn draw_dev(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &[vitral_system::devports::DevServer]) {
@@ -2208,7 +2281,10 @@ fn draw_dev(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
     }
 }
 
-fn draw_ai(c: &Ctx, pw: f32, v: &[vitral_productivity::aiusage::Usage]) {
+/// Painel do uso das IAs: limites do mais urgente para o menos, com previsão no ritmo atual.
+/// Devolve a altura do conteúdo e as chaves dos limites mostrados (para Fixar/Ocultar).
+#[allow(clippy::too_many_arguments)]
+fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &[vitral_productivity::aiusage::Usage], pinned: &[String], hidden: &[String], keys: &mut Vec<String>) -> f32 {
     use vitral_productivity::aiusage::Status;
     let pad = 16.0;
     let w = pw - pad * 2.0;
@@ -2216,55 +2292,90 @@ fn draw_ai(c: &Ctx, pw: f32, v: &[vitral_productivity::aiusage::Usage]) {
     let mut y = pad;
     c.white(0.95);
     text::draw(c.d2d, &c.fonts.title, c.brush, "Uso das IAs", sr(c, rect(pad, y, w, 20.0)));
-    y += 28.0;
+    c.white(0.45);
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, "o que acaba antes vem primeiro", sr(c, rect(pad + w * 0.4, y + 2.0, w * 0.6, 18.0)));
+    y += 30.0;
     if v.is_empty() {
         c.white(0.6);
         text::draw(c.d2d, &c.fonts.small, c.brush, "Lendo…", sr(c, rect(pad, y, w, 16.0)));
-        return;
+        return y + 30.0;
     }
-    for u in v {
-        // Cartão de cada IA.
-        let h = if u.status == Status::Ok { 40.0 + 54.0 * [&u.session, &u.week].iter().filter(|x| x.is_some()).count() as f32 } else { 56.0 };
+    keys.clear();
+    for m in vitral_productivity::aiusage::metrics(v, now).into_iter().filter(|m| !hidden.contains(&m.key)) {
+        let i = keys.len() as u8;
+        keys.push(m.key.clone());
+        let used = m.used(now);
         c.white(0.07);
-        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, h)), c.s(10.0));
-        let title = match &u.plan {
-            Some(p) => format!("{} · {p}", u.provider),
-            None => u.provider.to_string(),
-        };
+        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, 80.0)), c.s(10.0));
         c.white(0.92);
-        text::draw(c.d2d, &c.fonts.body, c.brush, &title, sr(c, rect(pad, y, w, 18.0)));
-        if u.status == Status::Ok && u.sampled_at > 0 {
-            let ago = (now - u.sampled_at).max(0) / 60;
-            let t = if ago < 1 { "agora".to_string() } else if ago < 90 { format!("há {ago} min") } else { format!("há {} h", ago / 60) };
-            c.white(0.45);
-            text::draw(c.d2d, &c.fonts.body_right, c.brush, &t, sr(c, rect(pad + w * 0.5, y, w * 0.5, 18.0)));
+        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{} · {}", m.short, m.label), sr(c, rect(pad, y - 1.0, w * 0.7, 18.0)));
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{used:.0}%"), sr(c, rect(pad + w * 0.5, y - 1.0, w * 0.5, 18.0)));
+        let by = y + 20.0;
+        c.white(0.14);
+        c.fill_round(sr(c, rect(pad, by, w, 6.0)), c.s(3.0));
+        let col = ai_color(used);
+        c.color(col.0, col.1, col.2, 0.95);
+        if used > 0.5 {
+            c.fill_round(sr(c, rect(pad, by, (w * used / 100.0).max(6.0), 6.0)), c.s(3.0));
         }
-        y += 26.0;
-        match u.status {
-            Status::Ok => {
-                if let Some(s) = &u.session {
-                    y += draw_ai_window(c, pad, y, w, "Sessão (5 h)", s, now) + 4.0;
-                }
-                if let Some(s) = &u.week {
-                    y += draw_ai_window(c, pad, y, w, "Semana", s, now) + 4.0;
-                }
-                y += 16.0;
-            }
-            st => {
-                let msg = match st {
-                    Status::NotInstalled => "Não encontrado neste PC.",
-                    Status::NoData => "Use uma vez para aparecerem os números.",
-                    Status::NeedsPermission => "Ligue no menu da barra (botão direito): consulta na internet.",
-                    Status::Expired => "Login do Claude Code vencido: abra o Claude Code uma vez.",
-                    Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
-                    _ => "Ainda sem como ler esses números fora do app.",
-                };
-                c.white(0.55);
-                text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad, y, w, 16.0)));
-                y += 40.0;
-            }
+        let when = if now >= m.win.resets_at {
+            "Já renovou".to_string()
+        } else {
+            let local = prod::utc_to_local(m.win.resets_at.div_euclid(60));
+            format!("Renova {} · {}", vitral_productivity::time::describe(local, prod::now_min()), ai_in(m.win.resets_at - now))
+        };
+        c.white(0.55);
+        text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(pad, by + 10.0, w, 16.0)));
+        // Previsão no ritmo atual.
+        let py = by + 28.0;
+        let (txt, warn) = match m.pace(now) {
+            Some(p) => match p.runs_out_at {
+                Some(t) if t <= now => ("Acabou: espere renovar".to_string(), true),
+                Some(t) => (format!("No ritmo atual acaba em {}", ai_in(t - now)), true),
+                None => (format!("No ritmo atual: ~{:.0}% ao renovar", p.at_reset.min(100.0)), false),
+            },
+            None if now >= m.win.resets_at => ("Sem uso registrado desde que renovou".to_string(), false),
+            None => ("Pouco uso ainda para prever".to_string(), false),
+        };
+        if warn {
+            c.color(1.0, 0.62, 0.36, 1.0);
+        } else {
+            c.white(0.5);
         }
+        text::draw(c.d2d, &c.fonts.small, c.brush, &txt, sr(c, rect(pad, py + 3.0, w - 128.0, 16.0)));
+        let is_pinned = pinned.contains(&m.key);
+        for (k, (id, label)) in [(PHit::AiPin(i), if is_pinned { "Fixado" } else { "Fixar" }), (PHit::AiHide(i), "Ocultar")].into_iter().enumerate() {
+            let r = rect(pad + w - 122.0 + k as f32 * 64.0, py, 58.0, 22.0);
+            link(c, r, hover == Some(id) || (k == 0 && is_pinned), label);
+            hits.push((id, r));
+        }
+        y += 88.0;
     }
+    for u in v.iter().filter(|u| u.status != Status::Ok) {
+        c.white(0.07);
+        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, 46.0)), c.s(10.0));
+        c.white(0.85);
+        text::draw(c.d2d, &c.fonts.body, c.brush, u.provider, sr(c, rect(pad, y - 1.0, w, 18.0)));
+        let msg = match u.status {
+            Status::NotInstalled => "Não encontrado neste PC.",
+            Status::NoData => "Use uma vez para aparecerem os números.",
+            Status::NeedsPermission => "Ligue no menu da barra (botão direito): consulta na internet.",
+            Status::Expired => "Login do Claude Code vencido: abra o Claude Code uma vez.",
+            Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
+            _ => "Para ver os números, instale o Antigravity CLI (agy).",
+        };
+        c.white(0.55);
+        text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad, y + 19.0, w, 16.0)));
+        y += 54.0;
+    }
+    if !hidden.is_empty() {
+        let r = rect(pad, y, w, 28.0);
+        link(c, r, hover == Some(PHit::AiUnhide), &format!("Mostrar {} limite(s) oculto(s)", hidden.len()));
+        hits.push((PHit::AiUnhide, r));
+        y += 36.0;
+    }
+    y + 4.0
 }
 
 fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {

@@ -89,6 +89,151 @@ pub fn read_all(claude_online: bool) -> Vec<Usage> {
     v
 }
 
+// ---------- limites, ritmo e urgência ----------
+
+/// Um limite de uma IA (sessão ou semana), para a lista por urgência e a barra.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Metric {
+    /// Identificador estável ("codex.sessao"), para fixar e ocultar.
+    pub key: String,
+    pub provider: &'static str,
+    /// Nome curto para a barra ("Codex").
+    pub short: &'static str,
+    /// "Sessão (5 h)" ou "Semana".
+    pub label: &'static str,
+    /// Marca curta para a barra ("5h", "sem").
+    pub tag: &'static str,
+    pub win: Window,
+    pub sampled_at: i64,
+}
+
+/// Previsão no ritmo de uso atual.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// Uso previsto quando a janela renovar (pode passar de 100).
+    pub at_reset: f32,
+    /// Quando acaba, se acabar antes de renovar.
+    pub runs_out_at: Option<i64>,
+}
+
+fn short_name(provider: &str) -> &'static str {
+    if provider.contains("Codex") {
+        "Codex"
+    } else if provider.contains("Claude") {
+        "Claude"
+    } else if provider.contains("Gemini") {
+        "Gemini"
+    } else {
+        "IA"
+    }
+}
+
+impl Metric {
+    pub fn used(&self, now: i64) -> f32 {
+        self.win.used_now(now)
+    }
+
+    pub fn left(&self, now: i64) -> f32 {
+        100.0 - self.used(now)
+    }
+
+    fn seconds(&self) -> i64 {
+        match self.win.minutes {
+            0 if self.tag == "5h" => 5 * 3600,
+            0 => 7 * 86_400,
+            m => m as i64 * 60,
+        }
+    }
+
+    /// Previsão pelo ritmo desde o começo da janela (None: começo cedo demais para prever).
+    pub fn pace(&self, now: i64) -> Option<Pace> {
+        if now >= self.win.resets_at {
+            return None;
+        }
+        let dur = self.seconds();
+        let start = self.win.resets_at - dur;
+        let t = if self.sampled_at > 0 { self.sampled_at.clamp(start, now) } else { now };
+        let elapsed = t - start;
+        let used = self.win.used;
+        if elapsed < dur / 20 || used < 1.0 {
+            return None;
+        }
+        let rate = used / elapsed as f32;
+        let at_reset = used + rate * (self.win.resets_at - t) as f32;
+        let runs_out_at = (at_reset > 100.0 && used < 100.0).then(|| t + ((100.0 - used) / rate) as i64);
+        Some(Pace { at_reset, runs_out_at: if used >= 100.0 { Some(t) } else { runs_out_at } })
+    }
+
+    /// Para ordenar: acaba antes primeiro; depois o que tem menos sobrando.
+    fn urgency(&self, now: i64) -> (i64, i64) {
+        let out = self.pace(now).and_then(|p| p.runs_out_at).unwrap_or(i64::MAX);
+        (out, (self.left(now) * 10.0) as i64)
+    }
+}
+
+/// Todos os limites com números, do mais urgente para o menos.
+pub fn metrics(v: &[Usage], now: i64) -> Vec<Metric> {
+    let mut m = Vec::new();
+    for u in v.iter().filter(|u| u.status == Status::Ok) {
+        let short = short_name(u.provider);
+        for (w, label, tag, k) in [(&u.session, "Sessão (5 h)", "5h", "sessao"), (&u.week, "Semana", "sem", "semana")] {
+            if let Some(w) = w {
+                m.push(Metric {
+                    key: format!("{}.{k}", short.to_lowercase()),
+                    provider: u.provider,
+                    short,
+                    label,
+                    tag,
+                    win: w.clone(),
+                    sampled_at: u.sampled_at,
+                });
+            }
+        }
+    }
+    m.sort_by_key(|x| x.urgency(now));
+    m
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// O uso em JSON (para o comando `vitral --uso-ias` e scripts).
+pub fn to_json(v: &[Usage], now: i64) -> String {
+    let mut items = Vec::new();
+    for m in metrics(v, now) {
+        let pace = m.pace(now);
+        let opt = |x: Option<i64>| x.map_or("null".to_string(), |v| v.to_string());
+        items.push(format!(
+            "{{\"provider\":{},\"limit\":{},\"used_percent\":{:.1},\"left_percent\":{:.1},\"resets_at\":{},\"projected_at_reset\":{},\"runs_out_at\":{},\"sampled_at\":{}}}",
+            json_str(m.provider),
+            json_str(m.key.split('.').nth(1).unwrap_or("")),
+            m.used(now),
+            m.left(now),
+            m.win.resets_at,
+            pace.map_or("null".to_string(), |p| format!("{:.1}", p.at_reset)),
+            opt(pace.and_then(|p| p.runs_out_at)),
+            m.sampled_at,
+        ));
+    }
+    let missing: Vec<String> = v
+        .iter()
+        .filter(|u| u.status != Status::Ok)
+        .map(|u| format!("{{\"provider\":{},\"status\":{}}}", json_str(u.provider), json_str(&format!("{:?}", u.status))))
+        .collect();
+    format!("{{\"limits\":[{}],\"without_numbers\":[{}]}}", items.join(","), missing.join(","))
+}
+
 // ---------- Codex ----------
 
 fn codex(home: &Path) -> Usage {
@@ -97,7 +242,21 @@ fn codex(home: &Path) -> Usage {
     if !dir.is_dir() {
         return Usage::empty(NAME, Status::NotInstalled);
     }
-    for f in newest_files(&dir, 8) {
+    // A sessão aberta nem sempre grava os limites; as antigas vão para "archived_sessions".
+    let mtime_of = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut files = newest_files(&dir, 8);
+    let archived = home.join(".codex").join("archived_sessions");
+    files.extend(newest_files(&archived, 8));
+    files.extend(
+        std::fs::read_dir(&archived)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jsonl")),
+    );
+    files.sort_by_key(|p| std::cmp::Reverse(mtime_of(p)));
+    for f in files.into_iter().take(12) {
         let Some(tail) = read_tail(&f, 512 * 1024) else { continue };
         let mtime = std::fs::metadata(&f)
             .and_then(|m| m.modified())
@@ -341,5 +500,18 @@ mod tests {
     #[test]
     fn no_limits() {
         assert!(parse_codex_tail(r#"{"rate_limits":null}"#).is_none());
+    }
+
+    #[test]
+    fn pace_and_order() {
+        let now = 1_000_000;
+        // Sessão de 5 h na metade do tempo e 80% usado: acaba antes de renovar.
+        let a = Usage { provider: "Claude", plan: None, session: Some(Window { used: 80.0, resets_at: now + 9000, minutes: 300 }), week: Some(Window { used: 10.0, resets_at: now + 86_400 * 5, minutes: 10080 }), sampled_at: now, status: Status::Ok };
+        let m = metrics(&[a], now);
+        assert_eq!(m[0].key, "claude.sessao");
+        let p = m[0].pace(now).unwrap();
+        assert!(p.at_reset > 150.0 && p.runs_out_at.unwrap() < now + 9000);
+        assert!(m[1].pace(now).unwrap().runs_out_at.is_none());
+        assert!(to_json(&[], now).starts_with("{\"limits\":["));
     }
 }

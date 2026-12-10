@@ -75,6 +75,12 @@ fn main() {
     let start = Instant::now();
     let opts = options::Options::parse(std::env::args().skip(1));
 
+    // `vitral --uso-ias`: escreve o uso das IAs em JSON (para scripts) e sai.
+    if std::env::args().any(|a| a == "--uso-ias" || a == "--ai-usage") {
+        print_ai_usage();
+        std::process::exit(0);
+    }
+
     // Modo "aviso de agente": não abre outra ilha, só avisa a que está aberta.
     if let Some((name, state, text)) = &opts.agent {
         let ok = send_agent(name, state, text);
@@ -119,4 +125,23 @@ fn main() {
     shelf::clear_images();
     log::logger().flush();
     std::process::exit(code);
+}
+
+/// Escreve o uso das IAs em JSON na saída do terminal que chamou (ou no arquivo/pipe).
+fn print_ai_usage() {
+    use std::io::Write;
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    let settings = vitral_core::settings::Settings::load();
+    let list = vitral_productivity::aiusage::read_all(settings.get_bool("uso_claude_online", false));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let json = vitral_productivity::aiusage::to_json(&list, now) + "\n";
+    // Saída redirecionada (pipe ou arquivo): já existe. Senão, usa o terminal de quem chamou.
+    let has_out = unsafe { GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) };
+    if has_out {
+        let _ = std::io::stdout().write_all(json.as_bytes());
+    } else if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+        && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("CONOUT$")
+    {
+        let _ = f.write_all(json.as_bytes());
+    }
 }
