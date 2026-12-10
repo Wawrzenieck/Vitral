@@ -69,6 +69,6 @@ música do navegador, letras ligadas, volume/câmera/microfone/brilho acompanhad
 - Começa com 10,1 MB. Perto dos 4 min deu um degrau para ~16,8 MB, junto com o aumento de threads e handles
   (o player do navegador mudou de faixa/sessão e o Windows criou threads de mídia). Depois disso fica parada
   em 16,6–17,0 MB até o fim: não parece vazamento, mas **o teste de 1 hora ainda está pendente**.
-- Primeiro quadro na tela em 0,26–0,37 s. Executável `vitral.exe` em release.
+- Primeiro quadro na tela em 0,26–0,37 s. Executável `vitral.exe` em release: 510 KB.
 - Meta do núcleo (dock + barra + ilha) é ≤ 40 MB: a ilha sozinha usa ~17 MB.
 - A única função que usa a internet é a das letras (LRCLIB); desligável no menu.
