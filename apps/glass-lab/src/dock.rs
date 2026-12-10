@@ -3,7 +3,7 @@
 
 use vitral_glass::ShapeRect;
 
-use crate::spring::Spring;
+use vitral_ui::Spring;
 
 /// Medidas em DIP (multiplicadas pela escala de DPI).
 const ICON: f32 = 50.0;

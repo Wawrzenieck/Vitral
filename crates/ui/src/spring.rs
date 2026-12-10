@@ -8,6 +8,8 @@ pub struct Spring {
     pub target: f32,
     pub stiffness: f32,
     pub damping: f32,
+    /// Distância do alvo considerada "chegou" (na unidade do valor).
+    pub epsilon: f32,
 }
 
 impl Spring {
@@ -20,7 +22,21 @@ impl Spring {
             target: value,
             stiffness: omega * omega,
             damping: 2.0 * damping_ratio * omega,
+            epsilon: 0.0005,
         }
+    }
+
+    /// Mesma mola, com outra tolerância de chegada (ex.: 0.05 para pixels).
+    pub fn with_epsilon(mut self, epsilon: f32) -> Self {
+        self.epsilon = epsilon;
+        self
+    }
+
+    /// Pula direto para o valor, sem animar.
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -34,7 +50,7 @@ impl Spring {
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.target - self.value).abs() < 0.0005 && self.velocity.abs() < 0.005
+        (self.target - self.value).abs() < self.epsilon && self.velocity.abs() < self.epsilon * 10.0
     }
 }
 

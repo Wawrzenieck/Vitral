@@ -1,0 +1,92 @@
+//! Opções de linha de comando.
+//!
+//! `--quality baixo|medio|alto|economia`, `--backend dda|wgc`, `--monitor N`,
+//! `--quit-after SEGUNDOS` (medições). Para agentes de IA:
+//! `vitral.exe --agente "Claude Code" trabalhando|pronto|erro ["texto"]`.
+
+use vitral_glass::Quality;
+use vitral_glass::capture::BackendKind;
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub backend: Option<BackendKind>,
+    pub quality: Quality,
+    pub monitor: Option<usize>,
+    pub quit_after: Option<f32>,
+    /// Começa aparecendo nos prints (vidro estático). Útil para fotos de tela.
+    pub prints: bool,
+    /// Força um estado para demonstração: `aberta`, `volume`, `agente`, `fone`.
+    pub demo: Option<String>,
+    /// (nome, estado, texto) quando chamado como aviso de agente.
+    pub agent: Option<(String, String, String)>,
+}
+
+impl Options {
+    pub fn parse(args: impl Iterator<Item = String>) -> Self {
+        let args: Vec<String> = args.collect();
+        let mut o = Options { quality: Quality::Alto, ..Default::default() };
+        let mut i = 0;
+        let next = |i: &mut usize| -> Option<String> {
+            *i += 1;
+            args.get(*i).cloned()
+        };
+        while i < args.len() {
+            match args[i].as_str() {
+                "--backend" => {
+                    o.backend = match next(&mut i).as_deref() {
+                        Some("dda") => Some(BackendKind::Dda),
+                        Some("wgc") => Some(BackendKind::Wgc),
+                        _ => None,
+                    }
+                }
+                "--quality" => {
+                    o.quality = match next(&mut i).as_deref() {
+                        Some("baixo") => Quality::Baixo,
+                        Some("medio") => Quality::Medio,
+                        Some("economia") => Quality::Economia,
+                        _ => Quality::Alto,
+                    }
+                }
+                "--monitor" => o.monitor = next(&mut i).and_then(|s| s.parse().ok()),
+                "--quit-after" => o.quit_after = next(&mut i).and_then(|s| s.parse().ok()),
+                "--prints" => o.prints = true,
+                "--demo" => o.demo = next(&mut i),
+                "--agente" => {
+                    let name = next(&mut i).unwrap_or_else(|| "Agente".into());
+                    let state = next(&mut i).unwrap_or_else(|| "pronto".into());
+                    let text = args.get(i + 1).filter(|s| !s.starts_with("--")).cloned();
+                    if text.is_some() {
+                        i += 1;
+                    }
+                    o.agent = Some((name, state, text.unwrap_or_default()));
+                }
+                other => log::warn!("opção desconhecida: {other}"),
+            }
+            i += 1;
+        }
+        o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(a: &[&str]) -> Options {
+        Options::parse(a.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn agent_with_and_without_text() {
+        let o = p(&["--agente", "Claude Code", "pronto", "Terminou a tarefa"]);
+        assert_eq!(o.agent, Some(("Claude Code".into(), "pronto".into(), "Terminou a tarefa".into())));
+        let o = p(&["--agente", "Claude Code", "trabalhando"]);
+        assert_eq!(o.agent, Some(("Claude Code".into(), "trabalhando".into(), String::new())));
+    }
+
+    #[test]
+    fn quality_default_alto() {
+        assert_eq!(p(&[]).quality, Quality::Alto);
+        assert_eq!(p(&["--quality", "baixo"]).quality, Quality::Baixo);
+    }
+}

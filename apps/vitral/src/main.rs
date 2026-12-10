@@ -1,0 +1,87 @@
+//! Vitral — ilha dinâmica com Vidro Líquido (o dock e a barra superior vêm depois).
+//!
+//! Atalhos: Ctrl+Alt+Shift+I esconde/mostra a ilha; Ctrl+Alt+Shift+Q sai.
+//! Botão direito na ilha abre o menu.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod draw;
+mod island;
+mod options;
+mod sys;
+mod text;
+
+use std::time::Instant;
+
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA};
+use windows_core::w;
+
+#[global_allocator]
+static ALLOC: vitral_core::alloc::CountingAlloc = vitral_core::alloc::CountingAlloc;
+
+/// Marca das mensagens WM_COPYDATA do Vitral ("VTRL").
+pub const COPYDATA_MAGIC: usize = 0x5654_524C;
+
+/// Envia um aviso de agente para o Vitral que já está aberto.
+fn send_agent(name: &str, state: &str, text: &str) -> bool {
+    unsafe {
+        let Ok(hwnd) = FindWindowW(app::CLASS_NAME, None) else { return false };
+        let payload = format!("agente\x1f{name}\x1f{state}\x1f{text}");
+        let cds = COPYDATASTRUCT {
+            dwData: COPYDATA_MAGIC,
+            cbData: payload.len() as u32,
+            lpData: payload.as_ptr() as *mut _,
+        };
+        let mut result = 0usize;
+        SendMessageTimeoutW(
+            hwnd,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&cds as *const _ as isize),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut result),
+        )
+        .0 != 0
+    }
+}
+
+fn main() {
+    let start = Instant::now();
+    let opts = options::Options::parse(std::env::args().skip(1));
+
+    // Modo "aviso de agente": não abre outra ilha, só avisa a que está aberta.
+    if let Some((name, state, text)) = &opts.agent {
+        let ok = send_agent(name, state, text);
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    vitral_core::logging::init("vitral", log::LevelFilter::Info);
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("PANIC: {info}");
+        log::logger().flush();
+    }));
+
+    // Uma ilha só por usuário.
+    let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\VitralIsland")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        log::info!("o Vitral já está aberto; saindo");
+        return;
+    }
+
+    let v = vitral_core::winver::get();
+    log::info!("Vitral {} iniciando em {} (build {}) com {:?}", env!("CARGO_PKG_VERSION"), v.label(), v.build, opts);
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let code = app::run(opts, start);
+    log::logger().flush();
+    std::process::exit(code);
+}

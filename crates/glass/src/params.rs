@@ -1,11 +1,12 @@
 /// Níveis de qualidade do vidro.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Quality {
     /// Redução 1/4, 2 passos de desfoque, no máximo 20 atualizações/s por causa da tela de trás.
     Baixo,
     /// Redução 1/2, 3 passos, até 30/s.
     Medio,
     /// Redução 1/2, 4 passos, na taxa do monitor.
+    #[default]
     Alto,
     /// Vidro estático: sem captura nenhuma.
     Economia,

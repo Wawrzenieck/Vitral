@@ -1,0 +1,822 @@
+//! Janela da ilha dinâmica: vidro, animação, mouse, menu e atalhos.
+//!
+//! A janela tem tamanho fixo (a maior forma da ilha) e fica no topo do monitor,
+//! sem reservar espaço na tela e sem roubar o foco. A região da janela
+//! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn, ValidateRect};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_core::{HSTRING, PCWSTR, w};
+
+use vitral_core::process_stats;
+use vitral_glass::capture::{BackendKind, Capture};
+use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect, WM_APP_CAPTURE};
+use vitral_render::{Gpu, Surface};
+
+use crate::draw;
+use crate::island::{self, Island, Kind, Popup};
+use crate::options::Options;
+use crate::sys;
+use crate::text::Fonts;
+
+pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
+
+const TIMER_FULLSCREEN: usize = 1;
+const TIMER_CLOCK: usize = 2;
+const TIMER_QUIT: usize = 3;
+
+const HK_TOGGLE: i32 = 1;
+const HK_QUIT: i32 = 2;
+
+const CMD_Q_BASE: usize = 100;
+const CMD_PRINT: usize = 110;
+const CMD_HIDE: usize = 111;
+const CMD_QUIT: usize = 112;
+
+const WM_MOUSELEAVE_: u32 = 0x02A3;
+
+static APP: AtomicPtr<App> = AtomicPtr::new(std::ptr::null_mut());
+
+fn app<'a>() -> Option<&'a mut App> {
+    let p = APP.load(Ordering::Relaxed);
+    if p.is_null() { None } else { Some(unsafe { &mut *p }) }
+}
+
+struct Gfx {
+    gpu: Gpu,
+    surface: Surface,
+    glass: GlassRenderer,
+    brush: ID2D1SolidColorBrush,
+    fonts: Fonts,
+}
+
+pub struct App {
+    hwnd: HWND,
+    hmon: HMONITOR,
+    opts: Options,
+    gfx: Option<Gfx>,
+    capture: Option<Capture>,
+    backend: BackendKind,
+    quality: Quality,
+    params: GlassParams,
+    pub island: Island,
+    agents: BTreeMap<String, bool>,
+    cursor: Option<(f32, f32)>,
+    tracking: bool,
+    user_hidden: bool,
+    print_visible: bool,
+    hidden_fullscreen: bool,
+    battery_saver: bool,
+    dirty: bool,
+    bg_dirty: bool,
+    last_bg_update: Instant,
+    last_frame: Instant,
+    settle_at: Option<Instant>,
+    settle_frame: bool,
+    scale: f32,
+    win_rect: RECT,
+    region: Option<(i32, i32, i32, i32, i32)>,
+    start: Instant,
+    first_present_logged: bool,
+    frames: u64,
+    bg_updates: u64,
+}
+
+fn island_params() -> GlassParams {
+    let mut p = GlassParams::default();
+    // Ilha mais escura que o dock para o texto branco ficar legível sobre qualquer fundo.
+    p.tint = [0.04, 0.045, 0.06, 0.46];
+    p.body_alpha = 0.9;
+    p.shadow_opacity = 0.0;
+    p.refraction = 14.0;
+    p.edge_width = 12.0;
+    p.cursor_radius = 70.0;
+    p.cursor_intensity = 0.07;
+    p
+}
+
+/// Retângulo da janela: centralizada no topo do monitor (área inteira, não só a útil).
+fn place_on(hmon: HMONITOR, scale: f32) -> RECT {
+    let m = sys::monitor_info(hmon).rcMonitor;
+    let w = (island::WIN_W * scale).round() as i32;
+    let h = (island::WIN_H * scale).round() as i32;
+    let cx = (m.left + m.right) / 2;
+    RECT { left: cx - w / 2, top: m.top, right: cx - w / 2 + w, bottom: m.top + h }
+}
+
+pub fn run(opts: Options, start: Instant) -> i32 {
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+
+        let all = sys::monitors();
+        let hmon = match opts.monitor {
+            Some(i) if i < all.len() => all[i],
+            _ => sys::primary_monitor(),
+        };
+        let r = place_on(hmon, 1.0);
+        let hwnd = match CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            CLASS_NAME,
+            w!("Vitral"),
+            WS_POPUP,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(hinst),
+            None,
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                log::error!("não deu para criar a janela da ilha: {e}");
+                return 1;
+            }
+        };
+        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let r = place_on(hmon, scale);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        if !opts.prints {
+            if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+                log::warn!("WDA_EXCLUDEFROMCAPTURE indisponível: {e}");
+            }
+        }
+
+        let app = Box::new(App {
+            hwnd,
+            hmon,
+            backend: opts.backend.unwrap_or_else(BackendKind::auto),
+            quality: opts.quality,
+            print_visible: opts.prints,
+            opts,
+            gfx: None,
+            capture: None,
+            params: island_params(),
+            island: Island::new(),
+            agents: BTreeMap::new(),
+            cursor: None,
+            tracking: false,
+            user_hidden: false,
+            hidden_fullscreen: false,
+            battery_saver: false,
+            dirty: true,
+            bg_dirty: true,
+            last_bg_update: Instant::now() - Duration::from_secs(1),
+            last_frame: Instant::now(),
+            settle_at: None,
+            settle_frame: false,
+            scale,
+            win_rect: r,
+            region: None,
+            start,
+            first_present_logged: false,
+            frames: 0,
+            bg_updates: 0,
+        });
+        APP.store(Box::into_raw(app), Ordering::Relaxed);
+        let app = self::app().unwrap();
+
+        if let Err(e) = app.init_graphics() {
+            log::error!("falha ao iniciar a parte gráfica: {e}");
+            return 1;
+        }
+        let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q')] {
+            if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
+                log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
+            }
+        }
+        let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
+        if let Some(s) = app.opts.quit_after {
+            let _ = SetTimer(Some(hwnd), TIMER_QUIT, (s * 1000.0) as u32, None);
+        }
+        let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+        if let Some(d) = app.opts.demo.clone() {
+            app.demo(&d);
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        log::info!("ilha pronta no monitor {:?} (escala {scale})", sys::monitor_info(hmon).rcMonitor);
+        main_loop()
+    }
+}
+
+enum Action {
+    Render,
+    WaitMs(u32),
+    Idle,
+}
+
+fn main_loop() -> i32 {
+    let mut msg = MSG::default();
+    loop {
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return app().map(|a| a.finish()).unwrap_or(0);
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let Some(app) = app() else { return 1 };
+            match app.next_action(Instant::now()) {
+                Action::Render => {
+                    if let Some(g) = &app.gfx {
+                        let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
+                    }
+                    app.frame();
+                }
+                Action::WaitMs(ms) => {
+                    MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+                Action::Idle => {
+                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    fn visible(&self) -> bool {
+        !self.user_hidden && !self.hidden_fullscreen
+    }
+
+    fn live(&self) -> bool {
+        self.visible() && self.quality.uses_capture() && !self.print_visible && !self.battery_saver
+    }
+
+    fn effective_quality(&self) -> Quality {
+        if self.live() { self.quality } else { Quality::Economia }
+    }
+
+    fn init_graphics(&mut self) -> windows_core::Result<()> {
+        self.capture = None;
+        self.gfx = None;
+        self.hmon = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut rc)? };
+        self.win_rect = rc;
+        let gpu = Gpu::for_monitor(self.hmon)?;
+        let surface = Surface::new(&gpu, self.hwnd, (rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32)?;
+        let glass = GlassRenderer::new(&gpu)?;
+        let brush = unsafe { gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)? };
+        let fonts = Fonts::new(&gpu.dwrite, self.scale)?;
+        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts });
+        self.region = None;
+        self.update_capture();
+        self.bg_dirty = true;
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn update_capture(&mut self) {
+        let want = self.live();
+        let have = self.capture.as_ref().map(|c| c.kind());
+        if want && have == Some(self.backend) {
+            return;
+        }
+        self.capture = None;
+        if !want {
+            if let Some(g) = &mut self.gfx {
+                g.glass.release_background();
+            }
+            return;
+        }
+        let Some(g) = &self.gfx else { return };
+        match Capture::start(self.backend, &g.gpu, self.hmon, self.hwnd) {
+            Ok(c) => {
+                c.set_regions(&[self.win_rect]);
+                self.capture = Some(c);
+            }
+            Err(e) => log::warn!("captura {} falhou: {e}; usando vidro estático", self.backend.label()),
+        }
+        self.bg_dirty = true;
+        self.dirty = true;
+    }
+
+    fn next_action(&mut self, now: Instant) -> Action {
+        if !self.visible() || self.gfx.is_none() {
+            return Action::Idle;
+        }
+        if self.island.update(now) {
+            self.dirty = true;
+            self.on_kind_maybe_changed();
+        }
+        if self.dirty || self.island.is_animating() {
+            return Action::Render;
+        }
+        let mut wait: Option<Instant> = self.island.next_deadline();
+        if let (Some(t), Some(_)) = (self.settle_at, &self.capture) {
+            if now >= t {
+                return Action::Render;
+            }
+            wait = Some(wait.map_or(t, |w| w.min(t)));
+        }
+        if self.bg_dirty && self.capture.is_some() {
+            let min = Duration::from_millis(self.quality.min_capture_interval_ms());
+            let since = now.duration_since(self.last_bg_update);
+            if since >= min {
+                return Action::Render;
+            }
+            let t = now + (min - since);
+            wait = Some(wait.map_or(t, |w| w.min(t)));
+        }
+        match wait {
+            Some(t) if t > now => Action::WaitMs((t - now).as_millis().clamp(1, u32::MAX as u128) as u32),
+            Some(_) => Action::WaitMs(1),
+            None => Action::Idle,
+        }
+    }
+
+    /// Liga o relógio de 1 s só enquanto a ilha aberta mostra a hora.
+    fn on_kind_maybe_changed(&mut self) {
+        unsafe {
+            if self.island.kind == Kind::Expanded {
+                let _ = SetTimer(Some(self.hwnd), TIMER_CLOCK, 1000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK);
+            }
+        }
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
+        self.last_frame = now;
+        if self.settle_at.is_some_and(|t| now >= t) {
+            self.settle_at = None;
+            self.settle_frame = true;
+            self.bg_dirty = true;
+        }
+        self.island.step(dt);
+        if let Err(e) = self.render() {
+            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+                log::warn!("placa de vídeo reiniciou; recriando tudo");
+                if let Err(e) = self.init_graphics() {
+                    log::error!("não deu para recriar a parte gráfica: {e}");
+                }
+            } else {
+                log::warn!("erro ao desenhar: {e}");
+            }
+        }
+        self.dirty = false;
+    }
+
+    fn win_size(&self) -> (f32, f32) {
+        ((self.win_rect.right - self.win_rect.left) as f32, (self.win_rect.bottom - self.win_rect.top) as f32)
+    }
+
+    /// A região da janela acompanha a forma: fora dela os cliques passam adiante.
+    fn apply_region(&mut self, shape: ShapeRect, radius_px: f32) {
+        let key = (shape.x as i32, shape.y as i32, shape.w as i32, shape.h as i32, radius_px as i32);
+        if self.region == Some(key) {
+            return;
+        }
+        self.region = Some(key);
+        unsafe {
+            let d = (radius_px * 2.0).round() as i32;
+            let rgn = CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, d, d);
+            SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+
+    fn render(&mut self) -> windows_core::Result<()> {
+        let live = self.live();
+        let quality = self.effective_quality();
+        let (w, _h) = self.win_size();
+        let shape = self.island.shape(w, self.scale);
+        self.params.corner_radius = self.island.corner_radius();
+        let radius_px = self.params.corner_radius * self.scale;
+        self.apply_region(shape, radius_px);
+        let Some(g) = self.gfx.as_mut() else { return Ok(()) };
+
+        if live && self.bg_dirty {
+            if let Some(cap) = &self.capture {
+                if let Some((srv, mapping)) = cap.mirror() {
+                    let mon = mapping.monitor;
+                    let r = self.win_rect;
+                    let region = RECT {
+                        left: r.left.max(mon.left),
+                        top: r.top.max(mon.top),
+                        right: r.right.min(mon.right),
+                        bottom: r.bottom.min(mon.bottom),
+                    };
+                    if region.right > region.left && region.bottom > region.top {
+                        g.glass.update_background(&g.gpu, &srv, &mapping, region, quality)?;
+                        self.bg_updates += 1;
+                    }
+                    self.bg_dirty = false;
+                    self.last_bg_update = Instant::now();
+                }
+            }
+        }
+
+        let cursor = if self.island.kind == Kind::Expanded { self.cursor } else { None };
+        g.glass.composite(
+            &g.gpu,
+            g.surface.rtv(),
+            g.surface.width,
+            g.surface.height,
+            (self.win_rect.left, self.win_rect.top),
+            shape,
+            cursor,
+            &self.params,
+            live,
+            self.scale,
+        );
+
+        let d2d = &g.gpu.d2d;
+        unsafe {
+            d2d.SetTarget(g.surface.d2d_target());
+            d2d.BeginDraw();
+            d2d.PushAxisAlignedClip(
+                &draw::rect(shape.x, shape.y, shape.w, shape.h),
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            let ctx = draw::Ctx {
+                d2d,
+                brush: &g.brush,
+                fonts: &g.fonts,
+                scale: self.scale,
+                alpha: self.island.fade.value.clamp(0.0, 1.0),
+            };
+            draw::content(&ctx, &self.island, shape);
+            d2d.PopAxisAlignedClip();
+            let end = d2d.EndDraw(None, None);
+            d2d.SetTarget(None);
+            end?;
+        }
+
+        g.surface.present()?;
+        self.frames += 1;
+        if let Some(c) = &self.capture {
+            c.note_present();
+            if self.settle_frame {
+                self.settle_frame = false;
+            } else {
+                self.settle_at = Some(Instant::now() + Duration::from_millis(250));
+            }
+        }
+        if !self.first_present_logged {
+            self.first_present_logged = true;
+            log::info!("primeiro quadro na tela em {} ms desde o início", self.start.elapsed().as_millis());
+        }
+        Ok(())
+    }
+
+    fn set_visible_state(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if self.visible() { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        self.update_capture();
+        self.dirty = true;
+    }
+
+    fn check_fullscreen(&mut self) {
+        let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
+        if fs != self.hidden_fullscreen {
+            log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
+            self.hidden_fullscreen = fs;
+            self.set_visible_state();
+        }
+    }
+
+    fn reposition(&mut self) {
+        let r = place_on(self.hmon, self.scale);
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        }
+    }
+
+    fn on_window_moved(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut rc);
+        }
+        let resized = (rc.right - rc.left) != (self.win_rect.right - self.win_rect.left)
+            || (rc.bottom - rc.top) != (self.win_rect.bottom - self.win_rect.top);
+        self.win_rect = rc;
+        let hmon = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        if hmon != self.hmon && self.gfx.is_some() {
+            if let Err(e) = self.init_graphics() {
+                log::error!("falha ao trocar de monitor: {e}");
+            }
+            return;
+        }
+        if resized {
+            if let Some(g) = &mut self.gfx {
+                let _ = g.surface.resize(&g.gpu, (rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
+            }
+            self.region = None;
+        }
+        if let Some(c) = &self.capture {
+            c.set_regions(&[rc]);
+        }
+        self.bg_dirty = true;
+        self.dirty = true;
+    }
+
+    /// Mensagem de um agente de IA (vinda de `vitral.exe --agente ...`).
+    pub fn on_agent(&mut self, name: &str, state: &str, text: &str) {
+        let now = Instant::now();
+        let working = matches!(state, "trabalhando" | "working" | "start" | "inicio");
+        log::info!("agente {name}: {state} {text}");
+        let was = self.agents.get(name).copied().unwrap_or(false);
+        if working {
+            self.agents.insert(name.to_string(), true);
+            if !was {
+                let msg = if text.is_empty() { "trabalhando…".to_string() } else { text.to_string() };
+                self.island.show_popup(Popup::Agent { name: name.to_string(), working: true, text: msg }, now);
+            }
+        } else {
+            self.agents.remove(name);
+            let msg = if text.is_empty() {
+                if matches!(state, "erro" | "error") { "parou com erro".to_string() } else { "terminou".to_string() }
+            } else {
+                text.to_string()
+            };
+            self.island.show_popup(Popup::Agent { name: name.to_string(), working: false, text: msg }, now);
+        }
+        self.island.agent_busy = self.agents.values().any(|b| *b);
+        self.dirty = true;
+    }
+
+    /// Estados forçados para demonstração e fotos de tela.
+    fn demo(&mut self, what: &str) {
+        let now = Instant::now() + Duration::from_secs(3600);
+        match what {
+            "aberta" => {
+                self.island.set_hovered(true, Instant::now() - Duration::from_secs(5));
+                self.island.open_now();
+            }
+            "volume" => self.island.show_popup(Popup::Volume { level: 0.62, muted: false }, now),
+            "fone" => self.island.show_popup(
+                Popup::Device { name: "Fones de ouvido".into(), battery: Some(80), connected: true },
+                now,
+            ),
+            "agente" => self.island.show_popup(
+                Popup::Agent { name: "Claude Code".into(), working: false, text: "terminou a tarefa".into() },
+                now,
+            ),
+            _ => {}
+        }
+    }
+
+    fn show_menu(&mut self) {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let Ok(sub) = CreatePopupMenu() else { return };
+            for (i, q) in [Quality::Baixo, Quality::Medio, Quality::Alto, Quality::Economia].into_iter().enumerate() {
+                let flags = if q == self.quality { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &HSTRING::from(q.label()));
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Qualidade do vidro"));
+            let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, w!("Esconder a ilha\tCtrl+Alt+Shift+I"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Sair do Vitral\tCtrl+Alt+Shift+Q"));
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = SetForegroundWindow(self.hwnd);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_TOPALIGN, p.x, p.y, None, self.hwnd, None);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            self.on_command(cmd.0 as usize);
+        }
+    }
+
+    fn on_command(&mut self, cmd: usize) {
+        match cmd {
+            c if (CMD_Q_BASE..CMD_Q_BASE + 4).contains(&c) => {
+                self.quality = [Quality::Baixo, Quality::Medio, Quality::Alto, Quality::Economia][c - CMD_Q_BASE];
+                log::info!("qualidade: {}", self.quality.label());
+                if let Some(g) = &mut self.gfx {
+                    g.glass.release_background();
+                }
+                self.capture = None;
+                self.update_capture();
+            }
+            CMD_PRINT => {
+                self.print_visible = !self.print_visible;
+                let aff = if self.print_visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+                unsafe {
+                    let _ = SetWindowDisplayAffinity(self.hwnd, aff);
+                }
+                self.update_capture();
+            }
+            CMD_HIDE => self.toggle_hidden(),
+            CMD_QUIT => unsafe { PostQuitMessage(0) },
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn toggle_hidden(&mut self) {
+        self.user_hidden = !self.user_hidden;
+        log::info!("ilha {}", if self.user_hidden { "escondida" } else { "visível" });
+        self.set_visible_state();
+    }
+
+    fn finish(&mut self) -> i32 {
+        let mem = process_stats::memory();
+        let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
+        log::info!(
+            "RESUMO: RAM privada {:.1} MB, heap Rust {:.0} KB (pico {:.0} KB), GPU nossa {:.1} MB, quadros {}, fundos {}, captura {} ({} relevantes, {} nossos ignorados), {:.0} s",
+            mem.private_working_set as f64 / 1048576.0,
+            vitral_core::alloc::heap_current() as f64 / 1024.0,
+            vitral_core::alloc::heap_peak() as f64 / 1024.0,
+            (self.gfx.as_ref().map(|g| g.gpu.mem.get()).unwrap_or(0)
+                + self.capture.as_ref().map(|c| c.mirror_bytes()).unwrap_or(0)) as f64
+                / 1048576.0,
+            self.frames,
+            self.bg_updates,
+            cap.frames,
+            cap.relevant,
+            cap.self_skipped,
+            self.start.elapsed().as_secs_f64(),
+        );
+        self.capture = None;
+        self.gfx = None;
+        0
+    }
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if let Some(a) = app() {
+        a.check_fullscreen();
+    }
+}
+
+/// Lê o texto de um WM_COPYDATA: "agente\x1fnome\x1festado\x1ftexto".
+fn parse_copydata(cds: &COPYDATASTRUCT) -> Option<Vec<String>> {
+    if cds.dwData != crate::COPYDATA_MAGIC || cds.lpData.is_null() || cds.cbData > 64 * 1024 {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
+    let s = String::from_utf8_lossy(bytes);
+    Some(s.split('\x1f').map(|p| p.chars().take(200).collect()).collect())
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        if a.hwnd != hwnd {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        match msg {
+            WM_PAINT => {
+                let _ = ValidateRect(Some(hwnd), None);
+                a.dirty = true;
+                LRESULT(0)
+            }
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                let x = (lp.0 & 0xffff) as i16 as f32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+                a.cursor = Some((x, y));
+                if !a.tracking {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    a.tracking = TrackMouseEvent(&mut tme).is_ok();
+                }
+                a.island.set_hovered(true, Instant::now());
+                if a.island.kind == Kind::Expanded {
+                    a.dirty = true;
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE_ => {
+                a.tracking = false;
+                a.cursor = None;
+                a.island.set_hovered(false, Instant::now());
+                a.dirty = true;
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if a.island.kind != Kind::Expanded {
+                    a.island.open_now();
+                    a.dirty = true;
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                a.show_menu();
+                LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGED => {
+                a.on_window_moved();
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_DPICHANGED => {
+                a.scale = (wp.0 & 0xffff) as f32 / 96.0;
+                if let Some(g) = &mut a.gfx {
+                    if let Ok(f) = Fonts::new(&g.gpu.dwrite, a.scale) {
+                        g.fonts = f;
+                    }
+                }
+                a.region = None;
+                a.reposition();
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                log::info!("configuração de monitores mudou");
+                if !sys::monitors().contains(&a.hmon) {
+                    a.hmon = sys::primary_monitor();
+                }
+                a.reposition();
+                a.capture = None;
+                a.update_capture();
+                LRESULT(0)
+            }
+            WM_POWERBROADCAST => {
+                if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
+                    let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
+                    if s.PowerSetting == GUID_POWER_SAVING_STATUS && s.DataLength >= 1 {
+                        let on = s.Data[0] != 0;
+                        if on != a.battery_saver {
+                            log::info!("economia de bateria: {on}");
+                            a.battery_saver = on;
+                            a.update_capture();
+                        }
+                    }
+                }
+                LRESULT(1)
+            }
+            WM_HOTKEY => {
+                match wp.0 as i32 {
+                    HK_TOGGLE => a.toggle_hidden(),
+                    HK_QUIT => PostQuitMessage(0),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                match wp.0 {
+                    TIMER_FULLSCREEN => a.check_fullscreen(),
+                    TIMER_CLOCK => a.dirty = true,
+                    TIMER_QUIT => PostQuitMessage(0),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_COPYDATA => {
+                let cds = &*(lp.0 as *const COPYDATASTRUCT);
+                if let Some(parts) = parse_copydata(cds) {
+                    if parts.first().map(|s| s.as_str()) == Some("agente") && parts.len() >= 3 {
+                        let text = parts.get(3).map(|s| s.as_str()).unwrap_or("");
+                        a.on_agent(&parts[1], &parts[2], text);
+                        return LRESULT(1);
+                    }
+                }
+                LRESULT(0)
+            }
+            m if m == WM_APP_CAPTURE => {
+                if let Some(c) = &a.capture {
+                    c.acknowledge();
+                }
+                a.bg_dirty = true;
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}

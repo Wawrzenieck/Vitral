@@ -1,0 +1,89 @@
+//! Fontes e desenho de texto (DirectWrite).
+
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1DeviceContext, ID2D1SolidColorBrush};
+use windows::Win32::Graphics::DirectWrite::*;
+use windows_core::{PCWSTR, w};
+
+pub struct Fonts {
+    pub title: IDWriteTextFormat,
+    pub body: IDWriteTextFormat,
+    pub small: IDWriteTextFormat,
+    pub clock: IDWriteTextFormat,
+    pub icon: IDWriteTextFormat,
+    pub icon_big: IDWriteTextFormat,
+}
+
+fn format(
+    f: &IDWriteFactory,
+    family: PCWSTR,
+    weight: DWRITE_FONT_WEIGHT,
+    size: f32,
+    align: DWRITE_TEXT_ALIGNMENT,
+) -> windows_core::Result<IDWriteTextFormat> {
+    unsafe {
+        let tf = f.CreateTextFormat(
+            family,
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("pt-BR"),
+        )?;
+        tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        tf.SetTextAlignment(align)?;
+        tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        let sign = f.CreateEllipsisTrimmingSign(&tf)?;
+        let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+        tf.SetTrimming(&trimming, &sign)?;
+        Ok(tf)
+    }
+}
+
+impl Fonts {
+    pub fn new(f: &IDWriteFactory, scale: f32) -> windows_core::Result<Self> {
+        let ui = w!("Segoe UI");
+        let icons = w!("Segoe MDL2 Assets");
+        let l = DWRITE_TEXT_ALIGNMENT_LEADING;
+        let c = DWRITE_TEXT_ALIGNMENT_CENTER;
+        Ok(Self {
+            title: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0 * scale, l)?,
+            body: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, l)?,
+            small: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 11.0 * scale, l)?,
+            clock: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 28.0 * scale, l)?,
+            icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0 * scale, c)?,
+            icon_big: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 18.0 * scale, c)?,
+        })
+    }
+}
+
+/// Desenha `text` dentro de `rect` (corta com reticências se não couber).
+pub fn draw(
+    d2d: &ID2D1DeviceContext,
+    fmt: &IDWriteTextFormat,
+    brush: &ID2D1SolidColorBrush,
+    text: &str,
+    rect: D2D_RECT_F,
+) {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        d2d.DrawText(&wide, fmt, &rect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+    }
+}
+
+/// Glifos da fonte Segoe MDL2 Assets (vem com o Windows 10 e 11).
+pub mod glyph {
+    pub const PLAY: &str = "\u{E768}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const PREV: &str = "\u{E892}";
+    pub const NEXT: &str = "\u{E893}";
+    pub const VOLUME: &str = "\u{E767}";
+    pub const MUTE: &str = "\u{E74F}";
+    pub const CAMERA: &str = "\u{E722}";
+    pub const MIC: &str = "\u{E720}";
+    pub const HEADPHONE: &str = "\u{E7F6}";
+    pub const ROBOT: &str = "\u{E99A}";
+    pub const CHECK: &str = "\u{E73E}";
+    pub const BRIGHTNESS: &str = "\u{E706}";
+}

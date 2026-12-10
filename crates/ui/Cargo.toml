@@ -1,0 +1,9 @@
+[package]
+name = "vitral-ui"
+description = "Peças de interface do Vitral: molas de animação e utilidades de layout."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

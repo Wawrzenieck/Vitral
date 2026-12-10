@@ -18,7 +18,6 @@
 mod app;
 mod dock;
 mod options;
-mod spring;
 
 use std::time::Instant;
 
