@@ -1,0 +1,1249 @@
+//! Dock: barra de apps de vidro na parte de baixo da tela.
+//!
+//! - Apps fixados (começa com os que estão fixados na barra do Windows) e apps abertos.
+//! - Ampliação em onda ao passar o mouse, nome do app em cima do ícone.
+//! - Clique: abre o app; se já está aberto, traz para a frente (ou minimiza/alterna janelas).
+//! - Arrastar para reordenar; arrastar para cima e soltar tira do dock.
+//! - Botão direito: janelas do app, nova janela, fixar/desafixar, fechar, opções do dock.
+//! - Ocultar automaticamente: nunca, quando uma janela encostar, ou sempre.
+//!
+//! Só redesenha quando algo muda ou anima; parado, não gasta CPU.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1, ID2D1SolidColorBrush};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, HMONITOR, SetWindowRgn};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA, SHAppBarMessage};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_core::{HSTRING, PCWSTR, w};
+
+use vitral_core::settings::Settings;
+use vitral_glass::capture::Capture;
+use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect};
+use vitral_render::{Gpu, Surface};
+use vitral_ui::spring::Spring;
+
+use crate::apps::{self, AppRef, Win};
+use crate::draw::{self, rect};
+use crate::sys;
+use crate::text::{self, Fonts};
+
+pub const CLASS_NAME: PCWSTR = w!("VitralDock");
+
+/// Altura da janela do dock (DIP): corpo + ícone ampliado + nome em cima.
+const WIN_H: f32 = 170.0;
+/// Margem dos lados da janela para a ampliação e os nomes não cortarem (DIP).
+const SIDE: f32 = 130.0;
+const GAP: f32 = 10.0;
+const PAD: f32 = 10.0;
+const BOTTOM: f32 = 6.0;
+const SEP_W: f32 = 14.0;
+/// Ampliação máxima e alcance (em ícones) da onda.
+const MAG: f32 = 1.6;
+const RANGE: f32 = 2.8;
+/// Quanto o mouse precisa andar com o botão apertado para virar arrastar (DIP).
+const DRAG_START: f32 = 6.0;
+/// Arrastar acima disto (DIP acima do corpo) e soltar = tirar do dock.
+const REMOVE_ABOVE: f32 = 70.0;
+
+/// Folga antes de esconder quando o mouse sai (modo ocultar).
+const HIDE_GRACE: Duration = Duration::from_millis(600);
+
+pub const WM_APP_DOCK_APPBAR: u32 = WM_APP + 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoHide {
+    Never,
+    Smart,
+    Always,
+}
+
+impl AutoHide {
+    pub fn key(self) -> &'static str {
+        match self {
+            AutoHide::Never => "nunca",
+            AutoHide::Smart => "inteligente",
+            AutoHide::Always => "sempre",
+        }
+    }
+    fn from_key(s: Option<&str>) -> Self {
+        match s {
+            Some("nunca") => AutoHide::Never,
+            Some("sempre") => AutoHide::Always,
+            _ => AutoHide::Smart,
+        }
+    }
+}
+
+/// Tamanhos dos ícones (nome, DIP, valor salvo).
+pub const ICON_SIZES: [(&str, f32, &str); 3] = [("Pequenos", 40.0, "pequeno"), ("Médios", 48.0, "medio"), ("Grandes", 58.0, "grande")];
+
+struct Item {
+    app: AppRef,
+    pinned: bool,
+    /// Janelas do app, da mais recente para a mais antiga.
+    windows: Vec<HWND>,
+    icon: Option<ID2D1Bitmap1>,
+    icon_tried: bool,
+    size: Spring,
+    appear: Spring,
+    /// Pulinho ao abrir (até a primeira janela aparecer).
+    bounce_until: Option<Instant>,
+    bounce_start: Instant,
+    /// Pedindo atenção (janela piscando na barra).
+    attention: bool,
+}
+
+impl Item {
+    fn new(app: AppRef, pinned: bool, icon: f32, visible: bool) -> Self {
+        let mut appear = Spring::new(if visible { 1.0 } else { 0.0 }, 0.28, 0.9);
+        appear.target = 1.0;
+        Self {
+            app,
+            pinned,
+            windows: Vec::new(),
+            icon: None,
+            icon_tried: false,
+            size: Spring::new(icon, 0.16, 0.92).with_epsilon(0.05),
+            appear,
+            bounce_until: None,
+            bounce_start: Instant::now(),
+            attention: false,
+        }
+    }
+    fn removing(&self) -> bool {
+        self.appear.target == 0.0
+    }
+}
+
+struct Gfx {
+    surface: Surface,
+    glass: GlassRenderer,
+    brush: ID2D1SolidColorBrush,
+    fonts: Fonts,
+}
+
+/// O que o dock pega emprestado da ilha para desenhar.
+pub struct Env<'a> {
+    pub gpu: &'a Gpu,
+    pub capture: Option<&'a Capture>,
+    pub live: bool,
+    pub quality: Quality,
+}
+
+/// O que o menu do dock pediu para a ilha fazer.
+pub enum Request {
+    None,
+    /// Ligar/desligar o esconder da barra do Windows.
+    ToggleTaskbar,
+    /// Desligar o dock.
+    TurnOff,
+}
+
+pub struct Dock {
+    pub hwnd: HWND,
+    pub hmon: HMONITOR,
+    gfx: Option<Gfx>,
+    params: GlassParams,
+    items: Vec<Item>,
+    cache: HashMap<isize, Win>,
+    own_pid: u32,
+    pub scale: f32,
+    icon: f32,
+    magnify: bool,
+    pub autohide: AutoHide,
+    /// 0 = aparecendo, 1 = escondido.
+    hide: Spring,
+    pub win_rect: RECT,
+    mouse: Option<(f32, f32)>,
+    tracking: bool,
+    left_at: Option<Instant>,
+    pressed: Option<(usize, f32, f32)>,
+    dragging: Option<usize>,
+    pub taskbar_hidden: bool,
+    fullscreen: bool,
+    overlap: bool,
+    appbar: bool,
+    pub dirty: bool,
+    pub bg_dirty: bool,
+    last_bg: Instant,
+    last_frame: Instant,
+    windows_dirty: Option<Instant>,
+    region: Option<(i32, i32, i32, i32, i32)>,
+    shell_msg: u32,
+    foreground: HWND,
+    /// A swapchain precisa mudar de tamanho (janela mudou).
+    need_resize: bool,
+    need_fonts: bool,
+    /// Menu do dock aberto (o dock não se coloca por cima dele).
+    menu_open: bool,
+    pub frames: u64,
+}
+
+fn ease_wave(d: f32) -> f32 {
+    if d.abs() >= RANGE { 0.0 } else { ((std::f32::consts::PI * d / RANGE).cos() + 1.0) * 0.5 }
+}
+
+impl Dock {
+    pub fn create(hinst: HINSTANCE, hmon: HMONITOR, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
+        unsafe {
+            let m = sys::monitor_info(hmon).rcMonitor;
+            let hwnd = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                CLASS_NAME,
+                w!("Vitral Dock"),
+                WS_POPUP,
+                m.left,
+                m.bottom - WIN_H as i32,
+                m.right - m.left,
+                WIN_H as i32,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )?;
+            if !prints {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
+            let _ = RegisterShellHookWindow(hwnd);
+            let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+            let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(48.0);
+            let mut params = GlassParams::default();
+            params.corner_radius = 20.0;
+            params.shadow_opacity = 0.0;
+            params.tint = [0.06, 0.07, 0.09, 0.34];
+            params.body_alpha = 0.85;
+            params.refraction = 14.0;
+            params.edge_width = 12.0;
+            params.cursor_radius = 80.0;
+            params.cursor_intensity = 0.06;
+            let mut d = Self {
+                hwnd,
+                hmon,
+                gfx: None,
+                params,
+                items: Vec::new(),
+                cache: HashMap::new(),
+                own_pid: std::process::id(),
+                scale,
+                icon,
+                magnify: settings.get_bool("dock_ampliacao", true),
+                autohide: AutoHide::from_key(settings.get("dock_ocultar")),
+                hide: Spring::new(0.0, 0.22, 1.0),
+                win_rect: RECT::default(),
+                mouse: None,
+                tracking: false,
+                left_at: None,
+                pressed: None,
+                dragging: None,
+                taskbar_hidden,
+                fullscreen: false,
+                overlap: false,
+                appbar: false,
+                dirty: true,
+                bg_dirty: true,
+                last_bg: Instant::now() - Duration::from_secs(1),
+                last_frame: Instant::now(),
+                windows_dirty: None,
+                region: None,
+                shell_msg,
+                foreground: GetForegroundWindow(),
+                need_resize: false,
+                need_fonts: false,
+                menu_open: false,
+                frames: 0,
+            };
+            // Fixados: os salvos; na primeira vez, os da barra do Windows.
+            let pins: Vec<String> = match settings.get("dock_fixados") {
+                Some(s) => s.split('|').filter(|p| !p.is_empty()).map(String::from).collect(),
+                None => apps::taskbar_pins(),
+            };
+            for p in pins {
+                let a = AppRef::from_launch(&p);
+                log::debug!("dock: fixado {:?} exe={:?} id={:?} ({p})", a.name, a.exe, a.aumid);
+                d.items.push(Item::new(a, true, icon, true));
+            }
+            d.refresh_windows();
+            for it in &mut d.items {
+                it.appear.snap(1.0);
+            }
+            d.place();
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            log::info!("dock pronto: {} apps ({} fixados)", d.items.len(), d.items.iter().filter(|i| i.pinned).count());
+            Ok(d)
+        }
+    }
+
+    pub fn init_graphics(&mut self, gpu: &Gpu) -> windows_core::Result<()> {
+        self.gfx = None;
+        let (w, h) = self.win_px();
+        let surface = Surface::new(gpu, self.hwnd, w as u32, h as u32)?;
+        let glass = GlassRenderer::new(gpu)?;
+        let brush = unsafe { gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)? };
+        let fonts = Fonts::new(&gpu.dwrite, self.scale)?;
+        self.gfx = Some(Gfx { surface, glass, brush, fonts });
+        for it in &mut self.items {
+            it.icon = None;
+            it.icon_tried = false;
+        }
+        self.dirty = true;
+        self.bg_dirty = true;
+        Ok(())
+    }
+
+    pub fn waitable(&self) -> Option<HANDLE> {
+        self.gfx.as_ref().map(|g| g.surface.waitable())
+    }
+
+    fn win_px(&self) -> (i32, i32) {
+        (self.win_rect.right - self.win_rect.left, self.win_rect.bottom - self.win_rect.top)
+    }
+
+    fn win_dip(&self) -> (f32, f32) {
+        let (w, h) = self.win_px();
+        (w as f32 / self.scale, h as f32 / self.scale)
+    }
+
+    /// Onde a janela fica: embaixo do monitor (ou em cima da barra do Windows, se ela estiver lá).
+    pub fn place(&mut self) {
+        let info = sys::monitor_info(self.hmon);
+        let m = info.rcMonitor;
+        let bottom = if self.taskbar_hidden { m.bottom } else { info.rcWork.bottom.min(m.bottom) };
+        let h = (WIN_H * self.scale).round() as i32;
+        let r = RECT { left: m.left, top: bottom - h, right: m.right, bottom };
+        if r != self.win_rect {
+            self.win_rect = r;
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+            }
+            self.need_resize = true;
+            self.region = None;
+            self.bg_dirty = true;
+            self.dirty = true;
+        }
+        self.update_appbar();
+    }
+
+    /// Reserva o espaço do dock na tela (janelas maximizadas param em cima dele) quando
+    /// a barra do Windows está escondida e o dock não se esconde sozinho.
+    fn update_appbar(&mut self) {
+        let want = self.taskbar_hidden && self.autohide == AutoHide::Never && !self.fullscreen;
+        unsafe {
+            let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+            if want && !self.appbar {
+                abd.uCallbackMessage = WM_APP_DOCK_APPBAR;
+                SHAppBarMessage(ABM_NEW, &mut abd);
+                self.appbar = true;
+            }
+            if !want && self.appbar {
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+                self.appbar = false;
+                return;
+            }
+            if want {
+                let m = sys::monitor_info(self.hmon).rcMonitor;
+                let h = ((self.icon + 16.0 + BOTTOM) * self.scale).round() as i32;
+                abd.uEdge = ABE_BOTTOM;
+                abd.rc = RECT { left: m.left, top: m.bottom - h, right: m.right, bottom: m.bottom };
+                SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                abd.rc.top = abd.rc.bottom - h;
+                SHAppBarMessage(ABM_SETPOS, &mut abd);
+            }
+        }
+    }
+
+    pub fn destroy(&mut self) {
+        if self.appbar {
+            unsafe {
+                let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+            self.appbar = false;
+        }
+        unsafe {
+            let _ = DeregisterShellHookWindow(self.hwnd);
+            let _ = DestroyWindow(self.hwnd);
+        }
+        self.gfx = None;
+    }
+
+    // ---------- modelo ----------
+
+    fn pinned_count(&self) -> usize {
+        self.items.iter().filter(|i| i.pinned).count()
+    }
+
+    /// Relê as janelas abertas e distribui pelos apps.
+    pub fn refresh_windows(&mut self) {
+        crate::watchdog::busy(crate::watchdog::Ui::Dock);
+        struct S {
+            own: u32,
+            out: Vec<HWND>,
+        }
+        unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows_core::BOOL {
+            let s = unsafe { &mut *(lp.0 as *mut S) };
+            if apps::is_app_window(h, s.own) {
+                s.out.push(h);
+            }
+            TRUE
+        }
+        let mut s = S { own: self.own_pid, out: Vec::new() };
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize));
+        }
+        let alive: std::collections::HashSet<isize> = s.out.iter().map(|h| h.0 as isize).collect();
+        self.cache.retain(|k, _| alive.contains(k));
+        for it in &mut self.items {
+            it.windows.clear();
+        }
+        for h in s.out {
+            let w = self.cache.entry(h.0 as isize).or_insert_with(|| apps::describe(h)).clone();
+            match self.items.iter_mut().find(|i| i.app.owns(&w)) {
+                Some(it) => it.windows.push(h),
+                None => {
+                    let mut it = Item::new(AppRef::from_window(&w), false, self.icon, false);
+                    it.windows.push(h);
+                    log::info!("dock: app aberto {}", it.app.name);
+                    log::debug!("dock:   exe={:?} id={:?}", w.exe, w.aumid);
+                    self.items.push(it);
+                }
+            }
+        }
+        for it in &mut self.items {
+            if !it.windows.is_empty() {
+                it.bounce_until = None;
+                if it.removing() {
+                    it.appear.target = 1.0;
+                }
+            } else {
+                it.attention = false;
+                if !it.pinned {
+                    it.appear.target = 0.0;
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn save_pins(&self, settings: &mut Settings) {
+        let v: Vec<&str> = self.items.iter().filter(|i| i.pinned).map(|i| i.app.launch.as_str()).filter(|s| !s.is_empty()).collect();
+        settings.set("dock_fixados", &v.join("|"));
+        if let Err(e) = settings.save() {
+            log::warn!("dock: não deu para salvar os fixados: {e}");
+        }
+    }
+
+    // ---------- geometria (DIP, relativo à janela) ----------
+
+    fn body_h(&self) -> f32 {
+        self.icon + 16.0
+    }
+
+    /// Parte de baixo do corpo, já com o deslize de esconder.
+    fn body_bottom(&self) -> f32 {
+        let (_, h) = self.win_dip();
+        h - BOTTOM + self.hide.value * (self.body_h() + BOTTOM + 6.0)
+    }
+
+    /// Índice depois do qual vai a linha separando fixados de abertos.
+    fn separator_after(&self) -> Option<usize> {
+        let p = self.pinned_count();
+        let others = self.items.iter().filter(|i| !i.pinned && i.appear.value > 0.01).count();
+        (p > 0 && others > 0).then(|| p - 1)
+    }
+
+    /// Centros dos ícones sem ampliação (para a onda não "tremer").
+    fn base_centers(&self) -> Vec<f32> {
+        let (w, _) = self.win_dip();
+        let sep = self.separator_after();
+        let mut total = PAD * 2.0 - GAP;
+        for (i, it) in self.items.iter().enumerate() {
+            total += (self.icon + GAP) * it.appear.value;
+            if sep == Some(i) {
+                total += SEP_W;
+            }
+        }
+        let mut x = (w - total) * 0.5 + PAD;
+        let mut out = Vec::with_capacity(self.items.len());
+        for (i, it) in self.items.iter().enumerate() {
+            let slot = (self.icon + GAP) * it.appear.value;
+            out.push(x + self.icon * 0.5 * it.appear.value);
+            x += slot;
+            if sep == Some(i) {
+                x += SEP_W;
+            }
+        }
+        out
+    }
+
+    /// Posições atuais: (centro x, tamanho) de cada ícone e o corpo (x, largura).
+    fn layout(&self) -> (Vec<(f32, f32)>, f32, f32) {
+        let (w, _) = self.win_dip();
+        let sep = self.separator_after();
+        let sizes: Vec<f32> = self.items.iter().map(|i| i.size.value * i.appear.value).collect();
+        let mut total = PAD * 2.0 - GAP;
+        for (i, (s, it)) in sizes.iter().zip(&self.items).enumerate() {
+            total += s + GAP * it.appear.value;
+            if sep == Some(i) {
+                total += SEP_W;
+            }
+        }
+        let total = total.max(self.icon + PAD * 2.0);
+        let left = (w - total) * 0.5;
+        let mut x = left + PAD;
+        let mut out = Vec::with_capacity(sizes.len());
+        for (i, (s, it)) in sizes.iter().zip(&self.items).enumerate() {
+            out.push((x + s * 0.5, *s));
+            x += s + GAP * it.appear.value;
+            if sep == Some(i) {
+                x += SEP_W;
+            }
+        }
+        (out, left, total)
+    }
+
+    fn body_shape(&self) -> ShapeRect {
+        let (_, left, total) = self.layout();
+        let h = self.body_h();
+        let bottom = self.body_bottom();
+        ShapeRect { x: left * self.scale, y: (bottom - h) * self.scale, w: total * self.scale, h: h * self.scale }
+    }
+
+    /// Ícone sob o mouse.
+    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        let (pos, _, _) = self.layout();
+        let bottom = self.body_bottom();
+        for (i, (cx, s)) in pos.iter().enumerate() {
+            let top = bottom - 8.0 - s - 6.0;
+            if x >= cx - s * 0.5 - GAP * 0.5 && x <= cx + s * 0.5 + GAP * 0.5 && y >= top && y <= bottom {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn hovered(&self) -> bool {
+        self.mouse.is_some()
+    }
+
+    fn update_targets(&mut self) {
+        let base = self.base_centers();
+        let mx = if self.magnify && self.dragging.is_none() { self.mouse.map(|m| m.0) } else { None };
+        let icon = self.icon;
+        for (it, c) in self.items.iter_mut().zip(base) {
+            let k = mx.map(|x| ease_wave((x - c) / (icon + GAP))).unwrap_or(0.0);
+            it.size.target = icon * (1.0 + (MAG - 1.0) * k);
+        }
+        // Esconder: em tela cheia sempre; senão conforme o modo.
+        let want_hidden = self.fullscreen
+            || match self.autohide {
+                AutoHide::Never => false,
+                AutoHide::Smart => self.overlap,
+                AutoHide::Always => true,
+            };
+        let grace = self.left_at.is_some_and(|t| t.elapsed() < HIDE_GRACE);
+        let show = self.hovered() || grace || self.dragging.is_some();
+        self.hide.target = if want_hidden && !show { 1.0 } else { 0.0 };
+    }
+
+    fn animating(&self) -> bool {
+        !self.hide.is_settled()
+            || self.items.iter().any(|i| !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some())
+    }
+
+    /// Quando acordar: None = dormir até chegar mensagem.
+    pub fn next_wake(&mut self, now: Instant, capture_min: Duration, live: bool) -> Option<Instant> {
+        if let Some(t) = self.windows_dirty {
+            if now >= t {
+                self.windows_dirty = None;
+                self.refresh_windows();
+            }
+        }
+        if self.left_at.is_some_and(|t| now.duration_since(t) >= HIDE_GRACE) {
+            self.left_at = None;
+            self.dirty = true;
+        }
+        self.update_targets();
+        if self.dirty || self.animating() {
+            return Some(now);
+        }
+        let mut wake: Option<Instant> = self.windows_dirty;
+        if let Some(t) = self.left_at {
+            let t = t + HIDE_GRACE;
+            wake = Some(wake.map_or(t, |w| w.min(t)));
+        }
+        if live && self.bg_dirty && self.hide.value < 0.99 {
+            let t = self.last_bg + capture_min;
+            if now >= t {
+                return Some(now);
+            }
+            wake = Some(wake.map_or(t, |w| w.min(t)));
+        }
+        wake
+    }
+
+    // ---------- desenho ----------
+
+    fn apply_region(&mut self) {
+        let s = self.scale;
+        let (wpx, hpx) = self.win_px();
+        let key = if self.hide.value > 0.98 && !self.hovered() {
+            // Escondido: só uma linha fina embaixo para o mouse fazer o dock voltar.
+            (0, hpx - 2, wpx, 2, 0)
+        } else if self.hovered() || self.dragging.is_some() {
+            // Com o mouse em cima: corpo + ícones ampliados + nome.
+            let b = self.body_shape();
+            let top = (b.y - (self.icon * (MAG - 1.0) + 46.0) * s).max(0.0);
+            (b.x as i32 - (SIDE * s * 0.5) as i32, top as i32, (b.w + SIDE * s) as i32, (b.y + b.h - top) as i32 + 1, 0)
+        } else {
+            let b = self.body_shape();
+            (b.x as i32, b.y as i32, b.w as i32, b.h as i32, (self.params.corner_radius * s * 2.0) as i32)
+        };
+        if self.region == Some(key) {
+            return;
+        }
+        self.region = Some(key);
+        unsafe {
+            let rgn = if key.4 > 0 {
+                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, key.4, key.4)
+            } else {
+                CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
+            };
+            SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+
+    /// Retângulo do corpo na tela (para a captura do fundo).
+    pub fn body_screen(&self) -> RECT {
+        let b = self.body_shape();
+        let pad = (24.0 * self.scale) as i32;
+        RECT {
+            left: self.win_rect.left + b.x as i32 - pad,
+            top: self.win_rect.top + b.y as i32 - pad,
+            right: self.win_rect.left + (b.x + b.w) as i32 + pad,
+            bottom: self.win_rect.top + (b.y + b.h) as i32 + pad,
+        }
+    }
+
+    pub fn frame(&mut self, env: &Env) -> windows_core::Result<()> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
+        self.last_frame = now;
+        self.update_targets();
+        self.hide.step(dt);
+        for it in &mut self.items {
+            it.size.step(dt);
+            it.appear.step(dt);
+            if it.bounce_until.is_some_and(|t| now >= t) {
+                it.bounce_until = None;
+            }
+        }
+        // Remove de vez quem terminou de sumir.
+        let before = self.items.len();
+        self.items.retain(|i| !(i.removing() && i.appear.value < 0.02));
+        if self.items.len() != before {
+            self.pressed = None;
+            self.dragging = None;
+        }
+        self.apply_region();
+        self.render(env, now)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn render(&mut self, env: &Env, now: Instant) -> windows_core::Result<()> {
+        let s = self.scale;
+        let shape = self.body_shape();
+        let (pos, _, _) = self.layout();
+        let body_bottom = self.body_bottom();
+        let sep = self.separator_after();
+        let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
+        let fg = self.foreground;
+        let body_h = self.body_h();
+        let live = env.live && self.hide.value < 0.99;
+
+        // Ícones que ainda não foram carregados.
+        let need_resize = std::mem::take(&mut self.need_resize);
+        let (wpx, hpx) = self.win_px();
+        let Some(g) = self.gfx.as_mut() else { return Ok(()) };
+        if need_resize {
+            g.surface.resize(env.gpu, wpx as u32, hpx as u32)?;
+        }
+        if std::mem::take(&mut self.need_fonts) {
+            g.fonts = Fonts::new(&env.gpu.dwrite, s)?;
+        }
+        for it in &mut self.items {
+            if !it.icon_tried {
+                it.icon_tried = true;
+                crate::watchdog::busy(crate::watchdog::Ui::Dock);
+                let px = ((self.icon * MAG * s).ceil() as u32).clamp(32, 256);
+                it.icon = apps::load_icon(env.gpu, &it.app, px);
+                if it.icon.is_none() {
+                    log::info!("dock: sem ícone para {}", it.app.name);
+                }
+            }
+        }
+
+        if live && self.bg_dirty {
+            if let Some(cap) = env.capture {
+                if let Some((srv, mapping)) = cap.mirror() {
+                    let mon = mapping.monitor;
+                    let r = {
+                        let b = shape;
+                        let pad = (24.0 * s) as i32;
+                        RECT {
+                            left: self.win_rect.left + b.x as i32 - pad,
+                            top: self.win_rect.top + b.y as i32 - pad,
+                            right: self.win_rect.left + (b.x + b.w) as i32 + pad,
+                            bottom: self.win_rect.top + (b.y + b.h) as i32 + pad,
+                        }
+                    };
+                    let region = RECT {
+                        left: r.left.max(mon.left),
+                        top: r.top.max(mon.top),
+                        right: r.right.min(mon.right),
+                        bottom: r.bottom.min(mon.bottom),
+                    };
+                    if region.right > region.left && region.bottom > region.top {
+                        g.glass.update_background(env.gpu, &srv, &mapping, region, env.quality)?;
+                    }
+                    self.bg_dirty = false;
+                    self.last_bg = Instant::now();
+                }
+            }
+        }
+
+        let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
+        g.glass.composite(
+            env.gpu,
+            g.surface.rtv(),
+            g.surface.width,
+            g.surface.height,
+            (self.win_rect.left, self.win_rect.top),
+            shape,
+            cursor,
+            &self.params,
+            live,
+            s,
+        );
+
+        let d2d = &env.gpu.d2d;
+        unsafe {
+            d2d.SetTarget(g.surface.d2d_target());
+            d2d.BeginDraw();
+            let ctx = draw::Ctx { d2d, brush: &g.brush, fonts: &g.fonts, scale: s, alpha: 1.0 };
+            // Linha separando fixados de abertos.
+            if let Some(i) = sep {
+                if let (Some(a), Some(b)) = (pos.get(i), pos.get(i + 1)) {
+                    let x = ((a.0 + a.1 * 0.5) + (b.0 - b.1 * 0.5)) * 0.5;
+                    ctx.white(0.22);
+                    ctx.fill_round(rect(x * s - 0.5 * s, (body_bottom - body_h + 14.0) * s, 1.0 * s, (body_h - 28.0) * s), 0.0);
+                }
+            }
+            for (i, (it, (cx, size))) in self.items.iter().zip(&pos).enumerate() {
+                if *size < 1.0 {
+                    continue;
+                }
+                let mut bottom = body_bottom - 8.0;
+                if let Some(until) = it.bounce_until {
+                    let t = now.duration_since(it.bounce_start).as_secs_f32();
+                    let left = until.saturating_duration_since(now).as_secs_f32();
+                    bottom -= (t * std::f32::consts::PI * 2.4).sin().abs() * 16.0 * (left / 4.0).min(1.0);
+                }
+                let mut x = *cx;
+                if self.dragging == Some(i) {
+                    if let Some((mx, my)) = self.mouse {
+                        x = mx;
+                        bottom = bottom.min(my + size * 0.5);
+                    }
+                }
+                let r = rect((x - size * 0.5) * s, (bottom - size) * s, size * s, size * s);
+                let alpha = it.appear.value.clamp(0.0, 1.0) * if self.dragging == Some(i) { 0.85 } else { 1.0 };
+                match &it.icon {
+                    Some(bmp) => {
+                        d2d.DrawBitmap(bmp, Some(&r), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    }
+                    None => {
+                        ctx.color(0.35, 0.38, 0.45, 0.9 * alpha);
+                        ctx.fill_round(r, size * 0.22 * s);
+                        ctx.white(0.9 * alpha);
+                        let letter: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        text::draw(d2d, &g.fonts.title, &g.brush, &letter, r);
+                    }
+                }
+                // Indicador de aberto (mais largo no app em foco; laranja pedindo atenção).
+                if !it.windows.is_empty() && self.dragging != Some(i) {
+                    let focused = it.windows.contains(&fg);
+                    let w = if focused { 12.0 } else { 4.0 };
+                    if it.attention {
+                        ctx.color(1.0, 0.62, 0.25, 1.0);
+                    } else {
+                        ctx.white(if focused { 0.95 } else { 0.6 });
+                    }
+                    ctx.fill_round(rect((cx - w * 0.5) * s, (body_bottom - 5.0) * s, w * s, 3.0 * s), 1.5 * s);
+                }
+            }
+            // Nome do app sob o mouse.
+            if let (Some(i), None) = (hover, self.dragging) {
+                if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
+                    let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
+                    let tw = (label.chars().count() as f32 * 7.2 + 24.0).clamp(44.0, 320.0);
+                    let top = body_bottom - 8.0 - size - 36.0;
+                    let r = rect((cx - tw * 0.5) * s, top * s, tw * s, 26.0 * s);
+                    ctx.color(0.08, 0.09, 0.11, 0.88);
+                    ctx.fill_round(r, 8.0 * s);
+                    ctx.white(0.95);
+                    text::draw(d2d, &g.fonts.button, &g.brush, &label, r);
+                }
+            }
+            let end = d2d.EndDraw(None, None);
+            d2d.SetTarget(None);
+            end?;
+        }
+        g.surface.present()?;
+        self.frames += 1;
+        if let Some(c) = env.capture {
+            c.note_present();
+        }
+        Ok(())
+    }
+
+    // ---------- eventos ----------
+
+    pub fn set_fullscreen(&mut self, fs: bool) {
+        if fs != self.fullscreen {
+            self.fullscreen = fs;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            self.update_appbar();
+            self.dirty = true;
+        }
+    }
+
+    /// Alguma janela (maximizada ou não) encosta no dock? (para o modo inteligente)
+    pub fn check_overlap(&mut self) {
+        if self.autohide != AutoHide::Smart {
+            return;
+        }
+        let ov = unsafe {
+            let fg = GetForegroundWindow();
+            let mut r = RECT::default();
+            let mut ov = false;
+            if !fg.is_invalid() && apps::is_app_window(fg, self.own_pid) && !IsIconic(fg).as_bool() && GetWindowRect(fg, &mut r).is_ok() {
+                // Área que o dock ocupa aparecendo (largura máxima atual, altura do corpo).
+                let b = self.body_shape();
+                let top = self.win_rect.bottom - ((self.body_h() + BOTTOM) * self.scale) as i32;
+                let left = self.win_rect.left + b.x as i32;
+                let right = left + b.w as i32;
+                ov = r.bottom > top && r.top < self.win_rect.bottom && r.right > left && r.left < right;
+            }
+            ov
+        };
+        if ov != self.overlap {
+            self.overlap = ov;
+            self.dirty = true;
+        }
+    }
+
+    pub fn raise(&self) {
+        if self.menu_open || self.fullscreen {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+        }
+    }
+
+    fn launch(&mut self, i: usize) {
+        let Some(it) = self.items.get_mut(i) else { return };
+        apps::launch(&it.app.launch);
+        it.bounce_start = Instant::now();
+        it.bounce_until = Some(Instant::now() + Duration::from_secs(4));
+        self.dirty = true;
+    }
+
+    fn click(&mut self, i: usize) {
+        let Some(it) = self.items.get(i) else { return };
+        if it.windows.is_empty() {
+            self.launch(i);
+            return;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        let wins = it.windows.clone();
+        match wins.iter().position(|h| *h == fg) {
+            Some(_) if wins.len() == 1 => apps::minimize(fg),
+            // Várias janelas e uma já está na frente: vai para a mais antiga (dá a volta em todas).
+            Some(_) => apps::activate(*wins.last().unwrap()),
+            None => apps::activate(wins[0]),
+        }
+        if let Some(it) = self.items.get_mut(i) {
+            it.attention = false;
+        }
+    }
+
+    /// Mensagens da janela do dock. Devolve o que a ilha precisa fazer.
+    pub fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, settings: &mut Settings) -> (Option<LRESULT>, Request) {
+        let s = self.scale;
+        let pt = || ((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s);
+        let mut req = Request::None;
+        let r = match msg {
+            WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_MOUSEMOVE => {
+                let (x, y) = pt();
+                self.mouse = Some((x, y));
+                self.left_at = None;
+                if !self.tracking {
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                    self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+                }
+                if let (Some((i, px, py)), None) = (self.pressed, self.dragging) {
+                    if ((x - px).powi(2) + (y - py).powi(2)).sqrt() > DRAG_START && self.items.get(i).is_some_and(|it| it.pinned) {
+                        self.dragging = Some(i);
+                    }
+                }
+                if let Some(i) = self.dragging {
+                    // Troca de lugar com o vizinho quando passa do centro dele (só entre fixados).
+                    let base = self.base_centers();
+                    let pinned = self.pinned_count();
+                    if i + 1 < pinned && x > base[i + 1] {
+                        self.items.swap(i, i + 1);
+                        self.dragging = Some(i + 1);
+                        self.pressed = self.pressed.map(|(_, a, b)| (i + 1, a, b));
+                    } else if i > 0 && x < base[i - 1] {
+                        self.items.swap(i, i - 1);
+                        self.dragging = Some(i - 1);
+                        self.pressed = self.pressed.map(|(_, a, b)| (i - 1, a, b));
+                    }
+                }
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
+            0x02A3 /* WM_MOUSELEAVE */ => {
+                self.tracking = false;
+                if self.dragging.is_none() {
+                    self.mouse = None;
+                    self.left_at = Some(Instant::now());
+                }
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = pt();
+                if let Some(i) = self.hit(x, y) {
+                    self.pressed = Some((i, x, y));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = pt();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let pressed = self.pressed.take();
+                if let Some(i) = self.dragging.take() {
+                    let top = self.body_bottom() - self.body_h();
+                    if y < top - REMOVE_ABOVE {
+                        if let Some(it) = self.items.get_mut(i) {
+                            log::info!("dock: desafixado {}", it.app.name);
+                            it.pinned = false;
+                            if it.windows.is_empty() {
+                                it.appear.target = 0.0;
+                            } else {
+                                // Continua aberto: vai para o grupo dos abertos.
+                                let it = self.items.remove(i);
+                                self.items.push(it);
+                            }
+                        }
+                    }
+                    self.save_pins(settings);
+                } else if let Some((i, _, _)) = pressed {
+                    if self.hit(x, y) == Some(i) {
+                        self.click(i);
+                    }
+                }
+                if !unsafe { cursor_inside(self.hwnd) } {
+                    self.mouse = None;
+                    self.left_at = Some(Instant::now());
+                }
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
+            WM_MBUTTONUP => {
+                let (x, y) = pt();
+                if let Some(i) = self.hit(x, y) {
+                    self.launch(i);
+                }
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONUP => {
+                let (x, y) = pt();
+                req = self.menu(self.hit(x, y), settings);
+                Some(LRESULT(0))
+            }
+            m if m == WM_APP_DOCK_APPBAR => {
+                // A posição de alguma barra mudou: ajusta a reserva de espaço.
+                if wp.0 as u32 == windows::Win32::UI::Shell::ABN_POSCHANGED {
+                    self.update_appbar();
+                }
+                Some(LRESULT(0))
+            }
+            m if m == self.shell_msg && self.shell_msg != 0 => {
+                let code = wp.0 as u32;
+                let h = HWND(lp.0 as *mut _);
+                match code {
+                    // Janela nova, fechada, título mudou.
+                    1 | 2 | 6 => {
+                        if code == 6 {
+                            if let Some(w) = self.cache.get_mut(&(h.0 as isize)) {
+                                w.title = apps::window_title(h);
+                            }
+                        }
+                        self.schedule_refresh(if code == 6 { 400 } else { 60 });
+                    }
+                    // Janela ativada.
+                    4 | 0x8004 => {
+                        self.foreground = h;
+                        if let Some(it) = self.items.iter_mut().find(|i| i.windows.contains(&h)) {
+                            it.attention = false;
+                            // A ativa vai para a frente da lista do app.
+                            if let Some(p) = it.windows.iter().position(|x| *x == h) {
+                                let w = it.windows.remove(p);
+                                it.windows.insert(0, w);
+                            }
+                        } else {
+                            self.schedule_refresh(60);
+                        }
+                        self.check_overlap();
+                        self.dirty = true;
+                    }
+                    // Pedindo atenção.
+                    0x8006 => {
+                        if let Some(it) = self.items.iter_mut().find(|i| i.windows.contains(&h)) {
+                            it.attention = h != self.foreground;
+                            self.dirty = true;
+                        }
+                    }
+                    _ => {}
+                }
+                Some(LRESULT(0))
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                self.place();
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                self.scale = (wp.0 & 0xffff) as f32 / 96.0;
+                self.win_rect = RECT::default();
+                self.place();
+                self.need_fonts = true;
+                for it in &mut self.items {
+                    it.icon_tried = false;
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
+        };
+        (r, req)
+    }
+
+    /// Demonstração: mouse parado em cima do dock (fração da largura do corpo).
+    pub fn demo_hover(&mut self, frac: f32) {
+        let (_, left, total) = self.layout();
+        let y = self.body_bottom() - self.body_h() * 0.5;
+        self.mouse = Some((left + total * frac, y));
+        self.tracking = true;
+        self.dirty = true;
+    }
+
+    pub fn schedule_refresh(&mut self, ms: u64) {
+        let t = Instant::now() + Duration::from_millis(ms);
+        self.windows_dirty = Some(self.windows_dirty.map_or(t, |w| w.min(t)));
+    }
+
+    /// Aviso de janela escondida/mostrada pelo Windows (apps da loja, outras áreas de trabalho).
+    pub fn on_cloak_change(&mut self) {
+        self.schedule_refresh(120);
+    }
+
+    fn menu(&mut self, item: Option<usize>, settings: &mut Settings) -> Request {
+        const C_WIN: usize = 1000;
+        const C_NEW: usize = 1;
+        const C_PIN: usize = 2;
+        const C_CLOSE: usize = 3;
+        const C_HIDE_NEVER: usize = 10;
+        const C_HIDE_SMART: usize = 11;
+        const C_HIDE_ALWAYS: usize = 12;
+        const C_MAG: usize = 13;
+        const C_SIZE: usize = 20;
+        const C_TASKBAR: usize = 30;
+        const C_OFF: usize = 31;
+        let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return Request::None };
+            if let Some(it) = item.and_then(|i| self.items.get(i)) {
+                for (k, h) in it.windows.iter().enumerate().take(12) {
+                    let t = apps::window_title(*h);
+                    let t = if t.chars().count() > 60 { format!("{}…", t.chars().take(58).collect::<String>()) } else { t };
+                    let _ = AppendMenuW(menu, MF_STRING, C_WIN + k, &HSTRING::from(t));
+                }
+                if !it.windows.is_empty() {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let new_label = if it.windows.is_empty() { format!("Abrir {}", it.app.name) } else { "Nova janela".to_string() };
+                let _ = AppendMenuW(menu, MF_STRING, C_NEW, &HSTRING::from(new_label));
+                let _ = AppendMenuW(menu, MF_STRING, C_PIN, if it.pinned { w!("Tirar do dock") } else { w!("Fixar no dock") });
+                match it.windows.len() {
+                    0 => {}
+                    1 => {
+                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, w!("Fechar janela"));
+                    }
+                    n => {
+                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &HSTRING::from(format!("Fechar as {n} janelas")));
+                    }
+                }
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            if let Ok(hide) = CreatePopupMenu() {
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Never), C_HIDE_NEVER, w!("Nunca"));
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Smart), C_HIDE_SMART, w!("Quando uma janela encostar"));
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Always), C_HIDE_ALWAYS, w!("Sempre (aparece com o mouse embaixo)"));
+                let _ = AppendMenuW(menu, MF_POPUP, hide.0 as usize, w!("Ocultar o dock"));
+            }
+            if let Ok(size) = CreatePopupMenu() {
+                for (k, (label, v, _)) in ICON_SIZES.iter().enumerate() {
+                    let _ = AppendMenuW(size, check((self.icon - v).abs() < 0.1), C_SIZE + k, &HSTRING::from(*label));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, w!("Tamanho dos ícones"));
+            }
+            let _ = AppendMenuW(menu, check(self.magnify), C_MAG, w!("Ampliar ao passar o mouse"));
+            let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, w!("Esconder a barra de tarefas do Windows"));
+            let _ = AppendMenuW(menu, MF_STRING, C_OFF, w!("Desligar o dock"));
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // O menu abre acima do dock, sem cobrir os ícones.
+            let top = self.win_rect.top + ((self.body_bottom() - self.body_h() - 4.0) * self.scale) as i32;
+            let _ = SetForegroundWindow(self.hwnd);
+            self.menu_open = true;
+            crate::watchdog::busy(crate::watchdog::Ui::Menu);
+            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_BOTTOMALIGN, p.x, p.y.min(top), None, self.hwnd, None);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            self.menu_open = false;
+            c.0 as usize
+        };
+        self.dirty = true;
+        let it = item.filter(|i| *i < self.items.len());
+        match cmd {
+            0 => {}
+            c if c >= C_WIN => {
+                if let Some(h) = it.and_then(|i| self.items[i].windows.get(c - C_WIN).copied()) {
+                    apps::activate(h);
+                }
+            }
+            C_NEW => {
+                if let Some(i) = it {
+                    self.launch(i);
+                }
+            }
+            C_PIN => {
+                if let Some(i) = it {
+                    let pinned = self.items[i].pinned;
+                    let mut x = self.items.remove(i);
+                    x.pinned = !pinned;
+                    log::info!("dock: {} {}", if x.pinned { "fixado" } else { "desafixado" }, x.app.name);
+                    if x.pinned {
+                        let at = self.pinned_count();
+                        self.items.insert(at, x);
+                    } else if x.windows.is_empty() {
+                        x.appear.target = 0.0;
+                        self.items.insert(i, x);
+                    } else {
+                        self.items.push(x);
+                    }
+                    self.save_pins(settings);
+                }
+            }
+            C_CLOSE => {
+                if let Some(i) = it {
+                    for h in self.items[i].windows.clone() {
+                        apps::close(h);
+                    }
+                }
+            }
+            C_HIDE_NEVER | C_HIDE_SMART | C_HIDE_ALWAYS => {
+                self.autohide = match cmd {
+                    C_HIDE_NEVER => AutoHide::Never,
+                    C_HIDE_ALWAYS => AutoHide::Always,
+                    _ => AutoHide::Smart,
+                };
+                settings.set("dock_ocultar", self.autohide.key());
+                let _ = settings.save();
+                self.overlap = false;
+                self.check_overlap();
+                self.update_appbar();
+            }
+            C_MAG => {
+                self.magnify = !self.magnify;
+                settings.set_bool("dock_ampliacao", self.magnify);
+                let _ = settings.save();
+            }
+            c if (C_SIZE..C_SIZE + ICON_SIZES.len()).contains(&c) => {
+                let (_, v, key) = ICON_SIZES[c - C_SIZE];
+                self.icon = v;
+                for it in &mut self.items {
+                    it.size.snap(v);
+                    it.icon = None;
+                    it.icon_tried = false;
+                }
+                settings.set("dock_tamanho", key);
+                let _ = settings.save();
+                self.region = None;
+                self.update_appbar();
+            }
+            C_TASKBAR => return Request::ToggleTaskbar,
+            C_OFF => return Request::TurnOff,
+            _ => {}
+        }
+        Request::None
+    }
+}
+
+/// O mouse está dentro da janela agora?
+unsafe fn cursor_inside(hwnd: HWND) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        let mut p = POINT::default();
+        GetWindowRect(hwnd, &mut r).is_ok() && GetCursorPos(&mut p).is_ok() && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave_is_smooth_and_bounded() {
+        assert!((ease_wave(0.0) - 1.0).abs() < 1e-6);
+        assert!(ease_wave(RANGE) == 0.0);
+        assert!(ease_wave(RANGE * 0.5) > 0.4 && ease_wave(RANGE * 0.5) < 0.6);
+        assert_eq!(ease_wave(-1.0), ease_wave(1.0));
+    }
+
+    #[test]
+    fn autohide_keys_roundtrip() {
+        for a in [AutoHide::Never, AutoHide::Smart, AutoHide::Always] {
+            assert_eq!(AutoHide::from_key(Some(a.key())), a);
+        }
+        assert_eq!(AutoHide::from_key(None), AutoHide::Smart);
+    }
+}

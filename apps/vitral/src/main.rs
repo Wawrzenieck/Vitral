@@ -6,7 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod apps;
 mod autostart;
+mod dock;
 mod draw;
 mod island;
 mod options;
@@ -69,6 +71,8 @@ fn main() {
     vitral_core::logging::init("vitral", level);
     std::panic::set_hook(Box::new(|info| {
         log::error!("PANIC: {info}");
+        // Nunca deixar o usuário sem barra de tarefas.
+        vitral_shell::taskbar::restore();
         log::logger().flush();
     }));
 

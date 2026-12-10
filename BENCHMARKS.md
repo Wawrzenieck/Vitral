@@ -119,3 +119,13 @@ bateria fraca, formato notch, tamanho, abrir só com clique, escolha de monitor,
   ficou dentro do ruído do PC em uso.
 - Parado (sem música), nada mudou: a ilha só redesenha quando algo muda (o temporizador redesenha 1 vez por segundo enquanto está visível).
 
+### Fase 1: dock + vigia + esconder a barra (10/12/2026)
+
+| Cenário (`medir.ps1`, `--demo dock`, 2 min, parado) | RAM privada (média / pico / final) | CPU média | CPU pico | Threads |
+|---|---|---|---|---|
+| Ilha + dock (15 apps, ícones carregados, música real) | 17,6 / 18,0 / 17,5 MB | 0,00% | 0,00% | 28 |
+
+- O dock custa ~2,7 MB a mais que a ilha sozinha (~15 MB). Meta do núcleo: ≤ 40 MB.
+- Parado, o dock não redesenha nada (0% de CPU); só anima com o mouse em cima ou quando um app abre/fecha.
+- `vitral-guard.exe` (vigia) é um processo separado, só Win32, ligado apenas quando a barra do Windows está escondida.
+- Teste automático: esconder a barra → matar o Vitral à força → o vigia devolveu a barra em < 2 s e apagou o estado salvo.

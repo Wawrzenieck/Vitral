@@ -1,0 +1,11 @@
+[package]
+name = "vitral-shell"
+description = "Esconder e devolver a barra de tarefas do Windows com segurança (usado pelo Vitral e pelo vigia)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true

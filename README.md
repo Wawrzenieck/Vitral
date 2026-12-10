@@ -41,7 +41,7 @@ Logs em `%APPDATA%\Vitral\logs\`.
 
 ## Ilha dinâmica (`vitral.exe`)
 
-Fica no topo do monitor principal, sobre o Vidro Líquido. **Não mexe na barra de tarefas do Windows.**
+Fica no topo do monitor principal, sobre o Vidro Líquido.
 
 Abrir:
 
@@ -69,6 +69,30 @@ Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada 
 As escolhas ficam salvas em `%APPDATA%\Vitral\config.ini` (com cópia `config.ini.bak`).
 
 Demonstração para fotos: `vitral.exe --prints --demo aberta|musica|musica-aberta|volume|brilho|fone|agente|temporizador|temporizador-aberta|temporizador-curto|bateria|bateria-fraca|fim-temporizador|notch`.
+
+## Dock
+
+Barra de apps de vidro embaixo da tela, junto com a ilha (mesmo programa, `vitral.exe`). Ligado por padrão.
+
+- Começa com os apps **fixados na barra do Windows**; depois de uma linha fina, os apps abertos que não estão fixados.
+- **Ampliação em onda** ao passar o mouse, com o nome do app em cima. Bolinha embaixo = app aberto (mais larga no app em uso, laranja quando ele pede atenção).
+- **Clique**: abre o app; se já está aberto, traz para a frente; clicando de novo, minimiza. Com várias janelas, cada clique vai para a próxima. Botão do meio: nova janela.
+- **Arrastar** um fixado troca de lugar; arrastar para cima e soltar tira do dock.
+- **Botão direito num app**: lista de janelas, nova janela, fixar/tirar do dock, fechar.
+- **Botão direito no dock**: ocultar o dock (nunca / quando uma janela encostar / sempre), tamanho dos ícones, ampliar ao passar o mouse, **esconder a barra de tarefas do Windows**, desligar o dock.
+- Some em tela cheia e jogos.
+
+### Esconder a barra de tarefas do Windows (opcional, desligado por padrão)
+
+Botão direito no dock → "Esconder a barra de tarefas do Windows". O dock desce para o rodapé da tela.
+Segurança (sem mexer nos arquivos do Windows, sem injetar nada no Explorer):
+- O **vigia** (`vitral-guard.exe`, ~1 MB) devolve a barra se o Vitral fechar, travar ou der erro.
+- **Atalho de emergência: `Ctrl+Alt+Shift+F12`** devolve a barra na hora, mesmo com o Vitral travado.
+- Ao sair do Vitral (ou desligar o PC) a barra volta exatamente como estava (inclusive o "ocultar automaticamente").
+- Se o Explorer reiniciar, nada duplica; a barra volta a ficar escondida.
+- **Modo de segurança**: se o Vitral cair 2 vezes seguidas logo ao abrir, ele abre sem esconder a barra e com vidro simples.
+
+Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 ## Medir
 

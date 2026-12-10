@@ -23,7 +23,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemServices::{GUID_POWER_SAVING_STATUS, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -42,6 +42,7 @@ use vitral_system::privacy::PrivacyWatcher;
 use vitral_system::volume::VolumeWatcher;
 use vitral_system::{WM_APP_AUDIO_DEVICE, WM_APP_PRIVACY, WM_APP_VOLUME};
 
+use crate::dock::{self, Dock};
 use crate::draw;
 use crate::island::{self, Island, Kind, Popup};
 use crate::options::Options;
@@ -53,6 +54,10 @@ pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
 const TIMER_FULLSCREEN: usize = 1;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
+/// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
+const TIMER_DOCK: usize = 4;
+/// Depois de 30 s aberto sem cair, a abertura conta como bem-sucedida.
+const TIMER_STARTED_OK: usize = 5;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -151,6 +156,21 @@ pub struct App {
     timer_minutes: u32,
     /// Menu do botão direito aberto (a ilha não se coloca por cima dele).
     menu_open: bool,
+    /// Dock (None = desligado).
+    dock: Option<Dock>,
+    want_island: bool,
+    want_dock: bool,
+    /// Regiões que a captura vigia (ilha + dock).
+    regions: Vec<RECT>,
+    /// A barra de tarefas do Windows está escondida pelo Vitral.
+    taskbar_hidden: bool,
+    guard: Option<std::process::Child>,
+    /// Gancho que esconde a barra na hora em que o Explorer a mostra.
+    tray_hook: Option<HWINEVENTHOOK>,
+    msg_taskbar_created: u32,
+    msg_bar_returned: u32,
+    /// Modo de segurança: abriu depois de 2 falhas seguidas.
+    safe_mode: bool,
     win_rect: RECT,
     region: Option<(i32, i32, i32, i32, i32)>,
     start: Instant,
@@ -193,6 +213,16 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        let wc_dock = WNDCLASSEXW { lpfnWndProc: Some(dock_wndproc), lpszClassName: dock::CLASS_NAME, ..wc };
+        RegisterClassExW(&wc_dock);
+
+        // Modo de segurança: duas aberturas seguidas que não chegaram a 30 s.
+        let tests = opts.demo.is_some() || opts.quit_after.is_some();
+        let fails = if tests { 0 } else { start_count() };
+        let safe_mode = fails >= 2;
+        if safe_mode {
+            log::warn!("MODO DE SEGURANÇA: o Vitral falhou {fails} vezes seguidas ao abrir; abrindo sem esconder a barra e com vidro estático");
+        }
 
         let all = sys::monitors();
         let hmon = match opts.monitor {
@@ -275,6 +305,16 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             low_warned: 100,
             timer_minutes: 0,
             menu_open: false,
+            dock: None,
+            want_island: false,
+            want_dock: false,
+            regions: Vec::new(),
+            taskbar_hidden: false,
+            guard: None,
+            tray_hook: None,
+            msg_taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            msg_bar_returned: RegisterWindowMessageW(w!("VitralBarraDevolvida")),
+            safe_mode,
             win_rect: r,
             region: None,
             start,
@@ -349,6 +389,31 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         // Brilho da tela do notebook (monitores externos não avisam).
         let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
+        if !tests {
+            let _ = SetTimer(Some(hwnd), TIMER_STARTED_OK, 30_000, None);
+        }
+        if app.safe_mode {
+            app.quality = Quality::Economia;
+        }
+        // Barra de tarefas: escondida só se o usuário pediu (e nunca no modo de segurança ou em testes).
+        let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("esconder_barra", false);
+        if want_hidden {
+            app.set_taskbar_hidden(true);
+        } else if vitral_shell::taskbar::saved().is_some() {
+            log::info!("a barra tinha ficado escondida de uma vez anterior; devolvendo");
+            vitral_shell::taskbar::restore();
+        }
+        // Dock: ligado por padrão; nas demonstrações só aparece na demo \"dock\".
+        let dock_on = match app.opts.demo.as_deref() {
+            Some(d) => d.starts_with("dock"),
+            None => app.settings.get_bool("dock", true),
+        };
+        if dock_on {
+            app.start_dock();
+        }
+        let _ = SetWinEventHook(0x8017, 0x8018, None, Some(on_cloak), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let _ = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_moved), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let _ = SetWinEventHook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_moved), 0, 0, WINEVENT_OUTOFCONTEXT);
         if let Some(d) = app.opts.demo.clone() {
             app.demo(&d);
         }
@@ -380,10 +445,18 @@ fn main_loop() -> i32 {
             match app.next_action(Instant::now()) {
                 Action::Render => {
                     watchdog::busy(watchdog::Ui::Drawing);
-                    if let Some(g) = &app.gfx {
-                        let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
+                    if app.want_island {
+                        if let Some(g) = &app.gfx {
+                            let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
+                        }
+                        app.frame();
                     }
-                    app.frame();
+                    if app.want_dock {
+                        if let Some(h) = app.dock.as_ref().and_then(|d| d.waitable()) {
+                            let _ = WaitForSingleObjectEx(h, 100, true);
+                        }
+                        app.dock_frame();
+                    }
                 }
                 Action::WaitMs(ms) => {
                     watchdog::idle();
@@ -404,7 +477,17 @@ impl App {
     }
 
     fn live(&self) -> bool {
-        self.visible() && self.quality.uses_capture() && !self.print_visible && !self.battery_saver
+        self.visible() && self.glass_live()
+    }
+
+    /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
+    fn glass_live(&self) -> bool {
+        self.quality.uses_capture() && !self.print_visible && !self.battery_saver && !self.hidden_fullscreen
+    }
+
+    /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
+    fn capture_wanted(&self) -> bool {
+        self.glass_live() && (self.visible() || self.dock.is_some())
     }
 
     fn effective_quality(&self) -> Quality {
@@ -423,6 +506,17 @@ impl App {
         let glass = GlassRenderer::new(&gpu)?;
         let brush = unsafe { gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)? };
         let fonts = Fonts::new(&gpu.dwrite, self.scale)?;
+        if let Some(d) = &mut self.dock {
+            if d.hmon != self.hmon {
+                d.hmon = self.hmon;
+                d.place();
+            }
+            if let Err(e) = d.init_graphics(&gpu) {
+                log::warn!("dock: falha na parte gráfica ({e}); desligando o dock");
+                d.destroy();
+                self.dock = None;
+            }
+        }
         self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None });
         self.region = None;
         self.update_capture();
@@ -432,7 +526,7 @@ impl App {
     }
 
     fn update_capture(&mut self) {
-        let want = self.live();
+        let want = self.capture_wanted();
         let have = self.capture.as_ref().map(|c| c.kind());
         if want && have == Some(self.backend) {
             return;
@@ -447,8 +541,9 @@ impl App {
         let Some(g) = &self.gfx else { return };
         match Capture::start(self.backend, &g.gpu, self.hmon, self.hwnd) {
             Ok(c) => {
-                c.set_regions(&[self.win_rect]);
+                self.regions.clear();
                 self.capture = Some(c);
+                self.sync_regions();
             }
             Err(e) => log::warn!("captura {} falhou: {e}; usando vidro estático", self.backend.label()),
         }
@@ -457,9 +552,30 @@ impl App {
     }
 
     fn next_action(&mut self, now: Instant) -> Action {
-        if !self.visible() || self.gfx.is_none() {
-            return Action::Idle;
+        let island = if self.visible() && self.gfx.is_some() { self.island_action(now) } else { Action::Idle };
+        let min = Duration::from_millis(self.quality.min_capture_interval_ms());
+        let live = self.capture.is_some();
+        let dock = match (&mut self.dock, &self.gfx) {
+            (Some(d), Some(_)) => d.next_wake(now, min, live),
+            _ => None,
+        };
+        self.want_island = matches!(island, Action::Render);
+        self.want_dock = dock.is_some_and(|t| t <= now);
+        if self.want_island || self.want_dock {
+            return Action::Render;
         }
+        let mut ms = match island {
+            Action::WaitMs(ms) => Some(ms),
+            _ => None,
+        };
+        if let Some(t) = dock {
+            let d = (t - now).as_millis().clamp(1, u32::MAX as u128) as u32;
+            ms = Some(ms.map_or(d, |m| m.min(d)));
+        }
+        ms.map(Action::WaitMs).unwrap_or(Action::Idle)
+    }
+
+    fn island_action(&mut self, now: Instant) -> Action {
         if self.island.timer.is_some_and(|(end, _)| now >= end) {
             self.island.timer = None;
             log::info!("temporizador de {} min terminou", self.timer_minutes);
@@ -736,6 +852,9 @@ impl App {
 
     /// Volta a ficar por cima de tudo (avisos do Windows às vezes passam na frente).
     fn raise(&self) {
+        if let Some(d) = &self.dock {
+            d.raise();
+        }
         if self.visible() && !self.menu_open {
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
@@ -749,7 +868,193 @@ impl App {
         if fs != self.hidden_fullscreen {
             log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
             self.hidden_fullscreen = fs;
+            if let Some(d) = &mut self.dock {
+                d.set_fullscreen(fs);
+            }
             self.set_visible_state();
+        }
+    }
+
+    // ---------- dock e barra de tarefas ----------
+
+    fn start_dock(&mut self) {
+        if self.dock.is_some() {
+            return;
+        }
+        let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+        match Dock::create(hinst, self.hmon, &self.settings, self.opts.prints, self.taskbar_hidden) {
+            Ok(mut d) => {
+                if let Some(g) = &self.gfx {
+                    if let Err(e) = d.init_graphics(&g.gpu) {
+                        log::warn!("dock: falha na parte gráfica: {e}");
+                        d.destroy();
+                        return;
+                    }
+                }
+                self.dock = Some(d);
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_DOCK, 700, None);
+                }
+                self.update_capture();
+                self.sync_regions();
+            }
+            Err(e) => log::warn!("não deu para criar o dock: {e}"),
+        }
+    }
+
+    fn stop_dock(&mut self) {
+        if let Some(mut d) = self.dock.take() {
+            log::info!("dock desligado");
+            d.destroy();
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_DOCK);
+            }
+            self.update_capture();
+            self.sync_regions();
+        }
+    }
+
+    fn dock_frame(&mut self) {
+        let (Some(d), Some(g)) = (&mut self.dock, &self.gfx) else { return };
+        let env = dock::Env { gpu: &g.gpu, capture: self.capture.as_ref(), live: self.capture.is_some(), quality: self.quality };
+        if let Err(e) = d.frame(&env) {
+            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+                log::warn!("placa de vídeo reiniciou (dock); recriando tudo");
+                if let Err(e) = self.init_graphics() {
+                    log::error!("não deu para recriar a parte gráfica: {e}");
+                }
+                return;
+            } else {
+                log::warn!("dock: erro ao desenhar: {e}");
+            }
+        }
+        self.sync_regions();
+    }
+
+    /// Diz à captura quais pedaços da tela importam (atrás da ilha e do dock).
+    fn sync_regions(&mut self) {
+        let mut r = vec![self.win_rect];
+        if let Some(d) = &self.dock {
+            r.push(d.body_screen());
+        }
+        if r != self.regions {
+            if let Some(c) = &self.capture {
+                c.set_regions(&r);
+            }
+            self.regions = r;
+        }
+    }
+
+    /// Liga o vigia (devolve a barra se o Vitral cair). Não faz nada se ele já está rodando.
+    fn ensure_guard(&mut self) {
+        if self.guard.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+            return;
+        }
+        let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("vitral-guard.exe"))) else { return };
+        match std::process::Command::new(&exe).arg("--pid").arg(std::process::id().to_string()).spawn() {
+            Ok(c) => {
+                log::info!("vigia ligado (pid {})", c.id());
+                self.guard = Some(c);
+            }
+            Err(e) => log::warn!("não deu para ligar o vigia {}: {e}", exe.display()),
+        }
+    }
+
+    fn set_taskbar_hidden(&mut self, hide: bool) {
+        if hide {
+            // Primeiro o vigia: se algo der errado depois, ele devolve a barra.
+            self.ensure_guard();
+            self.hook_tray();
+            // Ligar o "ocultar automaticamente" demora (o Explorer responde devagar): fora da tela.
+            std::thread::spawn(|| {
+                vitral_shell::taskbar::hide();
+                log::info!("barra de tarefas do Windows escondida (Ctrl+Alt+Shift+F12 devolve)");
+            });
+        } else {
+            self.unhook_tray();
+            vitral_shell::taskbar::restore();
+            log::info!("barra de tarefas do Windows devolvida");
+        }
+        self.taskbar_hidden = hide;
+        if let Some(d) = &mut self.dock {
+            d.taskbar_hidden = hide;
+            d.place();
+        }
+        self.sync_regions();
+    }
+
+    /// Fica de olho nas janelas do Explorer: se a barra aparecer, esconde de novo.
+    fn hook_tray(&mut self) {
+        self.unhook_tray();
+        unsafe {
+            let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return };
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(tray, Some(&mut pid));
+            let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_explorer_show), pid, 0, WINEVENT_OUTOFCONTEXT);
+            if !h.is_invalid() {
+                self.tray_hook = Some(h);
+            }
+        }
+    }
+
+    fn unhook_tray(&mut self) {
+        if let Some(h) = self.tray_hook.take() {
+            unsafe {
+                let _ = UnhookWinEvent(h);
+            }
+        }
+    }
+
+    /// O vigia (ou o atalho de emergência) devolveu a barra: a opção desliga.
+    fn on_bar_returned(&mut self) {
+        if self.taskbar_hidden {
+            self.unhook_tray();
+            log::info!("a barra foi devolvida pelo vigia; desligando \"esconder a barra\"");
+            self.taskbar_hidden = false;
+            self.settings.set_bool("esconder_barra", false);
+            self.save_settings();
+            if let Some(d) = &mut self.dock {
+                d.taskbar_hidden = false;
+                d.place();
+            }
+        }
+    }
+
+    fn on_dock_request(&mut self, req: dock::Request) {
+        match req {
+            dock::Request::None => {}
+            dock::Request::ToggleTaskbar => {
+                let hide = !self.taskbar_hidden;
+                if hide && self.safe_mode {
+                    log::warn!("modo de segurança: não escondo a barra agora");
+                    return;
+                }
+                self.settings.set_bool("esconder_barra", hide);
+                self.save_settings();
+                self.set_taskbar_hidden(hide);
+            }
+            dock::Request::TurnOff => {
+                self.settings.set_bool("dock", false);
+                self.save_settings();
+                self.stop_dock();
+            }
+        }
+    }
+
+    /// O Explorer reiniciou: a barra voltou e o dock precisa se reposicionar.
+    fn on_taskbar_created(&mut self) {
+        log::info!("o Explorer reiniciou");
+        if self.taskbar_hidden {
+            self.hook_tray();
+            std::thread::spawn(vitral_shell::taskbar::hide);
+        }
+        if let Some(d) = &mut self.dock {
+            unsafe {
+                let _ = DeregisterShellHookWindow(d.hwnd);
+                let _ = RegisterShellHookWindow(d.hwnd);
+            }
+            d.place();
+            d.refresh_windows();
         }
     }
 
@@ -983,6 +1288,11 @@ impl App {
         let now = Instant::now() + Duration::from_secs(3600);
         match what {
             "aberta" => self.island.pinned = true,
+            "dock-lupa" => {
+                if let Some(d) = &mut self.dock {
+                    d.demo_hover(0.42);
+                }
+            }
             "temporizador" => {
                 self.start_timer(25);
                 self.island.timer = Some((Instant::now() + Duration::from_secs(17 * 60 + 42), Duration::from_secs(25 * 60)));
@@ -1275,6 +1585,17 @@ impl App {
             cap.self_skipped,
             self.start.elapsed().as_secs_f64(),
         );
+        if let Some(mut d) = self.dock.take() {
+            d.destroy();
+        }
+        if self.taskbar_hidden {
+            self.unhook_tray();
+            vitral_shell::taskbar::restore();
+            log::info!("barra de tarefas devolvida ao sair");
+        }
+        if !self.opts.demo.is_some() && self.opts.quit_after.is_none() {
+            started_ok();
+        }
         self.media = None;
         self.volume = None;
         self.privacy = None;
@@ -1316,6 +1637,72 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
     if let Some(a) = app() {
         a.check_fullscreen();
         a.raise();
+        if let Some(d) = &mut a.dock {
+            d.check_overlap();
+        }
+    }
+}
+
+/// O Explorer mostrou uma janela: se for a barra e ela deve ficar escondida, esconde.
+unsafe extern "system" fn on_explorer_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    if id_object != OBJID_WINDOW.0 || !app().is_some_and(|a| a.taskbar_hidden) {
+        return;
+    }
+    unsafe {
+        let mut buf = [0u16; 32];
+        let n = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+        let class = String::from_utf16_lossy(&buf[..n]);
+        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Janela escondida/mostrada pelo Windows (apps da loja, outras áreas de trabalho).
+unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, _: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    if id_object != OBJID_WINDOW.0 {
+        return;
+    }
+    if let Some(d) = app().and_then(|a| a.dock.as_mut()) {
+        d.on_cloak_change();
+    }
+}
+
+/// Uma janela terminou de mudar de lugar ou voltou do minimizado.
+unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if let Some(d) = app().and_then(|a| a.dock.as_mut()) {
+        d.check_overlap();
+    }
+}
+
+fn start_file() -> std::path::PathBuf {
+    vitral_core::paths::data_dir().join("inicios.txt")
+}
+
+/// Conta mais uma abertura e devolve quantas seguidas falharam antes desta.
+fn start_count() -> u32 {
+    let n = std::fs::read_to_string(start_file()).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+    let _ = std::fs::write(start_file(), (n + 1).to_string());
+    n
+}
+
+/// A abertura deu certo: zera a contagem de falhas.
+fn started_ok() {
+    let _ = std::fs::write(start_file(), "0");
+}
+
+unsafe extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        let Some(d) = a.dock.as_mut().filter(|d| d.hwnd == hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        if msg == WM_PAINT {
+            let _ = ValidateRect(Some(hwnd), None);
+            d.dirty = true;
+            return LRESULT(0);
+        }
+        let (r, req) = d.handle(msg, wp, lp, &mut a.settings);
+        a.on_dock_request(req);
+        r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
 }
 
@@ -1457,9 +1844,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if a.media.as_mut().is_some_and(|m| m.check()) {
                             a.on_media();
                         }
+                        if a.taskbar_hidden {
+                            if !vitral_shell::taskbar::state_file().exists() {
+                                // O vigia devolveu a barra (Vitral travou um pouco ou atalho de emergência).
+                                a.on_bar_returned();
+                            } else {
+                                // O Explorer às vezes mostra a barra sozinho: esconde de novo.
+                                vitral_shell::taskbar::rehide_windows();
+                                a.ensure_guard();
+                            }
+                        }
                     }
                     TIMER_CLOCK => a.dirty = true,
                     TIMER_QUIT => PostQuitMessage(0),
+                    TIMER_DOCK => {
+                        if let Some(d) = &mut a.dock {
+                            d.check_overlap();
+                        }
+                    }
+                    TIMER_STARTED_OK => {
+                        let _ = KillTimer(Some(hwnd), TIMER_STARTED_OK);
+                        started_ok();
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -1518,6 +1924,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     c.acknowledge();
                 }
                 a.bg_dirty = true;
+                if let Some(d) = &mut a.dock {
+                    d.bg_dirty = true;
+                }
+                LRESULT(0)
+            }
+            m if m != 0 && m == a.msg_taskbar_created => {
+                a.on_taskbar_created();
+                LRESULT(0)
+            }
+            m if m != 0 && m == a.msg_bar_returned => {
+                a.on_bar_returned();
+                LRESULT(1)
+            }
+            WM_ENDSESSION => {
+                // Windows desligando ou saindo da conta: devolve a barra e não conta como falha.
+                if wp.0 != 0 {
+                    log::info!("o Windows está encerrando a sessão");
+                    if a.taskbar_hidden {
+                        a.unhook_tray();
+                        vitral_shell::taskbar::restore();
+                    }
+                    if a.opts.demo.is_none() && a.opts.quit_after.is_none() {
+                        started_ok();
+                    }
+                    log::logger().flush();
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {

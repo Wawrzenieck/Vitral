@@ -67,6 +67,7 @@ dependencies = [
  "vitral-lyrics",
  "vitral-media",
  "vitral-render",
+ "vitral-shell",
  "vitral-system",
  "vitral-ui",
  "windows",
@@ -89,6 +90,15 @@ dependencies = [
  "log",
  "vitral-core",
  "vitral-render",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "vitral-guard"
+version = "0.0.1"
+dependencies = [
+ "vitral-shell",
  "windows",
  "windows-core",
 ]
@@ -117,6 +127,14 @@ name = "vitral-render"
 version = "0.0.1"
 dependencies = [
  "log",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "vitral-shell"
+version = "0.0.1"
+dependencies = [
  "windows",
  "windows-core",
 ]

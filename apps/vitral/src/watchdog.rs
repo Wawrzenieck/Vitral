@@ -16,12 +16,13 @@ pub enum Ui {
     Menu,
     Fullscreen,
     Sound,
+    Dock,
 }
 
 impl Ui {
     fn from_u8(v: u8) -> Self {
         use Ui::*;
-        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound].get(v as usize).copied().unwrap_or(Messages)
+        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock].get(v as usize).copied().unwrap_or(Messages)
     }
 
     fn label(self) -> &'static str {
@@ -35,6 +36,7 @@ impl Ui {
             Ui::Menu => "menu aberto",
             Ui::Fullscreen => "verificando tela cheia",
             Ui::Sound => "lendo o dispositivo de som",
+            Ui::Dock => "atualizando o dock",
         }
     }
 }

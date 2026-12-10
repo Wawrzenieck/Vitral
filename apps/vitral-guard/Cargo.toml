@@ -1,0 +1,12 @@
+[package]
+name = "vitral-guard"
+description = "Vigia do Vitral: devolve a barra de tarefas do Windows se o Vitral fechar ou travar."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true
+vitral-shell.workspace = true

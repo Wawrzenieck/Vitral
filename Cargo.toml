@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "apps/glass-lab", "apps/vitral"]
+members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/shell", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
 
 [workspace.package]
 version = "0.0.1"
@@ -16,6 +16,7 @@ vitral-ui = { path = "crates/ui" }
 vitral-media = { path = "crates/media" }
 vitral-system = { path = "crates/system" }
 vitral-lyrics = { path = "crates/lyrics" }
+vitral-shell = { path = "crates/shell" }
 log = "0.4"
 windows-core = "0.101"
 windows-numerics = "0.101"
@@ -59,6 +60,7 @@ features = [
     "Graphics_DirectX_Direct3D11",
     "Security_Authorization_AppCapabilityAccess",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",

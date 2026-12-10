@@ -1,0 +1,496 @@
+//! Apps e janelas para o dock: quais janelas aparecem (as mesmas regras da barra do
+//! Windows), a que app cada uma pertence, nomes, ícones, abrir e trazer para a frente.
+//!
+//! Um app é identificado pelo seu ID de app do Windows (AppUserModelID) quando existe,
+//! senão pelo executável. Os apps fixados podem ser atalhos (.lnk), executáveis ou apps
+//! da loja (`shell:AppsFolder\<ID>`).
+
+use std::path::Path;
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, SIZE, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP,
+    HGDIOBJ, ReleaseDC,
+};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW, ShellLink,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+use vitral_render::Gpu;
+
+/// ID de app do Windows (System.AppUserModel.ID).
+const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+
+/// Uma janela que aparece no dock.
+#[derive(Clone, Debug)]
+pub struct Win {
+    pub title: String,
+    /// Executável, em minúsculas (caminho completo).
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
+}
+
+/// Um app fixado (ou aberto) no dock.
+#[derive(Clone, Debug, Default)]
+pub struct AppRef {
+    /// O que abrir: atalho, executável ou `shell:AppsFolder\<ID>`.
+    pub launch: String,
+    pub name: String,
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
+}
+
+impl AppRef {
+    /// Esta janela é deste app?
+    pub fn owns(&self, w: &Win) -> bool {
+        if let (Some(a), Some(b)) = (&self.aumid, &w.aumid) {
+            // Os dois dizem quem são: só o ID decide (Brave e um app instalado do Brave são apps diferentes).
+            return a.eq_ignore_ascii_case(b);
+        }
+        match (&self.exe, &w.exe) {
+            // Apps da loja moram todos no mesmo executável: só o ID diferencia.
+            (Some(a), Some(b)) => !a.ends_with("applicationframehost.exe") && same_program(a, b),
+            _ => false,
+        }
+    }
+
+    /// App a partir de uma janela aberta (não fixado).
+    pub fn from_window(w: &Win) -> Self {
+        let name = w
+            .aumid
+            .as_deref()
+            .and_then(|a| shell_display_name(&format!("shell:AppsFolder\\{a}")))
+            .or_else(|| w.exe.as_deref().and_then(file_description))
+            .or_else(|| w.exe.as_deref().map(|e| stem(e).to_string()))
+            .unwrap_or_else(|| w.title.clone());
+        let launch = match (&w.aumid, &w.exe) {
+            (Some(a), _) if shell_item(&format!("shell:AppsFolder\\{a}")).is_some() => format!("shell:AppsFolder\\{a}"),
+            (_, Some(e)) => e.clone(),
+            (Some(a), None) => format!("shell:AppsFolder\\{a}"),
+            _ => String::new(),
+        };
+        Self { launch, name, exe: w.exe.clone(), aumid: w.aumid.clone() }
+    }
+
+    /// App a partir do que foi fixado (atalho, executável ou ID).
+    pub fn from_launch(launch: &str) -> Self {
+        let lower = launch.to_lowercase();
+        if let Some(id) = launch.strip_prefix("shell:AppsFolder\\") {
+            let name = shell_display_name(launch).unwrap_or_else(|| id.to_string());
+            return Self { launch: launch.into(), name, exe: known_exe(id), aumid: Some(id.to_string()) };
+        }
+        if lower.ends_with(".lnk") {
+            let (target, aumid) = resolve_link(launch);
+            let name = stem(launch).to_string();
+            let exe = target.map(|t| t.to_lowercase()).or_else(|| aumid.as_deref().and_then(known_exe));
+            return Self { launch: launch.into(), name, exe, aumid };
+        }
+        let name = file_description(&lower).unwrap_or_else(|| stem(launch).to_string());
+        Self { launch: launch.into(), name, exe: Some(lower), aumid: None }
+    }
+
+    /// Fonte do ícone, na ordem de preferência.
+    fn icon_sources(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        // Apps da loja: o ícone do programa é mais bonito que o bloco colorido da loja.
+        let store_tile = self.launch.starts_with("shell:AppsFolder\\");
+        if let (true, Some(e)) = (store_tile, &self.exe) {
+            if !e.ends_with("applicationframehost.exe") && !e.ends_with("explorer.exe") {
+                v.push(e.clone());
+            }
+        }
+        if !self.launch.is_empty() {
+            v.push(self.launch.clone());
+        }
+        if let Some(a) = &self.aumid {
+            v.push(format!("shell:AppsFolder\\{a}"));
+        }
+        if let Some(e) = &self.exe {
+            v.push(e.clone());
+        }
+        v
+    }
+}
+
+/// Mesmo programa? Igual, ou mesmo nome de arquivo com uma pasta dentro da outra
+/// (programas que se atualizam sozinhos: `gemini\\gemini.exe` abre `gemini\\app-1.26.0\\gemini.exe`).
+fn same_program(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some((da, fa)), Some((db, fb))) = (a.rsplit_once('\\'), b.rsplit_once('\\')) else { return false };
+    fa == fb && (db.starts_with(&format!("{da}\\")) || da.starts_with(&format!("{db}\\")))
+}
+
+fn stem(p: &str) -> &str {
+    let file = p.rsplit(['\\', '/']).next().unwrap_or(p);
+    file.rsplit_once('.').map(|(a, _)| a).unwrap_or(file)
+}
+
+fn wide_to_string(buf: &[u16]) -> String {
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Executável de um processo (minúsculas, caminho completo).
+pub fn process_exe(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+    }
+}
+
+/// ID de app de uma janela (definido pelo próprio app ou, nos da loja, pelo Windows).
+fn window_aumid(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+        let mut pv = store.GetValue(&PKEY_APP_ID).ok()?;
+        let s = PropVariantToStringAlloc(&pv).ok().map(|p| {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        });
+        let _ = PropVariantClear(&mut pv);
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+fn class_name(h: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn window_title(h: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(h);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = GetWindowTextW(h, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+/// A janela apareceria na barra de tarefas do Windows?
+pub fn is_app_window(h: HWND, own_pid: u32) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let app_window = ex & WS_EX_APPWINDOW.0 != 0;
+        if !app_window {
+            if ex & WS_EX_TOOLWINDOW.0 != 0 || ex & WS_EX_NOACTIVATE.0 != 0 {
+                return false;
+            }
+            if GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                return false;
+            }
+        }
+        // Escondida pelo Windows (outra área de trabalho, app da loja suspenso…).
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0 {
+            return false;
+        }
+        if GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == own_pid {
+            return false;
+        }
+        !matches!(class_name(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
+
+/// Dados de uma janela (sem checar se aparece no dock).
+pub fn describe(h: HWND) -> Win {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    // ID do app: o da janela; senão o do pacote do processo (apps da loja e MSIX).
+    let aumid = window_aumid(h).or_else(|| process_aumid(pid));
+    Win { title: window_title(h), exe: process_exe(pid), aumid }
+}
+
+/// Programas do Windows cujo ID não diz o executável.
+fn known_exe(id: &str) -> Option<String> {
+    id.eq_ignore_ascii_case("Microsoft.Windows.Explorer").then(|| {
+        let win = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        format!("{win}\\explorer.exe").to_lowercase()
+    })
+}
+
+/// ID do app de um processo empacotado (loja/MSIX). None para programas comuns.
+fn process_aumid(pid: u32) -> Option<String> {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(h, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(h);
+        (r.0 == 0).then(|| wide_to_string(&buf)).filter(|s| !s.is_empty())
+    }
+}
+
+fn shell_item(path: &str) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path), None).ok() }
+}
+
+fn shell_display_name(path: &str) -> Option<String> {
+    let item = shell_item(path)?;
+    unsafe {
+        let p = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+/// "Descrição do arquivo" do executável (ex.: "Google Chrome").
+fn file_description(exe: &str) -> Option<String> {
+    unsafe {
+        let path = HSTRING::from(exe);
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
+        // Idioma/código de página da primeira tradução.
+        let mut p: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(data.as_ptr() as *const _, w!("\\VarFileInfo\\Translation"), &mut p, &mut len).as_bool() || len < 4 {
+            return None;
+        }
+        let lang = *(p as *const u16);
+        let cp = *(p as *const u16).add(1);
+        let key = HSTRING::from(format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription"));
+        if !VerQueryValueW(data.as_ptr() as *const _, &key, &mut p, &mut len).as_bool() || len == 0 {
+            return None;
+        }
+        let s = wide_to_string(std::slice::from_raw_parts(p as *const u16, len as usize));
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// Alvo e ID de app de um atalho (.lnk).
+fn resolve_link(lnk: &str) -> (Option<String>, Option<String>) {
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return (None, None) };
+        let Ok(file) = link.cast::<IPersistFile>() else { return (None, None) };
+        if file.Load(&HSTRING::from(lnk), STGM_READ).is_err() {
+            return (None, None);
+        }
+        let mut buf = [0u16; 1024];
+        let target = link
+            .GetPath(&mut buf, std::ptr::null_mut(), 0)
+            .ok()
+            .map(|_| wide_to_string(&buf))
+            .filter(|s| !s.is_empty());
+        let aumid = link.cast::<IPropertyStore>().ok().and_then(|store| {
+            let mut pv = store.GetValue(&PKEY_APP_ID).ok()?;
+            let s = PropVariantToStringAlloc(&pv).ok().map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            });
+            let _ = PropVariantClear(&mut pv);
+            s.filter(|s| !s.is_empty())
+        });
+        (target, aumid)
+    }
+}
+
+/// Atalhos que você fixou na barra de tarefas do Windows (para começar o dock igual).
+pub fn taskbar_pins() -> Vec<String> {
+    let Some(base) = std::env::var_os("APPDATA") else { return Vec::new() };
+    let dir = Path::new(&base).join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<(std::time::SystemTime, String)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+        .map(|e| (e.metadata().and_then(|m| m.created()).unwrap_or(std::time::UNIX_EPOCH), e.path().to_string_lossy().into_owned()))
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Ícone do app em `px` × `px`, já na placa de vídeo.
+pub fn load_icon(gpu: &Gpu, app: &AppRef, px: u32) -> Option<ID2D1Bitmap1> {
+    for src in app.icon_sources() {
+        if let Some(b) = icon_from(gpu, &src, px) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn icon_from(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
+    let item = shell_item(path)?;
+    unsafe {
+        let f: IShellItemImageFactory = item.cast().ok()?;
+        let hbmp = f.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let r = bitmap_from_hbitmap(gpu, hbmp);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        r
+    }
+}
+
+unsafe fn bitmap_from_hbitmap(gpu: &Gpu, hbmp: HBITMAP) -> Option<ID2D1Bitmap1> {
+    unsafe {
+        let mut bm = BITMAP::default();
+        if GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) == 0 {
+            return None;
+        }
+        let (w, h) = (bm.bmWidth.max(1) as u32, bm.bmHeight.unsigned_abs().max(1));
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, hbmp, 0, h, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        if lines == 0 {
+            return None;
+        }
+        premultiply_if_needed(&mut px);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        gpu.d2d.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as *const _), w * 4, &props).ok()
+    }
+}
+
+/// Os ícones do Windows às vezes vêm com alfa "reto" (cor maior que o alfa); o desenho precisa pré-multiplicado.
+/// Sem alfa nenhum (ícones antigos), deixa opaco.
+fn premultiply_if_needed(px: &mut [u8]) {
+    let any_alpha = px.chunks_exact(4).any(|p| p[3] != 0);
+    if !any_alpha {
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        return;
+    }
+    let straight = px.chunks_exact(4).any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);
+    if straight {
+        for p in px.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+/// Abre o app (atalho, executável ou app da loja).
+pub fn launch(target: &str) {
+    if target.is_empty() {
+        return;
+    }
+    log::info!("dock: abrindo {target}");
+    unsafe {
+        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        if (r.0 as isize) <= 32 {
+            log::warn!("dock: o Windows não abriu {target} (código {})", r.0 as isize);
+        }
+    }
+}
+
+/// Traz a janela para a frente (desminimiza se preciso).
+pub fn activate(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if !SetForegroundWindow(h).as_bool() {
+            // Plano B: o Windows às vezes recusa; mostrar de novo costuma bastar.
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+pub fn minimize(h: HWND) {
+    unsafe {
+        let _ = ShowWindow(h, SW_MINIMIZE);
+    }
+}
+
+/// Pede para a janela fechar (o app pode perguntar se quer salvar).
+pub fn close(h: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn premultiply_only_when_straight() {
+        let mut a = vec![10, 20, 30, 128, 0, 0, 0, 0];
+        premultiply_if_needed(&mut a);
+        assert_eq!(a, vec![10, 20, 30, 128, 0, 0, 0, 0], "já pré-multiplicado fica igual");
+        let mut b = vec![200, 100, 50, 128];
+        premultiply_if_needed(&mut b);
+        assert_eq!(b, vec![100, 50, 25, 128]);
+        let mut c = vec![1, 2, 3, 0];
+        premultiply_if_needed(&mut c);
+        assert_eq!(c[3], 255, "sem alfa vira opaco");
+    }
+
+    #[test]
+    fn same_program_handles_self_updating_apps() {
+        assert!(same_program("c:\\x\\gemini\\gemini.exe", "c:\\x\\gemini\\app-1.26.0\\gemini.exe"));
+        assert!(!same_program("c:\\x\\gemini\\gemini.exe", "c:\\x\\other\\gemini.exe"));
+        assert!(!same_program("c:\\x\\a.exe", "c:\\x\\b.exe"));
+    }
+
+    #[test]
+    fn owns_by_id_or_exe() {
+        let w = Win { title: "x".into(), exe: Some("c:\\a\\chrome.exe".into()), aumid: None };
+        let a = AppRef { exe: Some("c:\\a\\chrome.exe".into()), ..Default::default() };
+        assert!(a.owns(&w));
+        let store = Win { exe: Some("c:\\windows\\system32\\applicationframehost.exe".into()), ..w.clone() };
+        let b = AppRef { exe: store.exe.clone(), ..Default::default() };
+        assert!(!b.owns(&store), "apps da loja só pelo ID");
+        assert_eq!(stem("C:\\x\\Google Chrome.lnk"), "Google Chrome");
+    }
+}
