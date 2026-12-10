@@ -174,6 +174,8 @@ pub struct App {
     user_hidden: bool,
     print_visible: bool,
     hidden_fullscreen: bool,
+    /// Modo jogo ativo (algo em tela cheia e o modo ligado no menu).
+    game_mode: bool,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -364,6 +366,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             tracking: false,
             user_hidden: false,
             hidden_fullscreen: false,
+            game_mode: false,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -1060,6 +1063,38 @@ impl App {
                 b.set_fullscreen(fs);
             }
             self.set_visible_state();
+        }
+        let want = fs && self.settings.get_bool("modo_jogo", true);
+        if want != self.game_mode {
+            self.set_game_mode(want);
+        }
+    }
+
+    /// Modo jogo: enquanto algo está em tela cheia, o Vitral fica com prioridade baixa,
+    /// em modo de economia (EcoQoS), sem atualizar a barra e devolve a memória que puder.
+    fn set_game_mode(&mut self, on: bool) {
+        use windows::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetPriorityClass,
+            SetProcessInformation,
+        };
+        self.game_mode = on;
+        unsafe {
+            let me = GetCurrentProcess();
+            let _ = SetPriorityClass(me, if on { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+            let st = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+            };
+            let _ = SetProcessInformation(me, ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of_val(&st) as u32);
+            if on {
+                let _ = windows::Win32::System::ProcessStatus::EmptyWorkingSet(me);
+            }
+        }
+        log::info!("modo jogo {}", if on { "ligado: Vitral em segundo plano" } else { "desligado" });
+        if !on {
+            self.dirty = true;
         }
     }
 
@@ -2783,6 +2818,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                     b.dirty = true;
                                 }
                             }
+                        }
+                        if a.game_mode {
+                            // Modo jogo: nada de relógio, CPU, IAs ou avisos enquanto joga.
+                            return LRESULT(0);
                         }
                         if let Some(b) = &mut a.topbar {
                             b.tick();
