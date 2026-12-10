@@ -2280,6 +2280,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             b.tick();
                             b.check_desks();
                             b.check_reserved();
+                            b.refresh_ai();
                         }
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);

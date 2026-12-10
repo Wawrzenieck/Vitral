@@ -59,6 +59,7 @@ enum Hit {
     Stats,
     Weather,
     Focus,
+    Ai,
 }
 
 /// O que a barra pediu para a ilha fazer.
@@ -74,6 +75,7 @@ pub enum Request {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelKind {
     Control,
+    Ai,
     Calendar,
     /// Pomodoro, tarefas, notas e lembretes.
     Focus,
@@ -182,6 +184,10 @@ pub struct TopBar {
     /// Brilho da tela do notebook (o Windows avisa quando muda).
     pub brightness: Option<u32>,
     stats_on: bool,
+    /// Uso das IAs (Codex, Claude, Gemini): lido num thread à parte a cada minuto.
+    ai_on: bool,
+    ai: Arc<Mutex<Vec<vitral_productivity::aiusage::Usage>>>,
+    ai_at: Option<Instant>,
     cpu: CpuMeter,
     cpu_pct: Option<f32>,
     mem_pct: Option<u32>,
@@ -264,6 +270,9 @@ impl TopBar {
             volume: None,
             brightness: None,
             stats_on: settings.get_bool("barra_cpu_memoria", false),
+            ai_on: settings.get_bool("uso_ias", true),
+            ai: Arc::new(Mutex::new(Vec::new())),
+            ai_at: None,
             cpu: CpuMeter::default(),
             cpu_pct: None,
             mem_pct: None,
@@ -471,6 +480,36 @@ impl TopBar {
         if let Some(p) = &mut self.panel {
             p.dirty = true;
         }
+        self.dirty = true;
+    }
+
+    /// Relê o uso das IAs (a cada minuto; a cada 10 s com o painel aberto). Só lê arquivos locais.
+    pub fn refresh_ai(&mut self) {
+        if !self.ai_on {
+            return;
+        }
+        let open = self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Ai);
+        let every = if open { 10 } else { 60 };
+        if self.ai_at.is_some_and(|t| t.elapsed().as_secs() < every) {
+            return;
+        }
+        self.ai_at = Some(Instant::now());
+        let ai = self.ai.clone();
+        let notify = self.notify.0 as isize;
+        let _ = std::thread::Builder::new().name("uso-ias".into()).stack_size(256 * 1024).spawn(move || {
+            let v = vitral_productivity::aiusage::read_all();
+            let changed = {
+                let mut g = ai.lock().unwrap();
+                let c = *g != v;
+                *g = v;
+                c
+            };
+            if changed {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PANEL_DATA, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
     }
 
     /// Quando acordar para redesenhar (None = só quando chegar mensagem).
@@ -588,6 +627,7 @@ impl TopBar {
             None
         };
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
+        let ai_peak = if self.ai_on { ai_peak(&self.ai.lock().unwrap()) } else { None };
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
         self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
@@ -725,6 +765,21 @@ impl TopBar {
                 hits.push((Hit::Focus, r));
                 x -= fw + 4.0;
             }
+            // Uso das IAs: o maior uso agora (sessão ou semana) entre as que têm números.
+            if let Some(peak) = ai_peak {
+                let aw = 62.0;
+                let r = rect(x - aw, 3.0, aw, bh - 6.0);
+                hl(c, r, Hit::Ai);
+                let col = ai_color(peak);
+                c.color(col.0, col.1, col.2, 0.95);
+                c.fill_round(sr(c, rect(r.left + 5.0, cy - 7.0, 22.0, 14.0)), c.s(4.0));
+                c.color(0.05, 0.06, 0.08, 1.0);
+                text::draw(c.d2d, &c.fonts.button, c.brush, "IA", sr(c, rect(r.left + 5.0, cy - 7.0, 22.0, 14.0)));
+                c.white(0.92);
+                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{peak:.0}%"), sr(c, rect(r.left + 29.0, 0.0, aw - 29.0, bh)));
+                hits.push((Hit::Ai, r));
+                x -= aw + 4.0;
+            }
             // CPU e memória.
             if let Some((cpu, mem)) = stats {
                 let sw = 118.0;
@@ -843,6 +898,7 @@ impl TopBar {
         let s = self.scale;
         let (pw, ph) = match kind {
             PanelKind::Control => (330.0, 330.0),
+            PanelKind::Ai => (360.0, 360.0),
             PanelKind::Calendar => (320.0, 570.0),
             PanelKind::Focus => (360.0, 476.0),
         };
@@ -876,7 +932,7 @@ impl TopBar {
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
             PanelKind::Calendar => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
-            PanelKind::Control => Vec::new(),
+            PanelKind::Control | PanelKind::Ai => Vec::new(),
         };
         self.panel = Some(Panel {
             kind,
@@ -918,6 +974,7 @@ impl TopBar {
 
     fn draw_panel(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, prod: Option<&Prod>) -> windows_core::Result<()> {
         let weather_on = self.weather_on;
+        let ai = self.ai.lock().unwrap().clone();
         let dw = self.dwrite.clone();
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
@@ -942,6 +999,7 @@ impl TopBar {
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
             PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright),
+            PanelKind::Ai => draw_ai(c, pw, &ai),
             PanelKind::Calendar => {
                 let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
                 let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit };
@@ -1032,6 +1090,13 @@ impl TopBar {
                                 let _ = self.open_panel(g, PanelKind::Focus, r);
                             }
                         }
+                        Hit::Ai => {
+                            if let Some(g) = gpu {
+                                let _ = self.open_panel(g, PanelKind::Ai, r);
+                                self.ai_at = None;
+                                self.refresh_ai();
+                            }
+                        }
                         Hit::Net | Hit::Volume | Hit::Battery => {
                             if let Some(g) = gpu {
                                 let _ = self.open_panel(g, PanelKind::Control, r);
@@ -1093,10 +1158,12 @@ impl TopBar {
         const C_TASKMGR: usize = 3;
         const C_OFF: usize = 9;
         const C_FLOAT: usize = 4;
+        const C_AI: usize = 5;
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
+            let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, w!("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1126,6 +1193,17 @@ impl TopBar {
                 self.win.params.corner_radius = if self.floating { PILL_RADIUS } else { 0.0 };
                 self.pills.clear();
                 self.win.bg_dirty = true;
+            }
+            C_AI => {
+                self.ai_on = !self.ai_on;
+                settings.set_bool("uso_ias", self.ai_on);
+                let _ = settings.save();
+                if self.ai_on {
+                    self.ai_at = None;
+                    self.refresh_ai();
+                } else {
+                    self.ai.lock().unwrap().clear();
+                }
             }
             C_DATE => open_uri("ms-settings:dateandtime"),
             C_TASKMGR => open_uri("taskmgr.exe"),
@@ -1502,7 +1580,7 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                 _ => Request::None,
             }
         }
-        PanelKind::Control => Request::None,
+        PanelKind::Control | PanelKind::Ai => Request::None,
     }
 }
 
@@ -1651,6 +1729,123 @@ fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &
     }
     c.white(0.75);
     text::draw(c.d2d, &c.fonts.small, c.brush, sub, sr(c, rect(r.left + 12.0, r.top + 52.0, r.right - r.left - 20.0, 16.0)));
+}
+
+// ---------- uso das IAs ----------
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Maior uso agora entre as IAs com números (None = nenhuma tem).
+fn ai_peak(v: &[vitral_productivity::aiusage::Usage]) -> Option<f32> {
+    let now = unix_now();
+    v.iter().filter_map(|u| u.peak(now)).reduce(f32::max)
+}
+
+/// Verde até 60%, amarelo até 85%, vermelho depois.
+fn ai_color(pct: f32) -> (f32, f32, f32) {
+    if pct < 60.0 {
+        (0.36, 0.82, 0.52)
+    } else if pct < 85.0 {
+        (1.0, 0.76, 0.3)
+    } else {
+        (1.0, 0.42, 0.42)
+    }
+}
+
+/// "em 2 h 13 min", "em 8 min", "em 3 dias".
+fn ai_in(secs: i64) -> String {
+    let m = (secs.max(0) + 59) / 60;
+    if m < 60 {
+        format!("em {m} min")
+    } else if m < 48 * 60 {
+        format!("em {} h {:02} min", m / 60, m % 60)
+    } else {
+        format!("em {} dias", m / 1440)
+    }
+}
+
+fn draw_ai_window(c: &Ctx, x: f32, y: f32, w: f32, label: &str, win: &vitral_productivity::aiusage::Window, now: i64) -> f32 {
+    let used = win.used_now(now);
+    c.white(0.78);
+    text::draw(c.d2d, &c.fonts.small, c.brush, label, sr(c, rect(x, y, w * 0.6, 16.0)));
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{used:.0}%"), sr(c, rect(x + w * 0.5, y - 1.0, w * 0.5, 18.0)));
+    let by = y + 20.0;
+    c.white(0.14);
+    c.fill_round(sr(c, rect(x, by, w, 6.0)), c.s(3.0));
+    let col = ai_color(used);
+    c.color(col.0, col.1, col.2, 0.95);
+    if used > 0.5 {
+        c.fill_round(sr(c, rect(x, by, (w * used / 100.0).max(6.0), 6.0)), c.s(3.0));
+    }
+    let when = if now >= win.resets_at {
+        "Já renovou".to_string()
+    } else {
+        let local = prod::utc_to_local(win.resets_at.div_euclid(60));
+        format!("Renova {} · {}", vitral_productivity::time::describe(local, prod::now_min()), ai_in(win.resets_at - now))
+    };
+    c.white(0.55);
+    text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x, by + 10.0, w, 16.0)));
+    by + 30.0 - y
+}
+
+fn draw_ai(c: &Ctx, pw: f32, v: &[vitral_productivity::aiusage::Usage]) {
+    use vitral_productivity::aiusage::Status;
+    let pad = 16.0;
+    let w = pw - pad * 2.0;
+    let now = unix_now();
+    let mut y = pad;
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, "Uso das IAs", sr(c, rect(pad, y, w, 20.0)));
+    y += 28.0;
+    if v.is_empty() {
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Lendo…", sr(c, rect(pad, y, w, 16.0)));
+        return;
+    }
+    for u in v {
+        // Cartão de cada IA.
+        let h = if u.status == Status::Ok { 40.0 + 54.0 * [&u.session, &u.week].iter().filter(|x| x.is_some()).count() as f32 } else { 56.0 };
+        c.white(0.07);
+        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, h)), c.s(10.0));
+        let title = match &u.plan {
+            Some(p) => format!("{} · {p}", u.provider),
+            None => u.provider.to_string(),
+        };
+        c.white(0.92);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &title, sr(c, rect(pad, y, w, 18.0)));
+        if u.status == Status::Ok && u.sampled_at > 0 {
+            let ago = (now - u.sampled_at).max(0) / 60;
+            let t = if ago < 1 { "agora".to_string() } else if ago < 90 { format!("há {ago} min") } else { format!("há {} h", ago / 60) };
+            c.white(0.45);
+            text::draw(c.d2d, &c.fonts.body_right, c.brush, &t, sr(c, rect(pad + w * 0.5, y, w * 0.5, 18.0)));
+        }
+        y += 26.0;
+        match u.status {
+            Status::Ok => {
+                if let Some(s) = &u.session {
+                    y += draw_ai_window(c, pad, y, w, "Sessão (5 h)", s, now) + 4.0;
+                }
+                if let Some(s) = &u.week {
+                    y += draw_ai_window(c, pad, y, w, "Semana", s, now) + 4.0;
+                }
+                y += 16.0;
+            }
+            st => {
+                let msg = match st {
+                    Status::NotInstalled => "Não encontrado neste PC.",
+                    Status::NoData => "Use uma vez para aparecerem os números.",
+                    Status::NeedsPermission => "Precisa da sua autorização para consultar com o seu login.",
+                    _ => "Ainda sem como ler esses números fora do app.",
+                };
+                c.white(0.55);
+                text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad, y, w, 16.0)));
+                y += 40.0;
+            }
+        }
+    }
 }
 
 fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {

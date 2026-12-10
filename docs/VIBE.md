@@ -1,0 +1,38 @@
+# Vitral para vibe coders — trilha de funções
+
+Pedido do Thiago (10/12/2026): o Vitral deve ser o melhor nesse tipo de software e ter um foco
+forte em quem programa conversando com IAs ("vibe coding"). Esta trilha corre junto das fases
+do `PLANO.md`; cada item segue as mesmas metas de RAM/CPU (módulo desligado = 0 MB).
+
+## Já feito
+- **Avisos de agentes na ilha** (Fase 3): Claude Code, Codex ou qualquer script avisa
+  "trabalhando / pronto / erro / precisa de você" (`docs/AGENTES.md`).
+- **Uso das IAs na barra** (10/12/2026): sessão de 5 h, semana e quando renova.
+  ChatGPT/Codex lido dos arquivos locais do Codex (sem internet).
+
+## Próximos (em ordem)
+1. **Uso do Claude**: consultar o uso do plano com o login do Claude Code já salvo no PC.
+   Precisa da autorização do Thiago (usa a internet e um login dele). Liga/desliga no menu.
+2. **Uso do Gemini/Antigravity**: estudar a API local do Antigravity (só enquanto ele está aberto).
+3. **Aviso de limite**: a ilha avisa ao passar de 80% e quando a sessão renova
+   ("o Codex voltou").
+4. **Instalar os avisos do Claude Code com um clique** (menu da barra), em vez de editar o
+   `settings.json` à mão; o mesmo para o Codex (`notify` no `config.toml`).
+5. **Ilha de agentes com vários ao mesmo tempo**: lista dos agentes trabalhando, tempo de cada um,
+   clique leva à janela/terminal certo.
+6. **Servidores de desenvolvimento**: a barra mostra as portas abertas (3000, 5173, 8080…),
+   com abrir no navegador, copiar o endereço e parar o processo.
+7. **Projetos recentes**: lançador com as pastas de projeto (VS Code, Cursor, terminal, pasta),
+   e o ramo do git e se há mudanças.
+8. **Prateleira de prompts**: textos prontos para colar (atalho), com variáveis.
+9. **Print direto para a IA**: atalho que recorta a tela e deixa a imagem pronta para colar.
+10. **Histórico da área de transferência com código** (Fase 5): reconhece código e erros,
+    com realce e "copiar sem formatação".
+11. **Modo foco de vibe coding**: Pomodoro + não perturbe + esconde distrações, com a ilha
+    mostrando só os agentes.
+12. **Bateria e rede para quem deixa agentes rodando**: avisar antes de o PC dormir com um
+    agente trabalhando (e opção de impedir o sono enquanto houver agente ativo).
+
+## Das concorrentes (para conferir na Fase 11)
+Seelen UI (tiling, áreas de trabalho, lançador, barra), Dock Productivity (dock, prévias,
+produtividade), NotchPixel (ilha, música, avisos). A lista completa e a ordem estão no `PLANO.md`.
