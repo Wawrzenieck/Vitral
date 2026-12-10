@@ -1,0 +1,218 @@
+//! Janela de vidro simples, reaproveitada pela barra superior, pelos painéis e pelas
+//! miniaturas do dock. Criada quando precisa e destruída ao fechar (não gasta nada fechada).
+
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_core::{PCWSTR, w};
+
+use vitral_glass::capture::Capture;
+use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect};
+use vitral_render::{Gpu, Surface};
+
+use crate::draw;
+use crate::text::Fonts;
+
+pub const CLASS_NAME: PCWSTR = w!("VitralPainel");
+
+pub struct GlassWin {
+    pub hwnd: HWND,
+    /// Retângulo da janela na tela (pixels).
+    pub rect: RECT,
+    pub scale: f32,
+    surface: Surface,
+    glass: GlassRenderer,
+    pub brush: ID2D1SolidColorBrush,
+    pub fonts: Fonts,
+    pub params: GlassParams,
+    pub bg_dirty: bool,
+    pub last_bg: Instant,
+    region: Option<(i32, i32, i32, i32, i32)>,
+}
+
+/// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
+pub fn panel_params(radius: f32) -> GlassParams {
+    let mut p = GlassParams::default();
+    p.corner_radius = radius;
+    p.tint = [0.05, 0.055, 0.07, 0.5];
+    p.body_alpha = 0.92;
+    p.shadow_opacity = 0.0;
+    p.refraction = 10.0;
+    p.edge_width = 10.0;
+    p.cursor_radius = 70.0;
+    p.cursor_intensity = 0.05;
+    p
+}
+
+impl GlassWin {
+    /// `activate`: a janela recebe o foco (painéis que fecham ao clicar fora).
+    pub fn new(gpu: &Gpu, rect: RECT, scale: f32, activate: bool, prints: bool, params: GlassParams) -> windows_core::Result<Self> {
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+            if !activate {
+                ex |= WS_EX_NOACTIVATE;
+            }
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            let hwnd = CreateWindowExW(ex, CLASS_NAME, w!("Vitral"), WS_POPUP, rect.left, rect.top, w, h, None, None, Some(hinst.into()), None)?;
+            if !prints {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            let made = (|| -> windows_core::Result<_> {
+                let surface = Surface::new(gpu, hwnd, w.max(1) as u32, h.max(1) as u32)?;
+                let glass = GlassRenderer::new(gpu)?;
+                let brush = gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
+                let fonts = Fonts::new(&gpu.dwrite, scale)?;
+                Ok((surface, glass, brush, fonts))
+            })();
+            let (surface, glass, brush, fonts) = match made {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = DestroyWindow(hwnd);
+                    return Err(e);
+                }
+            };
+            Ok(Self {
+                hwnd,
+                rect,
+                scale,
+                surface,
+                glass,
+                brush,
+                fonts,
+                params,
+                bg_dirty: true,
+                last_bg: Instant::now() - std::time::Duration::from_secs(1),
+                region: None,
+            })
+        }
+    }
+
+    pub fn show(&self, activate: bool) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+            if activate {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+        }
+    }
+
+    pub fn size_px(&self) -> (f32, f32) {
+        ((self.rect.right - self.rect.left) as f32, (self.rect.bottom - self.rect.top) as f32)
+    }
+
+    /// Muda de lugar/tamanho (pixels de tela).
+    pub fn move_to(&mut self, gpu: &Gpu, rect: RECT) -> windows_core::Result<()> {
+        if rect == self.rect {
+            return Ok(());
+        }
+        let resize = (rect.right - rect.left, rect.bottom - rect.top) != (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top);
+        self.rect = rect;
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE);
+        }
+        if resize {
+            self.surface.resize(gpu, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32)?;
+        }
+        self.region = None;
+        self.bg_dirty = true;
+        Ok(())
+    }
+
+    pub fn set_scale(&mut self, gpu: &Gpu, scale: f32) -> windows_core::Result<()> {
+        if (scale - self.scale).abs() > 0.001 {
+            self.scale = scale;
+            self.fonts = Fonts::new(&gpu.dwrite, scale)?;
+        }
+        Ok(())
+    }
+
+    /// Só a forma recebe cliques (o resto passa para o que está atrás).
+    fn apply_region(&mut self, shape: ShapeRect) {
+        let r = (self.params.corner_radius * self.scale * 2.0) as i32;
+        let key = (shape.x as i32, shape.y as i32, shape.w as i32, shape.h as i32, r);
+        if self.region == Some(key) {
+            return;
+        }
+        self.region = Some(key);
+        unsafe {
+            let rgn = if r > 0 {
+                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, r, r)
+            } else {
+                CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
+            };
+            SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+
+    /// Retângulo na tela atrás da forma (para a captura do fundo).
+    pub fn shape_screen(&self, shape: ShapeRect) -> RECT {
+        let pad = (24.0 * self.scale) as i32;
+        RECT {
+            left: self.rect.left + shape.x as i32 - pad,
+            top: self.rect.top + shape.y as i32 - pad,
+            right: self.rect.left + (shape.x + shape.w) as i32 + pad,
+            bottom: self.rect.top + (shape.y + shape.h) as i32 + pad,
+        }
+    }
+
+    /// Desenha o vidro na forma `shape` (pixels da janela) e depois o conteúdo.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        capture: Option<&Capture>,
+        quality: Quality,
+        shape: ShapeRect,
+        cursor: Option<(f32, f32)>,
+        content: impl FnOnce(&draw::Ctx),
+    ) -> windows_core::Result<()> {
+        self.apply_region(shape);
+        let live = capture.is_some();
+        if let (true, Some(cap)) = (self.bg_dirty, capture) {
+            if let Some((srv, mapping)) = cap.mirror() {
+                let r = self.shape_screen(shape);
+                let mon = mapping.monitor;
+                let region = RECT { left: r.left.max(mon.left), top: r.top.max(mon.top), right: r.right.min(mon.right), bottom: r.bottom.min(mon.bottom) };
+                if region.right > region.left && region.bottom > region.top {
+                    self.glass.update_background(gpu, &srv, &mapping, region, quality)?;
+                }
+                self.bg_dirty = false;
+                self.last_bg = Instant::now();
+            }
+        }
+        let (w, h) = (self.surface.width, self.surface.height);
+        self.glass.composite(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shape, cursor, &self.params, live, self.scale);
+        let d2d = &gpu.d2d;
+        unsafe {
+            d2d.SetTarget(self.surface.d2d_target());
+            d2d.BeginDraw();
+            let ctx = draw::Ctx { d2d, brush: &self.brush, fonts: &self.fonts, scale: self.scale, alpha: 1.0 };
+            content(&ctx);
+            let end = d2d.EndDraw(None, None);
+            d2d.SetTarget(None);
+            end?;
+        }
+        self.surface.present()?;
+        if let Some(c) = capture {
+            c.note_present();
+        }
+        Ok(())
+    }
+
+    pub fn waitable(&self) -> windows::Win32::Foundation::HANDLE {
+        self.surface.waitable()
+    }
+}
+
+impl Drop for GlassWin {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}

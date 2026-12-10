@@ -25,6 +25,16 @@ pub fn primary_monitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
+/// Escala do monitor (1.0 = 100%, 1.5 = 150%).
+pub fn monitor_scale(h: HMONITOR) -> f32 {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let (mut x, mut y) = (96u32, 96u32);
+    unsafe {
+        let _ = GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x.max(48) as f32 / 96.0
+}
+
 pub fn monitor_info(h: HMONITOR) -> MONITORINFO {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {

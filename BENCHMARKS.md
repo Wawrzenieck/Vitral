@@ -129,3 +129,26 @@ bateria fraca, formato notch, tamanho, abrir só com clique, escolha de monitor,
 - Parado, o dock não redesenha nada (0% de CPU); só anima com o mouse em cima ou quando um app abre/fecha.
 - `vitral-guard.exe` (vigia) é um processo separado, só Win32, ligado apenas quando a barra do Windows está escondida.
 - Teste automático: esconder a barra → matar o Vitral à força → o vigia devolveu a barra em < 2 s e apagou o estado salvo.
+
+### Fase 2: barra superior + bandeja + painéis; miniaturas no dock (10/12/2026)
+
+Medido no PC em uso (navegador e vídeo abertos), `medir.ps1`, 1,5 min cada, mesmas condições:
+
+| Cenário | RAM privada (média / pico) | CPU média | CPU pico |
+|---|---|---|---|
+| Ilha + dock (barra superior desligada) | 19,6 MB | 0,05% | 1,23% |
+| Ilha + dock + **barra superior + bandeja** (12 ícones) | 23,7 / 25,4 MB | 0,27% | 1,14% |
+
+- A barra superior com a bandeja custa ~4 MB e ~0,2% de CPU. Total com tudo ligado: ~24 MB (meta do núcleo ≤ 40 MB).
+- **Correção importante achada nesta medição:** o Windows junta numa só "área alterada" o que a barra e a ilha
+  desenham juntas; a captura achava que era mudança de verdade e tudo se redesenhava ~45 vezes por segundo
+  (1,5% de CPU). Agora (1) essa junção é reconhecida como nossa e (2) cada parte (ilha, dock, barra) só
+  redesenha quando a mudança é atrás dela. Resultado: de ~2.700 para ~200 quadros por minuto, e a ilha + dock
+  também ficaram mais leves (0,41% → 0,05%).
+- Painéis (controles, calendário), dicas e miniaturas do dock são janelas criadas ao abrir e destruídas ao
+  fechar: fechados, não gastam nada. A imagem das miniaturas é desenhada pelo próprio Windows (DWM).
+- Teste de segurança com a bandeja ligada: barra do Windows escondida → Vitral **morto** → barra devolvida em < 2 s;
+  Vitral **travado** (`VITRAL_TESTE=interface`) → o vigia devolveu a barra e o "ocultar automaticamente" original.
+  Se o Vitral travado estiver segurando a conversa com o Explorer (a bandeja passa por ele), o vigia espera no
+  máximo 3 s e, se preciso, fecha o Vitral para devolver a barra.
+

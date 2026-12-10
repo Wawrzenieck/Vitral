@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, TRUE, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    CreateMutexW, OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F12};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -73,10 +73,24 @@ fn responds(h: HWND) -> bool {
     unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, Some(&mut r)).0 != 0 }
 }
 
-fn give_back(why: &str) {
+/// Devolve a barra. Se o Vitral travado estiver segurando a conversa com o Explorer
+/// (a bandeja da barra superior passa por ele), fecha o Vitral e tenta de novo.
+fn give_back(why: &str, proc: Option<HANDLE>) {
     if taskbar::saved().is_some() || taskbar::is_hidden() {
         log(&format!("devolvendo a barra de tarefas: {why}"));
-        taskbar::restore();
+        if !taskbar::restore() {
+            match proc {
+                Some(p) => unsafe {
+                    log("o Explorer não respondeu a tempo (o Vitral travado está no meio); fechando o Vitral");
+                    let _ = TerminateProcess(p, 3);
+                    let _ = WaitForSingleObject(p, 3000);
+                    if !taskbar::restore() {
+                        log("ainda sem resposta do Explorer; a barra está visível mas pode ficar em ocultar automaticamente");
+                    }
+                },
+                None => log("o Explorer não respondeu a tempo; a barra está visível"),
+            }
+        }
     }
 }
 
@@ -104,7 +118,7 @@ fn main() {
         loop {
             let Some(p) = pid else { break };
             let Ok(proc) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p) else {
-                give_back("o Vitral não está rodando");
+                give_back("o Vitral não está rodando", None);
                 break;
             };
             let exited = wait_loop(proc, p, restored_msg, &mut hung_since);
@@ -112,7 +126,7 @@ fn main() {
             if !exited {
                 break;
             }
-            give_back("o Vitral fechou");
+            give_back("o Vitral fechou", None);
             // O Vitral pode estar reiniciando sozinho: adota a nova instância se ela aparecer.
             let until = Instant::now() + Duration::from_secs(12);
             pid = None;
@@ -141,7 +155,7 @@ unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32, hung_since: &mut 
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_HOTKEY {
                     log("atalho de emergência apertado");
-                    taskbar::restore();
+                    give_back("atalho de emergência", Some(proc));
                     // Avisa o Vitral para não esconder de novo; se ele não responder, fecha.
                     match vitral_window(Some(pid)) {
                         Some((h, _)) => {
@@ -168,7 +182,7 @@ unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32, hung_since: &mut 
                         }
                     } else if hung_since.is_none() {
                         *hung_since = Some(Instant::now());
-                        give_back("o Vitral parou de responder");
+                        give_back("o Vitral parou de responder", Some(proc));
                     }
                 }
             }

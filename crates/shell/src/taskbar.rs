@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    EnumWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
-use windows_core::{BOOL, w};
+use windows_core::{BOOL, PWSTR, w};
 
 /// Arquivo com o estado da barra antes de o Vitral mexer nela.
 pub fn state_file() -> PathBuf {
@@ -46,18 +47,47 @@ fn save(s: Saved) {
     let _ = std::fs::write(p, text);
 }
 
-/// Todas as janelas da barra: a principal e as dos outros monitores.
-pub fn tray_windows() -> Vec<HWND> {
-    let mut v = Vec::new();
+/// A janela é do Explorer? (o Vitral também cria uma "Shell_TrayWnd" para receber os ícones da bandeja.)
+pub fn is_explorer(h: HWND) -> bool {
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            v.push(h);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
         }
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 512];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok && String::from_utf16_lossy(&buf[..n as usize]).to_lowercase().ends_with("\\explorer.exe")
+    }
+}
+
+/// A barra principal do Explorer (não a do Vitral).
+pub fn explorer_tray() -> Option<HWND> {
+    let mut prev: Option<HWND> = None;
+    loop {
+        let h = unsafe { FindWindowExW(None, prev, w!("Shell_TrayWnd"), None).ok()? };
+        if h.is_invalid() {
+            return None;
+        }
+        if is_explorer(h) {
+            return Some(h);
+        }
+        prev = Some(h);
+    }
+}
+
+/// Todas as janelas da barra do Explorer: a principal e as dos outros monitores.
+pub fn tray_windows() -> Vec<HWND> {
+    let mut v: Vec<HWND> = explorer_tray().into_iter().collect();
+    unsafe {
         unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
             unsafe {
                 let mut buf = [0u16; 64];
                 let n = GetClassNameW(h, &mut buf);
-                if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "Shell_SecondaryTrayWnd" {
+                if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "Shell_SecondaryTrayWnd" && is_explorer(h) {
                     (*(lp.0 as *mut Vec<HWND>)).push(h);
                 }
                 TRUE
@@ -68,9 +98,32 @@ pub fn tray_windows() -> Vec<HWND> {
     v
 }
 
-fn appbar(state: Option<u32>) -> u32 {
+/// Fala com o Explorer sobre a barra. O Windows entrega isso à primeira janela "Shell_TrayWnd",
+/// que pode ser a da bandeja do Vitral: se o Vitral estiver travado, a chamada nunca voltaria.
+/// Por isso roda à parte e desiste depois de 3 s (None).
+fn appbar(state: Option<u32>) -> Option<u32> {
+    // A primeira "Shell_TrayWnd" é deste processo (bandeja do Vitral): chama direto, senão a
+    // thread da interface esperaria por ela mesma.
+    let first_is_ours = unsafe {
+        FindWindowExW(None, None, w!("Shell_TrayWnd"), None).is_ok_and(|h| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            pid == std::process::id()
+        })
+    };
+    if first_is_ours {
+        return Some(appbar_now(state));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(appbar_now(state));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
+}
+
+fn appbar_now(state: Option<u32>) -> u32 {
     unsafe {
-        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return 0 };
+        let Some(tray) = explorer_tray() else { return 0 };
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: tray,
@@ -95,13 +148,14 @@ pub fn is_hidden() -> bool {
 /// Esconde a barra (salva antes o estado original, uma vez só).
 pub fn hide() {
     if saved().is_none() {
-        let was_autohide = appbar(None) & ABS_AUTOHIDE != 0;
-        save(Saved { was_autohide });
+        let Some(st) = appbar(None) else { return };
+        save(Saved { was_autohide: st & ABS_AUTOHIDE != 0 });
     }
     // Ocultar automaticamente: a área útil da tela passa a ir até embaixo.
-    let st = appbar(None);
-    if st & ABS_AUTOHIDE == 0 {
-        appbar(Some(st | ABS_AUTOHIDE));
+    if let Some(st) = appbar(None) {
+        if st & ABS_AUTOHIDE == 0 {
+            appbar(Some(st | ABS_AUTOHIDE));
+        }
     }
     for h in tray_windows() {
         unsafe {
@@ -122,18 +176,21 @@ pub fn rehide_windows() {
 }
 
 /// Devolve a barra exatamente como estava. Seguro chamar várias vezes (e sem ter escondido).
-pub fn restore() {
+/// Devolve `false` se não deu para falar com o Explorer a tempo (a barra aparece, mas pode
+/// continuar no "ocultar automaticamente"); nesse caso o estado salvo fica para tentar de novo.
+pub fn restore() -> bool {
     for h in tray_windows() {
         unsafe {
             let _ = ShowWindow(h, SW_SHOWNA);
         }
     }
     if let Some(s) = saved() {
-        let st = appbar(None);
+        let Some(st) = appbar(None) else { return false };
         let want = if s.was_autohide { st | ABS_AUTOHIDE } else { st & !ABS_AUTOHIDE };
-        if want != st {
-            appbar(Some(want));
+        if want != st && appbar(Some(want)).is_none() {
+            return false;
         }
         let _ = std::fs::remove_file(state_file());
     }
+    true
 }

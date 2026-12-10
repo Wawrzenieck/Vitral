@@ -135,6 +135,8 @@ pub(crate) struct Shared {
     pub last_present_ms: AtomicU64,
     /// Há um quadro nosso cujo eco na captura ainda não chegou.
     pub self_pending: AtomicBool,
+    /// Quais regiões (bit = posição na lista) mudaram desde o último aviso.
+    pub touched: AtomicU64,
 }
 
 /// Tempo depois de um quadro nosso em que uma mudança só dentro da nossa
@@ -169,6 +171,7 @@ impl Shared {
             mirror: Mutex::new(None),
             last_present_ms: AtomicU64::new(0),
             self_pending: AtomicBool::new(false),
+            touched: AtomicU64::new(0),
         })
     }
 
@@ -193,11 +196,20 @@ impl Shared {
         if !self.echo_expected() {
             return false;
         }
+        // O Windows junta num retângulo só o que várias janelas nossas desenharam juntas
+        // (ex.: barra superior + ilha). Vale o retângulo que envolve as regiões que ele cruza.
         let regions = self.regions.lock().unwrap();
-        regions.iter().any(|reg| {
+        let mut bbox: Option<RECT> = None;
+        for reg in regions.iter() {
             let m = mapping.rect_to_mirror(*reg);
-            r.left >= m.left && r.top >= m.top && r.right <= m.right && r.bottom <= m.bottom
-        })
+            if m.left < r.right && r.left < m.right && m.top < r.bottom && r.top < m.bottom {
+                bbox = Some(match bbox {
+                    None => m,
+                    Some(b) => RECT { left: b.left.min(m.left), top: b.top.min(m.top), right: b.right.max(m.right), bottom: b.bottom.max(m.bottom) },
+                });
+            }
+        }
+        bbox.is_some_and(|m| r.left >= m.left && r.top >= m.top && r.right <= m.right && r.bottom <= m.bottom)
     }
 
     /// Esperamos o eco de um quadro nosso (apresentado há pouco e ainda não visto)?
@@ -211,6 +223,23 @@ impl Shared {
         now_ms().saturating_sub(self.last_present_ms.load(Relaxed)) <= ms
     }
 
+
+    /// Marca as regiões que o retângulo `r` cruza (todas, se não há lista).
+    pub fn mark_touched(&self, r: &RECT, mapping: &MirrorMapping) {
+        let regions = self.regions.lock().unwrap();
+        if regions.is_empty() {
+            self.touched.store(u64::MAX, Relaxed);
+            return;
+        }
+        let mut bits = 0u64;
+        for (i, reg) in regions.iter().enumerate().take(64) {
+            let m = mapping.rect_to_mirror(*reg);
+            if m.left < r.right && r.left < m.right && m.top < r.bottom && r.top < m.bottom {
+                bits |= 1 << i;
+            }
+        }
+        self.touched.fetch_or(bits, Relaxed);
+    }
 
     /// Alguma região de interesse cruza o retângulo `r` (coordenadas do espelho)?
     pub fn touches(&self, r: &RECT, mapping: &MirrorMapping) -> bool {
@@ -264,6 +293,15 @@ impl Capture {
     /// Chamado pela janela ao tratar [`crate::WM_APP_CAPTURE`].
     pub fn acknowledge(&self) {
         self.shared.pending.store(false, Relaxed);
+    }
+
+    /// Quais regiões (bit = posição na lista de [`Capture::set_regions`]) mudaram desde a
+    /// última chamada. Todas, se a captura não sabe dizer.
+    pub fn take_touched(&self) -> u64 {
+        match self.shared.touched.swap(0, Relaxed) {
+            0 => u64::MAX,
+            b => b,
+        }
     }
 
     /// Espelho atual (None até chegar o primeiro quadro).

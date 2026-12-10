@@ -43,6 +43,10 @@ use vitral_system::volume::VolumeWatcher;
 use vitral_system::{WM_APP_AUDIO_DEVICE, WM_APP_PRIVACY, WM_APP_VOLUME};
 
 use crate::dock::{self, Dock};
+use crate::topbar::{self, TopBar};
+use crate::tray::{self as traymod, Tray};
+use vitral_system::network::NetworkWatcher;
+use vitral_system::WM_APP_NETWORK;
 use crate::draw;
 use crate::island::{self, Island, Kind, Popup};
 use crate::options::Options;
@@ -58,6 +62,8 @@ const TIMER_QUIT: usize = 3;
 const TIMER_DOCK: usize = 4;
 /// Depois de 30 s aberto sem cair, a abertura conta como bem-sucedida.
 const TIMER_STARTED_OK: usize = 5;
+/// Barra superior: CPU/memória, áreas de trabalho, ícones da bandeja.
+const TIMER_BAR: usize = 6;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -70,6 +76,7 @@ const CMD_LYRICS: usize = 113;
 const CMD_SLIM: usize = 114;
 const CMD_AUTOSTART: usize = 115;
 const CMD_DOCK: usize = 117;
+const CMD_BAR: usize = 118;
 const CMD_BARS: usize = 116;
 const CMD_OPEN_HOVER: usize = 120;
 const CMD_OPEN_CLICK: usize = 121;
@@ -159,10 +166,21 @@ pub struct App {
     menu_open: bool,
     /// Dock (None = desligado).
     dock: Option<Dock>,
+    /// Barra superior (None = desligada).
+    topbar: Option<TopBar>,
+    want_bar: bool,
+    /// Ícones da bandeja (só com a barra superior ligada).
+    tray: Option<Box<Tray>>,
+    net: Option<NetworkWatcher>,
+    /// Contagem do relógio da barra (a rede é relida a cada 30 s).
+    bar_ticks: u32,
+    /// O próprio Vitral pediu os ícones de novo: esse "TaskbarCreated" não é o Explorer reiniciando.
+    ignore_taskbar_created_until: Option<Instant>,
     want_island: bool,
     want_dock: bool,
-    /// Regiões que a captura vigia (ilha + dock).
+    /// Regiões que a captura vigia (ilha + dock + barra) e de quem é cada uma.
     regions: Vec<RECT>,
+    region_owner: Vec<Owner>,
     /// A barra de tarefas do Windows está escondida pelo Vitral.
     taskbar_hidden: bool,
     guard: Option<std::process::Child>,
@@ -216,6 +234,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         RegisterClassExW(&wc);
         let wc_dock = WNDCLASSEXW { lpfnWndProc: Some(dock_wndproc), lpszClassName: dock::CLASS_NAME, ..wc };
         RegisterClassExW(&wc_dock);
+        let wc_panel = WNDCLASSEXW { lpfnWndProc: Some(panel_wndproc), lpszClassName: crate::glasswin::CLASS_NAME, ..wc };
+        RegisterClassExW(&wc_panel);
 
         // Modo de segurança: duas aberturas seguidas que não chegaram a 30 s.
         let tests = opts.demo.is_some() || opts.quit_after.is_some();
@@ -307,6 +327,13 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             timer_minutes: 0,
             menu_open: false,
             dock: None,
+            topbar: None,
+            want_bar: false,
+            tray: None,
+            net: None,
+            ignore_taskbar_created_until: None,
+            region_owner: Vec::new(),
+            bar_ticks: 0,
             want_island: false,
             want_dock: false,
             regions: Vec::new(),
@@ -412,6 +439,14 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if dock_on {
             app.start_dock();
         }
+        // Barra superior: ligada por padrão; nas demonstrações só nas demos "barra".
+        let bar_on = match app.opts.demo.as_deref() {
+            Some(d) => d.starts_with("barra"),
+            None => app.settings.get_bool("barra_superior", true),
+        };
+        if bar_on {
+            app.start_topbar();
+        }
         let _ = SetWinEventHook(0x8017, 0x8018, None, Some(on_cloak), 0, 0, WINEVENT_OUTOFCONTEXT);
         let _ = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_moved), 0, 0, WINEVENT_OUTOFCONTEXT);
         let _ = SetWinEventHook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_moved), 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -422,6 +457,14 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         log::info!("ilha pronta no monitor {:?} (escala {scale})", sys::monitor_info(hmon).rcMonitor);
         main_loop()
     }
+}
+
+/// Quem é dono de cada região vigiada pela captura.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Island,
+    Dock,
+    Bar,
 }
 
 enum Action {
@@ -458,6 +501,12 @@ fn main_loop() -> i32 {
                         }
                         app.dock_frame();
                     }
+                    if app.want_bar {
+                        if let Some(b) = &app.topbar {
+                            let _ = WaitForSingleObjectEx(b.waitable(), 100, true);
+                        }
+                        app.bar_frame();
+                    }
                 }
                 Action::WaitMs(ms) => {
                     watchdog::idle();
@@ -488,7 +537,7 @@ impl App {
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
     fn capture_wanted(&self) -> bool {
-        self.glass_live() && (self.visible() || self.dock.is_some())
+        self.glass_live() && (self.visible() || self.dock.is_some() || self.topbar.is_some())
     }
 
     fn effective_quality(&self) -> Quality {
@@ -496,6 +545,11 @@ impl App {
     }
 
     fn init_graphics(&mut self) -> windows_core::Result<()> {
+        // A barra superior usa a placa de vídeo da ilha: é refeita junto.
+        let had_bar = self.topbar.is_some();
+        if let Some(mut b) = self.topbar.take() {
+            b.destroy();
+        }
         self.capture = None;
         self.gfx = None;
         self.hmon = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
@@ -519,6 +573,12 @@ impl App {
             }
         }
         self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None });
+        if had_bar {
+            if let Some(t) = &mut self.tray {
+                t.reset_bitmaps();
+            }
+            self.start_topbar();
+        }
         self.region = None;
         self.update_capture();
         self.bg_dirty = true;
@@ -560,16 +620,21 @@ impl App {
             (Some(d), Some(_)) => d.next_wake(now, min, live),
             _ => None,
         };
+        let bar = match (&mut self.topbar, &self.gfx) {
+            (Some(b), Some(_)) => b.next_wake(now, min, live),
+            _ => None,
+        };
         self.want_island = matches!(island, Action::Render);
         self.want_dock = dock.is_some_and(|t| t <= now);
-        if self.want_island || self.want_dock {
+        self.want_bar = bar.is_some_and(|t| t <= now);
+        if self.want_island || self.want_dock || self.want_bar {
             return Action::Render;
         }
         let mut ms = match island {
             Action::WaitMs(ms) => Some(ms),
             _ => None,
         };
-        if let Some(t) = dock {
+        for t in [dock, bar].into_iter().flatten() {
             let d = (t - now).as_millis().clamp(1, u32::MAX as u128) as u32;
             ms = Some(ms.map_or(d, |m| m.min(d)));
         }
@@ -853,6 +918,12 @@ impl App {
 
     /// Volta a ficar por cima de tudo (avisos do Windows às vezes passam na frente).
     fn raise(&self) {
+        if let Some(t) = &self.tray {
+            t.reassert();
+        }
+        if let Some(b) = &self.topbar {
+            b.raise();
+        }
         if let Some(d) = &self.dock {
             d.raise();
         }
@@ -871,6 +942,9 @@ impl App {
             self.hidden_fullscreen = fs;
             if let Some(d) = &mut self.dock {
                 d.set_fullscreen(fs);
+            }
+            if let Some(b) = &mut self.topbar {
+                b.set_fullscreen(fs);
             }
             self.set_visible_state();
         }
@@ -945,9 +1019,17 @@ impl App {
     /// Diz à captura quais pedaços da tela importam (atrás da ilha e do dock).
     fn sync_regions(&mut self) {
         let mut r = vec![self.win_rect];
+        let mut owner = vec![Owner::Island];
         if let Some(d) = &self.dock {
             r.push(d.body_screen());
+            r.extend(d.preview_screen());
         }
+        owner.resize(r.len(), Owner::Dock);
+        if let Some(b) = &self.topbar {
+            b.regions(&mut r);
+        }
+        owner.resize(r.len(), Owner::Bar);
+        self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
                 c.set_regions(&r);
@@ -998,7 +1080,7 @@ impl App {
     fn hook_tray(&mut self) {
         self.unhook_tray();
         unsafe {
-            let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return };
+            let Some(tray) = vitral_shell::taskbar::explorer_tray() else { return };
             let mut pid = 0u32;
             GetWindowThreadProcessId(tray, Some(&mut pid));
             let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_explorer_show), pid, 0, WINEVENT_OUTOFCONTEXT);
@@ -1052,9 +1134,103 @@ impl App {
         }
     }
 
+    // ---------- barra superior e bandeja ----------
+
+    fn start_topbar(&mut self) {
+        if self.topbar.is_some() {
+            return;
+        }
+        let Some(g) = &self.gfx else { return };
+        match TopBar::create(&g.gpu, self.hmon, &self.settings, self.opts.prints, self.hwnd) {
+            Ok(mut b) => {
+                b.battery = self.power;
+                b.volume = self.volume.as_ref().and_then(|v| v.get());
+                b.brightness = self.brightness;
+                if self.net.is_none() {
+                    self.net = Some(NetworkWatcher::start(self.hwnd));
+                }
+                if let Some(n) = &self.net {
+                    b.net = n.state();
+                }
+                self.topbar = Some(b);
+                self.start_tray();
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_BAR, 2000, None);
+                }
+                self.update_capture();
+                self.sync_regions();
+                // A ilha fica por cima da barra.
+                self.raise();
+            }
+            Err(e) => log::warn!("não deu para criar a barra superior: {e}"),
+        }
+    }
+
+    fn stop_topbar(&mut self) {
+        if let Some(mut b) = self.topbar.take() {
+            log::info!("barra superior desligada");
+            b.destroy();
+            self.tray = None;
+            self.net = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_BAR);
+            }
+            self.update_capture();
+            self.sync_regions();
+        }
+    }
+
+    /// Ícones da bandeja: recebe os avisos dos programas (repassando tudo ao Explorer).
+    fn start_tray(&mut self) {
+        if self.tray.is_some() || !self.settings.get_bool("barra_bandeja", true) || self.opts.demo.is_some() {
+            return;
+        }
+        match Tray::start(self.hwnd) {
+            Ok(t) => {
+                self.ignore_taskbar_created_until = Some(Instant::now() + Duration::from_secs(3));
+                t.broadcast(self.msg_taskbar_created);
+                log::info!("bandeja: recebendo os ícones dos programas");
+                self.tray = Some(t);
+            }
+            Err(e) => log::warn!("bandeja indisponível: {e}"),
+        }
+    }
+
+    fn bar_frame(&mut self) {
+        let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) else { return };
+        if let Err(e) = b.frame(&g.gpu, self.capture.as_ref(), self.quality, self.tray.as_deref_mut()) {
+            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+                log::warn!("placa de vídeo reiniciou (barra); recriando tudo");
+                if let Err(e) = self.init_graphics() {
+                    log::error!("não deu para recriar a parte gráfica: {e}");
+                }
+                return;
+            }
+            log::warn!("barra superior: erro ao desenhar: {e}");
+        }
+        self.sync_regions();
+    }
+
+    fn on_bar_request(&mut self, req: topbar::Request) {
+        if let topbar::Request::TurnOff = req {
+            self.settings.set_bool("barra_superior", false);
+            self.save_settings();
+            self.stop_topbar();
+        }
+    }
+
     /// O Explorer reiniciou: a barra voltou e o dock precisa se reposicionar.
     fn on_taskbar_created(&mut self) {
+        if self.ignore_taskbar_created_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
         log::info!("o Explorer reiniciou");
+        if let Some(t) = &self.tray {
+            t.reassert();
+        }
+        if let Some(b) = &mut self.topbar {
+            b.place_appbar_again();
+        }
         if self.taskbar_hidden {
             self.hook_tray();
             std::thread::spawn(vitral_shell::taskbar::hide);
@@ -1299,6 +1475,12 @@ impl App {
         let now = Instant::now() + Duration::from_secs(3600);
         match what {
             "aberta" => self.island.pinned = true,
+            "barra-controles" | "barra-calendario" => {
+                let kind = if what == "barra-controles" { topbar::PanelKind::Control } else { topbar::PanelKind::Calendar };
+                if let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) {
+                    b.demo_panel(&g.gpu, kind);
+                }
+            }
             "dock-lupa" => {
                 if let Some(d) = &mut self.dock {
                     d.demo_hover(0.42);
@@ -1417,6 +1599,8 @@ impl App {
             let _ = AppendMenuW(menu, af, CMD_AUTOSTART, w!("Abrir com o Windows"));
             let df = if self.dock.is_some() { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, df, CMD_DOCK, w!("Dock (barra de apps embaixo)"));
+            let tf = if self.topbar.is_some() { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, tf, CMD_BAR, w!("Barra superior (relógio, bandeja, Wi-Fi, som)"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1487,6 +1671,16 @@ impl App {
                     self.start_dock();
                 } else {
                     self.turn_off_dock();
+                }
+            }
+            CMD_BAR => {
+                let on = self.topbar.is_none();
+                self.settings.set_bool("barra_superior", on);
+                self.save_settings();
+                if on {
+                    self.start_topbar();
+                } else {
+                    self.stop_topbar();
                 }
             }
             CMD_AUTOSTART => {
@@ -1565,6 +1759,12 @@ impl App {
         let Some((ac, pct)) = power_status() else { return };
         let now = Instant::now();
         let old = self.power.replace((ac, pct));
+        if let Some(b) = &mut self.topbar {
+            if b.battery != self.power {
+                b.battery = self.power;
+                b.dirty = true;
+            }
+        }
         if ac {
             self.low_warned = 100;
         }
@@ -1608,9 +1808,20 @@ impl App {
             cap.self_skipped,
             self.start.elapsed().as_secs_f64(),
         );
+        log::info!(
+            "quadros: dock {}, barra superior {}",
+            self.dock.as_ref().map_or(0, |d| d.frames),
+            self.topbar.as_ref().map_or(0, |b| b.frames)
+        );
         if let Some(mut d) = self.dock.take() {
             d.destroy();
         }
+        if let Some(mut b) = self.topbar.take() {
+            b.destroy();
+        }
+        // A bandeja sai antes: os programas voltam a falar só com o Explorer.
+        self.tray = None;
+        self.net = None;
         if self.taskbar_hidden {
             self.unhook_tray();
             vitral_shell::taskbar::restore();
@@ -1662,6 +1873,9 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
         a.raise();
         if let Some(d) = &mut a.dock {
             d.check_overlap();
+        }
+        if let Some(b) = &mut a.topbar {
+            b.on_foreground();
         }
     }
 }
@@ -1726,6 +1940,38 @@ unsafe extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         let (r, req) = d.handle(msg, wp, lp, &mut a.settings);
         a.on_dock_request(req);
         r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}
+
+/// Janelas de vidro avulsas: a barra superior, o painel aberto e a dica.
+unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        if msg == WM_PAINT {
+            let _ = ValidateRect(Some(hwnd), None);
+            if let Some(b) = &mut a.topbar {
+                b.dirty = true;
+            }
+            return LRESULT(0);
+        }
+        if let Some(d) = a.dock.as_mut() {
+            if d.preview_hwnd() == Some(hwnd) {
+                return d.handle_preview(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+            }
+        }
+        let Some(b) = a.topbar.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        if b.hwnd == hwnd {
+            let gpu = a.gfx.as_ref().map(|g| &g.gpu);
+            let (r, req) = b.handle(msg, wp, lp, gpu, a.tray.as_deref(), a.volume.as_ref(), &mut a.settings);
+            a.on_bar_request(req);
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if b.panel_hwnd() == Some(hwnd) {
+            if let Some(r) = b.handle_panel(msg, wp, lp, a.volume.as_ref()) {
+                return r;
+            }
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
     }
 }
 
@@ -1821,6 +2067,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.reposition();
                 a.capture = None;
                 a.update_capture();
+                if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
+                    b.place(&g.gpu);
+                }
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {
@@ -1846,6 +2095,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             a.dirty = true;
                         }
                         a.brightness = Some(v);
+                        if let Some(b) = &mut a.topbar {
+                            b.brightness = Some(v.min(100));
+                            b.on_panel_data();
+                        }
                     }
                 }
                 LRESULT(1)
@@ -1885,6 +2138,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             d.check_overlap();
                         }
                     }
+                    TIMER_BAR => {
+                        if let Some(t) = &mut a.tray {
+                            let pruned = t.prune();
+                            if !t.is_first() {
+                                t.reassert();
+                            }
+                            if pruned {
+                                if let Some(b) = &mut a.topbar {
+                                    b.dirty = true;
+                                }
+                            }
+                        }
+                        if let Some(b) = &mut a.topbar {
+                            b.tick();
+                            b.check_desks();
+                        }
+                        // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
+                        a.bar_ticks = a.bar_ticks.wrapping_add(1);
+                        if a.bar_ticks % 15 == 0 {
+                            if let Some(n) = &a.net {
+                                n.refresh();
+                            }
+                        }
+                    }
                     TIMER_STARTED_OK => {
                         let _ = KillTimer(Some(hwnd), TIMER_STARTED_OK);
                         started_ok();
@@ -1908,6 +2185,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let level = wp.0 as f32 / 1000.0;
                 log::debug!("volume: {:.0}%{}", level * 100.0, if lp.0 != 0 { " (mudo)" } else { "" });
                 a.island.show_popup(Popup::Volume { level, muted: lp.0 != 0 }, Instant::now());
+                if let Some(b) = &mut a.topbar {
+                    b.set_volume(Some((level, lp.0 != 0)));
+                }
                 a.raise();
                 a.dirty = true;
                 LRESULT(0)
@@ -1946,9 +2226,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(c) = &a.capture {
                     c.acknowledge();
                 }
-                a.bg_dirty = true;
-                if let Some(d) = &mut a.dock {
-                    d.bg_dirty = true;
+                // Só redesenha quem tem algo mudando atrás.
+                let mask = a.capture.as_ref().map_or(u64::MAX, |c| c.take_touched());
+                let hit = |s: Owner| mask == u64::MAX || a.region_owner.iter().enumerate().any(|(i, o)| *o == s && i < 64 && mask & (1 << i) != 0);
+                let (island, dock, bar) = (hit(Owner::Island), hit(Owner::Dock), hit(Owner::Bar));
+                if island {
+                    a.bg_dirty = true;
+                }
+                if let (true, Some(d)) = (dock, &mut a.dock) {
+                    d.on_capture();
+                }
+                if let (true, Some(b)) = (bar, &mut a.topbar) {
+                    b.mark_bg_dirty();
+                }
+                LRESULT(0)
+            }
+            m if m == traymod::WM_APP_TRAY => {
+                if let Some(b) = &mut a.topbar {
+                    b.dirty = true;
+                }
+                LRESULT(0)
+            }
+            m if m == topbar::WM_APP_PANEL_DATA => {
+                if let Some(b) = &mut a.topbar {
+                    b.on_panel_data();
+                }
+                LRESULT(0)
+            }
+            m if m == WM_APP_NETWORK => {
+                if let (Some(b), Some(n)) = (&mut a.topbar, &a.net) {
+                    b.net = n.state();
+                    b.dirty = true;
+                    b.on_panel_data();
                 }
                 LRESULT(0)
             }

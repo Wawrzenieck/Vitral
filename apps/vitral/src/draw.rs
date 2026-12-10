@@ -401,7 +401,7 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
 }
 
 /// Bateria desenhada (corpo, ponta e nível), com raio quando carregando.
-fn battery_icon(c: &Ctx, x: f32, cy: f32, frac: f32, col: (f32, f32, f32), charging: bool) {
+pub fn battery_icon(c: &Ctx, x: f32, cy: f32, frac: f32, col: (f32, f32, f32), charging: bool) {
     let (w, h) = (c.s(26.0), c.s(13.0));
     let body = rect(x, cy - h * 0.5, w, h);
     c.white(0.75);

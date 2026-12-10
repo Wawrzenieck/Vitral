@@ -30,6 +30,7 @@ use vitral_ui::spring::Spring;
 
 use crate::apps::{self, AppRef, Win};
 use crate::draw::{self, rect};
+use crate::preview::{self, Preview};
 use crate::sys;
 use crate::text::{self, Fonts};
 
@@ -182,8 +183,20 @@ pub struct Dock {
     need_fonts: bool,
     /// Menu do dock aberto (o dock não se coloca por cima dele).
     menu_open: bool,
+    /// Miniaturas das janelas do app sob o mouse.
+    preview: Option<Preview>,
+    /// Ícone sob o mouse e desde quando (para abrir as miniaturas).
+    hover_item: Option<(usize, Instant)>,
+    /// Ícone clicado: não abre miniaturas nele até o mouse ir para outro.
+    suppress_item: Option<usize>,
+    /// Desde quando o mouse está fora do dock e das miniaturas.
+    preview_away: Option<Instant>,
+    prints: bool,
     pub frames: u64,
 }
+
+const PREVIEW_DELAY: Duration = Duration::from_millis(550);
+const PREVIEW_CLOSE: Duration = Duration::from_millis(350);
 
 fn ease_wave(d: f32) -> f32 {
     if d.abs() >= RANGE { 0.0 } else { ((std::f32::consts::PI * d / RANGE).cos() + 1.0) * 0.5 }
@@ -257,6 +270,11 @@ impl Dock {
                 need_resize: false,
                 need_fonts: false,
                 menu_open: false,
+                preview: None,
+                hover_item: None,
+                suppress_item: None,
+                preview_away: None,
+                prints,
                 frames: 0,
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
@@ -548,7 +566,7 @@ impl Dock {
                 AutoHide::Always => true,
             };
         let grace = self.left_at.is_some_and(|t| t.elapsed() < HIDE_GRACE);
-        let show = self.hovered() || grace || self.dragging.is_some();
+        let show = self.hovered() || grace || self.dragging.is_some() || self.preview.is_some();
         self.hide.target = if want_hidden && !show { 1.0 } else { 0.0 };
     }
 
@@ -569,11 +587,46 @@ impl Dock {
             self.left_at = None;
             self.dirty = true;
         }
+        let mut wake: Option<Instant> = self.windows_dirty;
+        // Miniaturas: fecham pouco depois de o mouse sair do dock e delas.
+        let inside = self.hovered() || self.preview.as_ref().is_some_and(|p| p.mouse.is_some());
+        if inside {
+            self.preview_away = None;
+        } else if self.preview.is_some() || self.hover_item.is_some() {
+            let t = *self.preview_away.get_or_insert(now);
+            if now.duration_since(t) >= PREVIEW_CLOSE {
+                self.preview = None;
+                self.hover_item = None;
+                self.preview_away = None;
+                self.dirty = true;
+            } else {
+                wake = Some(wake.map_or(t + PREVIEW_CLOSE, |w| w.min(t + PREVIEW_CLOSE)));
+            }
+        }
+        if self.preview_changes(now) {
+            self.dirty = true;
+        } else if let (Some((_, t)), None) = (self.hover_item, &self.preview) {
+            if self.preview_target(t + PREVIEW_DELAY).is_some() {
+                let t = t + PREVIEW_DELAY;
+                wake = Some(wake.map_or(t, |w| w.min(t)));
+            }
+        }
+        if let Some(p) = &self.preview {
+            if p.dirty {
+                self.dirty = true;
+            } else if live && p.needs_bg() {
+                let t = p.last_bg() + capture_min;
+                if now >= t {
+                    self.dirty = true;
+                } else {
+                    wake = Some(wake.map_or(t, |w| w.min(t)));
+                }
+            }
+        }
         self.update_targets();
         if self.dirty || self.animating() {
             return Some(now);
         }
-        let mut wake: Option<Instant> = self.windows_dirty;
         if let Some(t) = self.left_at {
             let t = t + HIDE_GRACE;
             wake = Some(wake.map_or(t, |w| w.min(t)));
@@ -654,7 +707,108 @@ impl Dock {
         self.apply_region();
         self.render(env, now)?;
         self.dirty = false;
+        self.update_preview(env, now);
         Ok(())
+    }
+
+    // ---------- miniaturas ----------
+
+    /// O ícone cujas miniaturas devem aparecer agora.
+    fn preview_target(&self, now: Instant) -> Option<usize> {
+        if self.dragging.is_some() || self.pressed.is_some() || self.menu_open || self.hide.value > 0.5 || self.fullscreen {
+            return None;
+        }
+        let (i, since) = self.hover_item?;
+        let ready = self.preview.is_some() || now.duration_since(since) >= PREVIEW_DELAY;
+        (ready && Some(i) != self.suppress_item && self.items.get(i).is_some_and(|it| !it.windows.is_empty())).then_some(i)
+    }
+
+    /// As miniaturas precisam abrir, trocar ou fechar?
+    fn preview_changes(&self, now: Instant) -> bool {
+        match (self.preview_target(now), &self.preview) {
+            (Some(i), Some(p)) => p.item != i || self.items.get(i).is_some_and(|it| it.windows != p.windows),
+            (Some(_), None) => true,
+            (None, Some(_)) => self.preview_blocked(),
+            (None, None) => false,
+        }
+    }
+
+    /// Fecha as miniaturas mesmo com o mouse por perto (arrastando, menu, ícone sem janelas…).
+    fn preview_blocked(&self) -> bool {
+        self.dragging.is_some()
+            || self.pressed.is_some()
+            || self.menu_open
+            || self.hide.value > 0.5
+            || self.fullscreen
+            || self.hover_item.is_some_and(|(i, _)| Some(i) == self.suppress_item || self.items.get(i).is_none_or(|it| it.windows.is_empty()))
+    }
+
+    fn update_preview(&mut self, env: &Env, now: Instant) {
+        match self.preview_target(now) {
+            Some(i) => {
+                let wins = self.items[i].windows.clone();
+                if !self.preview.as_ref().is_some_and(|p| p.item == i && p.windows == wins) {
+                    self.preview = None;
+                    let (pos, _, _) = self.layout();
+                    let s = self.scale;
+                    // Acima do ícone ampliado e do nome dele.
+                    let lift = if self.magnify { self.icon * (MAG - 1.0) + 34.0 } else { 10.0 };
+                    let anchor = self.win_rect.left + (pos.get(i).map_or(0.0, |p| p.0) * s) as i32;
+                    let bottom = self.win_rect.top + ((self.body_bottom() - self.body_h() - lift) * s) as i32;
+                    match Preview::new(env.gpu, i, &wins, anchor, bottom, self.hmon, s, self.prints) {
+                        Ok(p) => self.preview = Some(p),
+                        Err(e) => log::warn!("dock: miniaturas falharam: {e}"),
+                    }
+                }
+            }
+            None if self.preview.is_some() && self.preview_blocked() => self.preview = None,
+            None => {}
+        }
+        if let Some(p) = &mut self.preview {
+            let bg = env.live && p.needs_bg() && now >= p.last_bg() + Duration::from_millis(env.quality.min_capture_interval_ms());
+            if p.dirty || bg {
+                if let Err(e) = p.draw(env.gpu, env.capture, env.quality) {
+                    log::warn!("dock: erro nas miniaturas: {e}");
+                    self.preview = None;
+                }
+            }
+        }
+    }
+
+    pub fn preview_hwnd(&self) -> Option<HWND> {
+        self.preview.as_ref().map(|p| p.hwnd())
+    }
+
+    pub fn preview_screen(&self) -> Option<RECT> {
+        self.preview.as_ref().map(|p| p.screen_rect())
+    }
+
+    /// A captura viu mudança atrás do dock ou das miniaturas.
+    pub fn on_capture(&mut self) {
+        self.bg_dirty = true;
+        if let Some(p) = &mut self.preview {
+            p.mark_bg_dirty();
+        }
+    }
+
+    /// Mensagens da janela das miniaturas.
+    pub fn handle_preview(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let p = self.preview.as_mut()?;
+        let (r, action) = p.handle(msg, wp, lp);
+        match action {
+            preview::Action::None => {}
+            preview::Action::Activate(h) => {
+                apps::activate(h);
+                self.suppress_item = self.hover_item.map(|(i, _)| i);
+                self.preview = None;
+            }
+            preview::Action::Close(h) => {
+                apps::close(h);
+                self.schedule_refresh(300);
+            }
+        }
+        self.dirty = true;
+        r
     }
 
     fn render(&mut self, env: &Env, now: Instant) -> windows_core::Result<()> {
@@ -899,6 +1053,16 @@ impl Dock {
                 let (x, y) = pt();
                 self.mouse = Some((x, y));
                 self.left_at = None;
+                // Ícone sob o mouse: depois de um instante, mostra as janelas dele.
+                if let Some(i) = self.hit(x, y) {
+                    if self.hover_item.map(|h| h.0) != Some(i) {
+                        let since = if self.preview.is_some() { Instant::now() - PREVIEW_DELAY } else { Instant::now() };
+                        self.hover_item = Some((i, since));
+                        if self.suppress_item != Some(i) {
+                            self.suppress_item = None;
+                        }
+                    }
+                }
                 if !self.tracking {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
                     self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
@@ -937,6 +1101,8 @@ impl Dock {
             WM_LBUTTONDOWN => {
                 let (x, y) = pt();
                 if let Some(i) = self.hit(x, y) {
+                    self.preview = None;
+                    self.suppress_item = Some(i);
                     self.pressed = Some((i, x, y));
                     unsafe {
                         SetCapture(self.hwnd);

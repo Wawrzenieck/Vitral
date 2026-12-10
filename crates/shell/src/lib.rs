@@ -7,3 +7,4 @@
 //! barra exatamente como estava mesmo se o Vitral fechar de repente.
 
 pub mod taskbar;
+pub mod vdesk;

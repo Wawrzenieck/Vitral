@@ -359,6 +359,83 @@ fn icon_from(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
     }
 }
 
+/// Ícone (HICON) → imagem para desenhar. Ícones antigos sem transparência usam a máscara.
+pub fn bitmap_from_hicon(gpu: &Gpu, icon: HICON) -> Option<ID2D1Bitmap1> {
+    if icon.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let mut ii = ICONINFO::default();
+        GetIconInfo(icon, &mut ii).ok()?;
+        let color = dib_pixels(ii.hbmColor);
+        let mask = dib_pixels(ii.hbmMask);
+        if !ii.hbmColor.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+        }
+        if !ii.hbmMask.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+        }
+        let (w, h, mut px) = color?;
+        if !px.chunks_exact(4).any(|p| p[3] != 0) {
+            if let Some((mw, _, m)) = mask.filter(|(mw, mh, _)| *mw == w && *mh >= h) {
+                let _ = mw;
+                for (p, mp) in px.chunks_exact_mut(4).zip(m.chunks_exact(4)) {
+                    // Máscara branca = transparente.
+                    if mp[0] > 127 {
+                        p.copy_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        p[3] = 255;
+                    }
+                }
+            }
+        }
+        premultiply_if_needed(&mut px);
+        bitmap_from_bgra(gpu, w, h, &px)
+    }
+}
+
+/// Pixels BGRA (de cima para baixo) de um HBITMAP.
+unsafe fn dib_pixels(hbmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    if hbmp.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let mut bm = BITMAP::default();
+        if GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) == 0 {
+            return None;
+        }
+        let (w, h) = (bm.bmWidth.max(1) as u32, bm.bmHeight.unsigned_abs().max(1));
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, hbmp, 0, h, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        (lines != 0).then_some((w, h, px))
+    }
+}
+
+fn bitmap_from_bgra(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        colorContext: std::mem::ManuallyDrop::new(None),
+    };
+    unsafe { gpu.d2d.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as *const _), w * 4, &props).ok() }
+}
+
 unsafe fn bitmap_from_hbitmap(gpu: &Gpu, hbmp: HBITMAP) -> Option<ID2D1Bitmap1> {
     unsafe {
         let mut bm = BITMAP::default();

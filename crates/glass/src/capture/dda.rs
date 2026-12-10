@@ -148,6 +148,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             if first || info.TotalMetadataBufferSize == 0 {
                 unsafe { ctx.context.0.CopyResource(&mirror.tex.0, &tex) };
                 first = false;
+                shared.touched.store(u64::MAX, Relaxed);
                 return Ok(true);
             }
 
@@ -160,6 +161,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             let n_moves = needed as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
             if n_moves > 0 {
                 unsafe { ctx.context.0.CopyResource(&mirror.tex.0, &tex) };
+                shared.touched.store(u64::MAX, Relaxed);
                 return Ok(true);
             }
 
@@ -190,6 +192,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
                         echo = true;
                     } else {
                         relevant = true;
+                        shared.mark_touched(r, &mapping);
                     }
                 }
             }
@@ -197,8 +200,8 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
                 relevant = n_dirty > 0;
             }
             if echo {
-                // Um quadro da captura consome no máximo um eco nosso.
-                shared.self_pending.store(false, Relaxed);
+                // Não "gasta" o eco: com várias janelas nossas (ilha, dock, barra) o Windows
+                // pode entregar os ecos em quadros separados. O prazo curto já limita.
                 if !relevant {
                     shared.self_skipped.fetch_add(1, Relaxed);
                 }

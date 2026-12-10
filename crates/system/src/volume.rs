@@ -135,6 +135,15 @@ impl VolumeWatcher {
         }
     }
 
+    /// Liga/desliga o mudo.
+    pub fn set_mute(&self, mute: bool) {
+        if let Some((ep, _)) = &self.endpoint {
+            unsafe {
+                let _ = ep.SetMute(mute, std::ptr::null());
+            }
+        }
+    }
+
     /// Pico do som que está saindo agora (0..1), já considerando o volume.
     pub fn peak(&self) -> f32 {
         self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0)

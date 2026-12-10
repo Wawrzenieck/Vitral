@@ -10,11 +10,15 @@ mod apps;
 mod autostart;
 mod dock;
 mod draw;
+mod glasswin;
 mod island;
 mod options;
 mod player;
+mod preview;
 mod sys;
 mod text;
+mod topbar;
+mod tray;
 mod watchdog;
 
 use std::time::Instant;

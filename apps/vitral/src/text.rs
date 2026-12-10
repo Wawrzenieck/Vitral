@@ -22,6 +22,10 @@ pub struct Fonts {
     pub title_right: IDWriteTextFormat,
     /// Ícone pequeno (raio dentro da bateria).
     pub small_icon: IDWriteTextFormat,
+    /// Texto normal alinhado à direita (relógio da barra).
+    pub body_right: IDWriteTextFormat,
+    /// Texto normal centralizado (calendário).
+    pub body_center: IDWriteTextFormat,
 }
 
 fn format(
@@ -69,6 +73,8 @@ impl Fonts {
             button: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5 * scale, c)?,
             title_right: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             small_icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 9.0 * scale, c)?,
+            body_right: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            body_center: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, c)?,
         })
     }
 }
@@ -104,4 +110,14 @@ pub mod glyph {
     pub const BRIGHTNESS: &str = "\u{E706}";
     pub const TIMER: &str = "\u{E916}";
     pub const BOLT: &str = "\u{E945}";
+    pub const WIFI: &str = "\u{E701}";
+    pub const ETHERNET: &str = "\u{E839}";
+    pub const CELL: &str = "\u{EC05}";
+    pub const BLUETOOTH: &str = "\u{E702}";
+    pub const VOL0: &str = "\u{E992}";
+    pub const VOL1: &str = "\u{E993}";
+    pub const VOL2: &str = "\u{E994}";
+    pub const VOL3: &str = "\u{E995}";
+    pub const LEFT: &str = "\u{E76B}";
+    pub const RIGHT: &str = "\u{E76C}";
 }

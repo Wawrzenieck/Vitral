@@ -106,6 +106,7 @@ impl WgcCapture {
                 if shared.recently_presented(WGC_ECHO_MS) {
                     shared.self_skipped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 } else {
+                    shared.touched.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
                     shared.notify();
                 }
                 Ok(())

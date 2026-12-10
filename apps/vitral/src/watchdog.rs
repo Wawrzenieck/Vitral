@@ -135,6 +135,12 @@ fn restart_now(stage: Ui, n: u32) {
 pub fn test_hang() {
     use std::sync::atomic::AtomicBool;
     static DONE: AtomicBool = AtomicBool::new(false);
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // Espera uns segundos depois de abrir (a barra do Windows já escondida, a bandeja ligada).
+    let first = *FIRST.get_or_init(std::time::Instant::now);
+    if first.elapsed() < Duration::from_secs(6) {
+        return;
+    }
     if std::env::var("VITRAL_TESTE").as_deref() == Ok("interface") && !DONE.swap(true, Relaxed) {
         log::warn!("teste: prendendo a interface de propósito");
         std::thread::sleep(Duration::from_secs(30));

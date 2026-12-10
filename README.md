@@ -65,7 +65,7 @@ O que ela faz:
 - Some sozinha em tela cheia e jogos.
 
 Atalhos: `Ctrl+Alt+Shift+I` esconde/mostra, `Ctrl+Alt+Shift+Q` fecha.
-Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada no topo), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, **dock** (liga/desliga), aparecer nos prints, esconder, sair.
+Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada no topo), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, **dock** e **barra superior** (liga/desliga), aparecer nos prints, esconder, sair.
 As escolhas ficam salvas em `%APPDATA%\Vitral\config.ini` (com cópia `config.ini.bak`).
 
 Demonstração para fotos: `vitral.exe --prints --demo aberta|musica|musica-aberta|volume|brilho|fone|agente|temporizador|temporizador-aberta|temporizador-curto|bateria|bateria-fraca|fim-temporizador|notch`.
@@ -77,6 +77,7 @@ Barra de apps de vidro embaixo da tela, junto com a ilha (mesmo programa, `vitra
 - Começa com os apps **fixados na barra do Windows**; depois de uma linha fina, os apps abertos que não estão fixados.
 - **Ampliação em onda** ao passar o mouse, com o nome do app em cima. Bolinha embaixo = app aberto (mais larga no app em uso, laranja quando ele pede atenção).
 - **Clique**: abre o app; se já está aberto, traz para a frente; clicando de novo, minimiza. Com várias janelas, cada clique vai para a próxima. Botão do meio: nova janela.
+- **Miniaturas**: parando o mouse num app aberto, aparecem as janelas dele ao vivo (desenhadas pelo próprio Windows, quase sem gastar memória). Clique numa miniatura para ir até a janela; o **×** (ou o botão do meio) fecha a janela.
 - **Arrastar** um fixado troca de lugar; arrastar para cima e soltar tira do dock.
 - **Botão direito num app**: lista de janelas, nova janela, fixar/tirar do dock, fechar.
 - **Botão direito no dock**: ocultar o dock (nunca / quando uma janela encostar / sempre), tamanho dos ícones, ampliar ao passar o mouse, **esconder a barra de tarefas do Windows**, desligar o dock.
@@ -94,6 +95,26 @@ Segurança (sem mexer nos arquivos do Windows, sem injetar nada no Explorer):
 - **Modo de segurança**: se o Vitral cair 2 vezes seguidas logo ao abrir, ele abre sem esconder a barra e com vidro simples.
 
 Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
+
+## Barra superior
+
+Faixa de vidro fina no topo do monitor da ilha (a ilha fica no meio dela). Ligada por padrão; janelas maximizadas param embaixo dela.
+
+- **Esquerda**: botão Iniciar (abre o menu Iniciar do Windows), nome do app em uso e as **áreas de trabalho** (quando há mais de uma; clique para trocar).
+- **Direita**: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
+- **Clique na rede, som ou bateria**: painel de controles com Wi-Fi e Bluetooth (liga/desliga), volume, brilho (tela do notebook ou monitor externo com DDC/CI), bateria e atalhos para as configurações.
+- **Clique no relógio**: calendário do mês (setas ou rodinha trocam o mês).
+- **Rodinha sobre o som**: muda o volume.
+- Some em tela cheia e jogos. Desligar: botão direito na barra → "Desligar a barra superior" (ou na ilha → "Barra superior").
+
+### Como os ícones da bandeja chegam aqui (sem injetar nada no Explorer)
+
+Os programas mandam seus ícones para a primeira janela "Shell_TrayWnd" que encontram. O Vitral cria uma janela
+invisível com esse nome, guarda uma cópia de cada ícone e **repassa tudo ao Explorer**, que continua funcionando
+igual. Se o Vitral fechar ou travar, os programas voltam a falar só com o Explorer, que já tem todos os ícones.
+(É a mesma ideia usada por barras alternativas de código aberto; o código do Vitral foi escrito do zero.)
+
+Demonstração: `vitral.exe --prints --demo barra|barra-controles|barra-calendario`.
 
 ## Medir
 
