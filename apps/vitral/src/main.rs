@@ -13,6 +13,8 @@ mod draw;
 mod glasswin;
 mod island;
 mod launcher;
+mod shelf;
+mod everything;
 mod options;
 mod player;
 mod preview;
@@ -104,9 +106,13 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Arrastar arquivos da prateleira para fora precisa do OLE.
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
+    shelf::clear_images();
     watchdog::start(opts.restart);
     let code = app::run(opts, start);
+    shelf::clear_images();
     log::logger().flush();
     std::process::exit(code);
 }

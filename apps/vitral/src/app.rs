@@ -70,6 +70,14 @@ const TIMER_PROD: usize = 7;
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_SEARCH: i32 = 3;
+
+/// Atalhos possíveis da busca rápida (todos com Espaço), na ordem de preferência.
+pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, &str); 4] = [
+    (MOD_ALT, "Alt+Espaço"),
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_SHIFT.0), "Alt+Shift+Espaço"),
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0), "Ctrl+Alt+Espaço"),
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_SHIFT.0), "Ctrl+Shift+Espaço"),
+];
 /// Cola na janela de antes, logo depois de a busca fechar.
 const TIMER_PASTE: usize = 9;
 
@@ -436,24 +444,11 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         if !tests && app.settings.get_bool("busca_rapida", true) {
             app.search = Some(crate::launcher::SearchData::load());
-            // Alt+Espaço; se outro programa já usa, a próxima livre.
-            let combos = [
-                (MOD_ALT, "Alt+Espaço"),
-                (MOD_ALT | MOD_SHIFT, "Alt+Shift+Espaço"),
-                (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+Espaço"),
-                (MOD_CONTROL | MOD_SHIFT, "Ctrl+Shift+Espaço"),
-            ];
-            let got = combos.iter().find(|(m, _)| RegisterHotKey(Some(hwnd), HK_SEARCH, *m | MOD_NOREPEAT, 0x20).is_ok());
-            match got {
-                Some((_, name)) => {
-                    log::info!("busca rápida: {name}");
-                    app.search_key = name;
-                }
-                None => log::warn!("busca rápida: todos os atalhos já são de outros programas (use o botão da barra)"),
-            }
+            app.register_search_key();
             if app.settings.get_bool("historico_copias", true) {
                 let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(hwnd);
             }
+            crate::shelf::accept_drops(hwnd);
         }
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         if let Some(s) = app.opts.quit_after {
@@ -1227,6 +1222,7 @@ impl App {
                 if let Some(n) = &self.net {
                     b.net = n.state();
                 }
+                b.search_key = self.search_key;
                 self.topbar = Some(b);
                 self.start_tray();
                 if self.prod.is_none() && self.settings.get_bool("produtividade", true) {
@@ -1300,13 +1296,44 @@ impl App {
     }
 
     /// Abre ou fecha a busca rápida.
-    fn toggle_launcher(&mut self) {
+    /// Registra o atalho da busca: o escolhido no menu; se outro programa já usa, o próximo livre.
+    fn register_search_key(&mut self) {
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), HK_SEARCH);
+        }
+        let want = self.settings.get("atalho_busca").unwrap_or("Alt+Espaço").to_string();
+        let mut order: Vec<_> = SEARCH_KEYS.iter().filter(|(_, n)| *n == want).collect();
+        order.extend(SEARCH_KEYS.iter().filter(|(_, n)| *n != want));
+        let got = order.into_iter().find(|(m, _)| unsafe { RegisterHotKey(Some(self.hwnd), HK_SEARCH, *m | MOD_NOREPEAT, 0x20).is_ok() });
+        self.search_key = match got {
+            Some((_, name)) => {
+                if *name != want {
+                    log::info!("busca rápida: {want} já é de outro programa, usando {name}");
+                } else {
+                    log::info!("busca rápida: {name}");
+                }
+                name
+            }
+            None => {
+                log::warn!("busca rápida: todos os atalhos já são de outros programas (use o botão da barra)");
+                ""
+            }
+        };
+        if let Some(b) = &mut self.topbar {
+            b.search_key = self.search_key;
+        }
+    }
+
+    fn toggle_launcher(&mut self, start: bool) {
         if self.launcher.take().is_some() {
+            if let Some(d) = &mut self.search {
+                d.closed();
+            }
             self.sync_regions();
             return;
         }
         let (Some(g), Some(d)) = (&self.gfx, &mut self.search) else { return };
-        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints) {
+        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints, start) {
             Ok(l) => self.launcher = Some(l),
             Err(e) => log::warn!("busca rápida: não abriu ({e})"),
         }
@@ -1320,6 +1347,9 @@ impl App {
             // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
             // a busca pela metade.
             drop(self.launcher.take());
+            if let Some(d) = &mut self.search {
+                d.closed();
+            }
             self.sync_regions();
             if let crate::launcher::After::Paste(prev) = after {
                 unsafe {
@@ -1346,10 +1376,19 @@ impl App {
         let Some(d) = &mut self.search else { return };
         if let Some(t) = crate::launcher::read_clipboard_text(self.hwnd) {
             d.history.push(&t);
-        } else if d.snip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) && crate::launcher::clipboard_has_image() {
-            d.snip_at = None;
-            self.island.show_popup(Popup::Agent { name: "Recorte".into(), working: false, text: "pronto: cole na IA com Ctrl+V".into() }, Instant::now());
-            self.dirty = true;
+        } else if crate::launcher::clipboard_has_image() {
+            let saved = self.settings.get_bool("historico_imagens", true) && d.take_image(self.hwnd);
+            if d.snip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) {
+                d.snip_at = None;
+                self.island.show_popup(Popup::Agent { name: "Recorte".into(), working: false, text: "pronto: cole na IA com Ctrl+V".into() }, Instant::now());
+                self.dirty = true;
+            }
+            if saved {
+                if let Some(l) = &mut self.launcher {
+                    l.rebuild_keep(d);
+                    l.dirty = true;
+                }
+            }
         }
     }
 
@@ -1361,7 +1400,30 @@ impl App {
                 self.stop_topbar();
             }
             topbar::Request::Pomodoro => self.sync_pomodoro(),
-            topbar::Request::Search => self.toggle_launcher(),
+            topbar::Request::SearchKey => {
+                self.register_search_key();
+                let want = self.settings.get("atalho_busca").unwrap_or("").to_string();
+                if self.search_key != want {
+                    let msg = windows::core::HSTRING::from(format!("O atalho {want} já é usado por outro programa.\nA busca continua em: {}", if self.search_key.is_empty() { "botão da lupa na barra" } else { self.search_key }));
+                    unsafe {
+                        let _ = MessageBoxW(Some(self.hwnd), &msg, w!("Vitral"), MB_OK | MB_ICONINFORMATION);
+                    }
+                }
+            }
+            topbar::Request::ClearShelf => {
+                if let Some(d) = &mut self.search {
+                    d.shelf.clear();
+                }
+            }
+            topbar::Request::Search => self.toggle_launcher(false),
+            topbar::Request::Start => {
+                // O menu Iniciar do Vitral é a busca com os apps mais usados e os botões de energia.
+                if self.search.is_some() && self.settings.get_bool("iniciar_do_vitral", true) {
+                    self.toggle_launcher(true);
+                } else {
+                    vitral_shell::vdesk::open_start();
+                }
+            }
             topbar::Request::Reminders => {
                 if let Some(p) = &mut self.prod {
                     p.save_store();
@@ -2250,6 +2312,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            0x0233 /* WM_DROPFILES */ => {
+                // Arquivos soltos na ilha vão para a prateleira (aparece na busca).
+                let files = crate::shelf::dropped(wp.0);
+                if let Some(d) = &mut a.search {
+                    let n = files.len();
+                    d.shelf.add(files);
+                    let total = d.shelf.files.len();
+                    let text = if n == 1 { format!("1 arquivo guardado ({total} no total)") } else { format!("{n} arquivos guardados ({total} no total)") };
+                    a.island.show_popup(Popup::Agent { name: "Prateleira".into(), working: false, text }, Instant::now());
+                    a.dirty = true;
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
@@ -2359,7 +2434,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 as i32 {
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
-                    HK_SEARCH => a.toggle_launcher(),
+                    HK_SEARCH => a.toggle_launcher(false),
                     _ => {}
                 }
                 LRESULT(0)

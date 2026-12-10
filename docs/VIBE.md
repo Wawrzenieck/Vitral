@@ -21,6 +21,12 @@ do `PLANO.md`; cada item segue as mesmas metas de RAM/CPU (módulo desligado = 0
   pesquisa na web. Projeto: Enter abre no editor, Shift+Enter terminal, Alt+Enter Claude Code,
   Ctrl+Enter pasta. Copiados e prompts: Enter cola na janela de antes.
 - **Recortar a tela para a IA** (na busca): a ilha avisa quando a imagem está pronta para colar.
+- **Arquivos na busca**: pelo Everything quando ele está aberto (o PC inteiro, na hora, sem pastas
+  internas), senão pelas pastas do usuário. Enter abre, Ctrl+Enter mostra na pasta, Shift+Enter copia o caminho.
+- **Imagens copiadas** no histórico (até 6, numa pasta temporária limpa ao abrir e fechar).
+- **Prateleira**: solte arquivos na ilha ou na busca; arraste da busca para o chat da IA, e-mail etc.
+- **Menu Iniciar do Vitral** (botão Iniciar da barra): mais usados, projetos, todos os apps, energia.
+- Menu da barra › Busca rápida: escolher o atalho, Iniciar do Vitral, imagens, esvaziar prateleira.
 
 ## Próximos (em ordem)
 1. **Uso do Claude**: consultar o uso do plano com o login do Claude Code já salvo no PC.

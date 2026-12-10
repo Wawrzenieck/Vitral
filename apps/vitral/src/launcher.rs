@@ -54,6 +54,8 @@ const G_CLIP: &str = "\u{E8C6}";
 const G_ADD: &str = "\u{E710}";
 const G_PIN: &str = "\u{E718}";
 const G_APP: &str = "\u{ECAA}";
+const G_FILE: &str = "\u{E8A5}";
+const G_IMAGE: &str = "\u{EB9F}";
 
 /// Projeto com o que o git diz (mudanças não salvas num commit).
 #[derive(Clone, Debug)]
@@ -69,11 +71,23 @@ pub struct SearchData {
     apps: Arc<Mutex<Vec<(String, String)>>>,
     apps_at: Option<Instant>,
     projects: Arc<Mutex<Vec<ProjInfo>>>,
+    /// Arquivos (só enquanto a busca está aberta) e os abertos por último.
+    files: Arc<Mutex<Vec<PathBuf>>>,
+    recent: Arc<Mutex<Vec<(String, PathBuf)>>>,
     /// Quantas vezes cada coisa foi escolhida (para subir na lista).
     usage: HashMap<String, u32>,
     usage_path: PathBuf,
     /// Hora do último "recortar a tela" (para avisar quando a imagem chegar).
     pub snip_at: Option<Instant>,
+    /// Prateleira de arquivos e imagens copiadas (a mais nova primeiro).
+    pub shelf: crate::shelf::Shelf,
+    pub images: Vec<crate::shelf::ClipImage>,
+    img_n: u64,
+    /// Busca de arquivos pelo Everything (quando ele está aberto).
+    ev: Arc<Mutex<crate::everything::Results>>,
+    ev_on: bool,
+    ev_gen: std::cell::Cell<u64>,
+    ev_asked: std::cell::RefCell<String>,
 }
 
 impl SearchData {
@@ -91,10 +105,41 @@ impl SearchData {
             apps: Arc::new(Mutex::new(Vec::new())),
             apps_at: None,
             projects: Arc::new(Mutex::new(Vec::new())),
+            files: Arc::new(Mutex::new(Vec::new())),
+            recent: Arc::new(Mutex::new(Vec::new())),
             usage,
             usage_path,
             snip_at: None,
+            shelf: crate::shelf::Shelf::load(&dir),
+            images: Vec::new(),
+            img_n: 0,
+            ev: Arc::new(Mutex::new(Default::default())),
+            ev_on: false,
+            ev_gen: std::cell::Cell::new(0),
+            ev_asked: std::cell::RefCell::new(String::new()),
         }
+    }
+
+    /// Guarda a imagem que acabou de ser copiada (se houver uma e puder).
+    pub fn take_image(&mut self, owner: HWND) -> bool {
+        self.img_n += 1;
+        let Some(img) = crate::shelf::save_clipboard_image(owner, self.img_n) else { return false };
+        // O Windows às vezes avisa duas vezes da mesma cópia: não guarda repetida.
+        if let Some(last) = self.images.first() {
+            let same = std::fs::metadata(&last.path).map(|m| m.len()).ok() == std::fs::metadata(&img.path).map(|m| m.len()).ok()
+                && std::fs::read(&last.path).ok() == std::fs::read(&img.path).ok();
+            if same {
+                let _ = std::fs::remove_file(&img.path);
+                return false;
+            }
+        }
+        self.images.insert(0, img);
+        while self.images.len() > crate::shelf::MAX_IMAGES {
+            if let Some(old) = self.images.pop() {
+                let _ = std::fs::remove_file(old.path);
+            }
+        }
+        true
     }
 
     fn used(&mut self, key: &str) {
@@ -105,13 +150,22 @@ impl SearchData {
         let _ = std::fs::write(&self.usage_path, body);
     }
 
+    /// A busca fechou: solta a lista de arquivos (volta a ser lida na próxima vez).
+    pub fn closed(&mut self) {
+        *self.files.lock().unwrap() = Vec::new();
+        *self.recent.lock().unwrap() = Vec::new();
+    }
+
     /// Relê apps (se a lista tem mais de 5 min) e projetos, num thread à parte.
     fn refresh(&mut self, notify: HWND) {
         let apps_old = self.apps_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300));
         if apps_old {
             self.apps_at = Some(Instant::now());
         }
-        let (apps, projects) = (self.apps.clone(), self.projects.clone());
+        let (apps, projects, files, recent) = (self.apps.clone(), self.projects.clone(), self.files.clone(), self.recent.clone());
+        // Com o Everything aberto, ele acha os arquivos: não precisa montar a lista própria.
+        self.ev_on = crate::everything::available();
+        let own_index = !self.ev_on;
         let notify = notify.0 as isize;
         let _ = std::thread::Builder::new().name("busca".into()).stack_size(512 * 1024).spawn(move || {
             let post = || unsafe {
@@ -138,6 +192,12 @@ impl SearchData {
             }
             *projects.lock().unwrap() = ps;
             post();
+            *recent.lock().unwrap() = vitral_productivity::files::recent(40);
+            post();
+            if own_index {
+                *files.lock().unwrap() = vitral_productivity::files::index(40_000);
+                post();
+            }
         });
     }
 }
@@ -166,6 +226,10 @@ enum Item {
     Web(String),
     Snip,
     Settings(&'static str, &'static str),
+    File(PathBuf),
+    Recent(String, PathBuf),
+    Shelf(usize),
+    Image(usize),
 }
 
 /// O que fazer depois de fechar (fora do borrow da busca).
@@ -192,10 +256,19 @@ pub struct Launcher {
     surrogate: Option<u16>,
     hint: Option<String>,
     query: String,
+    /// Aberto pelo botão Iniciar: mostra os apps mais usados e os botões de energia.
+    start: bool,
+    power_hits: Vec<(u8, D2D_RECT_F)>,
+    /// Botão de energia clicado uma vez (precisa de um segundo clique para valer).
+    power_armed: Option<(u8, Instant)>,
+    /// Linha apertada com o mouse (para arrastar arquivos da prateleira).
+    press: Option<(usize, (f32, f32))>,
+    /// Arrastando para fora: perder o foco não fecha a busca.
+    pub dragging: bool,
 }
 
 impl Launcher {
-    pub fn open(gpu: &Gpu, data: &mut SearchData, notify: HWND, prints: bool) -> windows_core::Result<Self> {
+    pub fn open(gpu: &Gpu, data: &mut SearchData, notify: HWND, prints: bool, start: bool) -> windows_core::Result<Self> {
         let prev_fg = unsafe { GetForegroundWindow() };
         let mut pt = POINT::default();
         unsafe {
@@ -211,6 +284,7 @@ impl Launcher {
         let mut params = panel_params(18.0);
         params.tint = [0.04, 0.045, 0.06, 0.72];
         let win = GlassWin::new(gpu, rc, s, true, prints, params)?;
+        crate::shelf::accept_drops(win.hwnd);
         win.show(true);
         unsafe {
             let _ = SetForegroundWindow(win.hwnd);
@@ -233,6 +307,11 @@ impl Launcher {
             surrogate: None,
             hint: None,
             query: String::new(),
+            start,
+            power_hits: Vec::new(),
+            power_armed: None,
+            press: None,
+            dragging: false,
         };
         l.rebuild(data);
         Ok(l)
@@ -249,8 +328,36 @@ impl Launcher {
         let mut v: Vec<(Item, u32)> = Vec::new();
         let boost = |key: &str| data.usage.get(key).map_or(0, |n| (*n).min(20) * 2);
         let projects = data.projects.lock().unwrap().clone();
-        if q.is_empty() {
+        if q.is_empty() && self.start {
+            // Menu Iniciar: os apps mais usados, depois projetos e arquivos recentes.
+            let apps = data.apps.lock().unwrap();
+            let mut top: Vec<(&String, &String, u32)> = apps.iter().filter_map(|(n, id)| data.usage.get(id).map(|u| (n, id, *u))).collect();
+            top.sort_by(|a, b| b.2.cmp(&a.2));
+            for (n, id, _) in top.into_iter().take(5) {
+                v.push((Item::App { name: n.clone(), id: id.clone() }, 0));
+            }
+            drop(apps);
+            for (i, _) in projects.iter().enumerate().take(2) {
+                v.push((Item::Project(i), 0));
+            }
+            for (n, p) in data.recent.lock().unwrap().iter().take(4) {
+                v.push((Item::Recent(n.clone(), p.clone()), 0));
+            }
+            // Depois, todos os apps em ordem alfabética (role para ver).
+            let shown: std::collections::HashSet<String> = v.iter().filter_map(|(it, _)| if let Item::App { id, .. } = it { Some(id.clone()) } else { None }).collect();
+            for (n, id) in data.apps.lock().unwrap().iter() {
+                if !shown.contains(id) {
+                    v.push((Item::App { name: n.clone(), id: id.clone() }, 0));
+                }
+            }
+        } else if q.is_empty() {
+            for (i, _) in data.shelf.files.iter().enumerate() {
+                v.push((Item::Shelf(i), 0));
+            }
             v.push((Item::Snip, 0));
+            for (i, _) in data.images.iter().enumerate().take(2) {
+                v.push((Item::Image(i), 0));
+            }
             for (i, _) in projects.iter().enumerate().take(4) {
                 v.push((Item::Project(i), 0));
             }
@@ -263,6 +370,18 @@ impl Launcher {
         } else {
             if let Some(r) = calc::eval(raw.trim()) {
                 v.push((Item::Calc(r), 1000));
+            }
+            for (i, p) in data.shelf.files.iter().enumerate() {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let sc = search::score(&q, &search::normalize(&name)).max(search::score(&q, "prateleira"));
+                if sc > 0 {
+                    v.push((Item::Shelf(i), sc + 5));
+                }
+            }
+            if ["imagem", "imagens", "print", "foto", "image", "copiado"].iter().any(|k| search::score(&q, k) >= 80) {
+                for (i, _) in data.images.iter().enumerate() {
+                    v.push((Item::Image(i), 85));
+                }
             }
             for (name, id) in data.apps.lock().unwrap().iter() {
                 let sc = search::score(&q, &search::normalize(name));
@@ -280,6 +399,51 @@ impl Launcher {
                 let sc = search::score(&q, &search::normalize(t)).min(60);
                 if sc >= 60 {
                     v.push((Item::Prompt(i), sc));
+                }
+            }
+            // Arquivos: os abertos por último valem mais.
+            let mut nf = 0;
+            for (n, p) in data.recent.lock().unwrap().iter() {
+                let sc = search::score(&q, &search::normalize(n));
+                if sc >= 60 {
+                    v.push((Item::Recent(n.clone(), p.clone()), sc + 2));
+                    nf += 1;
+                }
+            }
+            if data.ev_on && q.chars().count() >= 2 {
+                let want = raw.trim().to_string();
+                let r = data.ev.lock().unwrap();
+                if r.query == want {
+                    let mut found: Vec<(u32, &PathBuf)> = r
+                        .items
+                        .iter()
+                        .map(|(p, _)| (p.file_name().map_or(0, |n| search::score(&q, &search::normalize(&n.to_string_lossy()))).max(45), p))
+                        .collect();
+                    // Mesma nota: o Everything já mandou os mais recentes primeiro.
+                    found.sort_by(|a, b| b.0.cmp(&a.0));
+                    for (sc, p) in found.into_iter().take(8usize.saturating_sub(nf)) {
+                        v.push((Item::File(p.clone()), sc.saturating_sub(8)));
+                    }
+                } else if *data.ev_asked.borrow() != want {
+                    drop(r);
+                    let g = data.ev_gen.get() + 1;
+                    data.ev_gen.set(g);
+                    *data.ev_asked.borrow_mut() = want.clone();
+                    crate::everything::query(want, g, 40, data.ev.clone(), self.notify, WM_APP_SEARCH_DATA);
+                }
+            } else if q.chars().count() >= 2 {
+                let mut found: Vec<(u32, &PathBuf)> = Vec::new();
+                let files = data.files.lock().unwrap();
+                for p in files.iter() {
+                    let Some(name) = p.file_name() else { continue };
+                    let sc = search::score(&q, &search::normalize(&name.to_string_lossy()));
+                    if sc >= 60 {
+                        found.push((sc, p));
+                    }
+                }
+                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.as_os_str().len().cmp(&b.1.as_os_str().len())));
+                for (sc, p) in found.into_iter().take(8usize.saturating_sub(nf)) {
+                    v.push((Item::File(p.clone()), sc.saturating_sub(8)));
                 }
             }
             for (i, c) in data.history.items.iter().enumerate() {
@@ -356,6 +520,24 @@ impl Launcher {
             Item::Web(t) => (format!("Pesquisar na web: {}", one(t)), "Abre no navegador".into(), G_WEB),
             Item::Snip => ("Recortar a tela para a IA".into(), "Escolha a área; a imagem fica pronta para colar (Ctrl+V)".into(), G_CLIP),
             Item::Settings(label, _) => ((*label).into(), "Configurações do Windows".into(), "\u{E713}"),
+            Item::File(p) => {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let kind = if p.is_dir() { "Pasta" } else { "Arquivo" };
+                (name, format!("{kind} · {}", p.parent().map(|d| d.display().to_string()).unwrap_or_default()), if p.is_dir() { G_FOLDER } else { G_FILE })
+            }
+            Item::Recent(n, _) => (n.clone(), "Aberto recentemente".into(), G_FILE),
+            Item::Shelf(i) => match data.shelf.files.get(*i) {
+                Some(p) => (
+                    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    format!("Prateleira · {}", p.parent().map(|d| d.display().to_string()).unwrap_or_default()),
+                    G_FILE,
+                ),
+                None => (String::new(), String::new(), G_FILE),
+            },
+            Item::Image(i) => match data.images.get(*i) {
+                Some(img) => (format!("Imagem copiada · {} × {}", img.w, img.h), "Copiado · Enter cola".into(), G_IMAGE),
+                None => (String::new(), String::new(), G_IMAGE),
+            },
         }
     }
 
@@ -364,6 +546,9 @@ impl Launcher {
             Some(Item::Project(_)) => "Enter editor  ·  Shift+Enter terminal  ·  Alt+Enter Claude Code  ·  Ctrl+Enter pasta",
             Some(Item::Clip(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+P fixa  ·  Ctrl+Del apaga",
             Some(Item::Prompt(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
+            Some(Item::Shelf(_)) => "Enter abre  ·  arraste para fora  ·  Ctrl+Enter mostra na pasta  ·  Ctrl+Del tira",
+            Some(Item::Image(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
+            Some(Item::File(_) | Item::Recent(..)) => "Enter abre  ·  Ctrl+Enter mostra na pasta  ·  Shift+Enter copia o caminho",
             _ => "Enter abre  ·  ↑ ↓ escolhe  ·  Esc fecha",
         }
     }
@@ -378,6 +563,7 @@ impl Launcher {
         let (w, h) = self.win.size_px();
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
+        let cursor_pt = self.mouse;
         let rows: Vec<(String, String, &'static str, Option<String>)> = self
             .items
             .iter()
@@ -386,7 +572,10 @@ impl Launcher {
             .map(|(it, _)| {
                 let (a, b, g) = self.label(data, it);
                 let icon = match it {
-                    Item::App { id, .. } => Some(id.clone()),
+                    Item::App { id, .. } => Some(format!("shell:AppsFolder\\{id}")),
+                    Item::File(p) | Item::Recent(_, p) => Some(p.to_string_lossy().into_owned()),
+                    Item::Shelf(i) => data.shelf.files.get(*i).map(|p| p.to_string_lossy().into_owned()),
+                    Item::Image(i) => data.images.get(*i).map(|m| format!("thumb:{}", m.path.display())),
                     _ => None,
                 };
                 (a, b, g, icon)
@@ -396,22 +585,30 @@ impl Launcher {
         let px = (30.0 * s) as u32;
         for (_, _, _, icon) in &rows {
             if let Some(id) = icon {
-                if !self.icons.contains_key(id) {
-                    let launch = format!("shell:AppsFolder\\{id}");
-                    let r = AppRef { launch, name: String::new(), exe: None, aumid: Some(id.clone()) };
-                    self.icons.insert(id.clone(), apps::load_icon(gpu, &r, px));
+                if !self.icons.contains_key(id) && self.icons.len() < 200 {
+                    let bmp = match id.strip_prefix("thumb:") {
+                        Some(p) => apps::load_thumb(gpu, p, px),
+                        None => apps::load_icon(gpu, &AppRef { launch: id.clone(), name: String::new(), exe: None, aumid: None }, px),
+                    };
+                    self.icons.insert(id.clone(), bmp);
                 }
             }
         }
         let sel = self.sel.saturating_sub(self.first);
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
-        let hint = self.hint.clone().unwrap_or_else(|| self.hint_for(self.items.get(self.sel).map(|x| &x.0)).to_string());
+        let hint = match self.power_armed.filter(|(_, t)| t.elapsed() < Duration::from_secs(4)) {
+            Some((k, _)) => format!("Clique de novo para {}", POWER[k as usize].1),
+            None => self.hint.clone().unwrap_or_else(|| self.hint_for(self.items.get(self.sel).map(|x| &x.0)).to_string()),
+        };
         let dw = gpu.dwrite.clone();
         let icons = &self.icons;
         let edit = &mut self.edit;
         let mut hits = Vec::new();
         let first = self.first;
         let total = self.items.len();
+        let start = self.start;
+        let armed = self.power_armed.filter(|(_, t)| t.elapsed() < Duration::from_secs(4)).map(|(k, _)| k);
+        let mut phits = Vec::new();
         self.win.draw(gpu, capture, quality, shape, cursor, |c| {
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
             // Caixa de busca.
@@ -454,9 +651,26 @@ impl Launcher {
                 c.fill_round(sr(rect(W - 8.0, yy, 3.0, hh)), c.s(1.5));
             }
             c.white(0.42);
-            text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, ph - 30.0, W - 48.0, 18.0)));
+            let hint_w = if start { W - 48.0 - 4.0 * 34.0 } else { W - 48.0 };
+            text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, ph - 30.0, hint_w, 18.0)));
+            if start {
+                for (k, g) in POWER.iter().enumerate() {
+                    let r = rect(W - 24.0 - (4 - k) as f32 * 34.0, ph - 36.0, 30.0, 28.0);
+                    let on = armed == Some(k as u8);
+                    if on {
+                        c.color(1.0, 0.42, 0.42, 0.9);
+                    } else {
+                        c.white(if hover_power(&cursor_pt, &r) { 0.16 } else { 0.07 });
+                    }
+                    c.fill_round(sr(r), c.s(8.0));
+                    c.white(0.9);
+                    text::draw(c.d2d, &c.fonts.icon, c.brush, g.0, sr(rect(r.left, r.top + 1.0, 30.0, 28.0)));
+                    phits.push((k as u8, r));
+                }
+            }
         })?;
         self.hits = hits;
+        self.power_hits = phits;
         // Logo ao abrir a captura ainda está chegando: redesenha o fundo por um instante.
         let fresh = self.opened.elapsed() < Duration::from_millis(500);
         self.dirty = fresh;
@@ -481,7 +695,7 @@ impl Launcher {
         let pt = ((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s);
         match msg {
             WM_ACTIVATE => {
-                let lost = (wp.0 & 0xffff) as u32 == WA_INACTIVE && self.opened.elapsed() > Duration::from_millis(200);
+                let lost = (wp.0 & 0xffff) as u32 == WA_INACTIVE && !self.dragging && self.opened.elapsed() > Duration::from_millis(200);
                 (done, lost, After::None)
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -528,6 +742,15 @@ impl Launcher {
                             data.prompts.remove(i);
                             self.rebuild_keep(data);
                         }
+                        Some((Item::Shelf(i), _)) => {
+                            data.shelf.remove(i);
+                            self.rebuild_keep(data);
+                        }
+                        Some((Item::Image(i), _)) => {
+                            let img = data.images.remove(i);
+                            let _ = std::fs::remove_file(img.path);
+                            self.rebuild_keep(data);
+                        }
                         _ => {}
                     },
                     _ if msg == WM_SYSKEYDOWN => return (None, false, After::None),
@@ -565,6 +788,21 @@ impl Launcher {
             }
             WM_MOUSEMOVE => {
                 self.mouse = Some(pt);
+                // Arrastar um arquivo da prateleira para fora.
+                if let Some((i, p0)) = self.press {
+                    if (wp.0 & 0x0001) != 0 && ((pt.0 - p0.0).abs() > 6.0 || (pt.1 - p0.1).abs() > 6.0) {
+                        self.press = None;
+                        if let Some((Item::Shelf(k), _)) = self.items.get(i) {
+                            if let Some(f) = data.shelf.files.get(*k).cloned() {
+                                self.dragging = true;
+                                crate::shelf::drag_out(&f);
+                                self.dragging = false;
+                                self.opened = Instant::now();
+                            }
+                        }
+                        return (done, false, After::None);
+                    }
+                }
                 unsafe {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.win.hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut t);
@@ -584,7 +822,33 @@ impl Launcher {
                 self.dirty = true;
                 (done, false, After::None)
             }
+            WM_LBUTTONDOWN => {
+                self.press = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| (*i, pt));
+                (done, false, After::None)
+            }
+            0x0233 /* WM_DROPFILES */ => {
+                let files = crate::shelf::dropped(wp.0);
+                let n = files.len();
+                data.shelf.add(files);
+                self.edit.set("");
+                self.rebuild(data);
+                self.sel = 0;
+                self.first = 0;
+                self.hint = Some(format!("{n} na prateleira: arraste para onde quiser"));
+                self.dirty = true;
+                (done, false, After::None)
+            }
             WM_LBUTTONUP => {
+                self.press = None;
+                if let Some(k) = self.power_hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(k, _)| *k) {
+                    if self.power_armed.is_some_and(|(a, t)| a == k && t.elapsed() < Duration::from_secs(4)) {
+                        power(k);
+                        return (done, true, After::None);
+                    }
+                    self.power_armed = Some((k, Instant::now()));
+                    self.dirty = true;
+                    return (done, false, After::None);
+                }
                 if let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) {
                     self.sel = i;
                     return self.act(i, Mod::None, data);
@@ -656,6 +920,41 @@ impl Launcher {
                 shell_open(uri, None, None);
                 After::None
             }
+            Item::Shelf(k) => {
+                if let Some(p) = data.shelf.files.get(k).cloned() {
+                    if m == Mod::Ctrl {
+                        shell_open("explorer.exe", Some(&format!("/select,\"{}\"", p.display())), None);
+                    } else {
+                        shell_open(&p.to_string_lossy(), None, None);
+                    }
+                }
+                After::None
+            }
+            Item::Image(k) => match data.images.get(k) {
+                Some(img) => {
+                    crate::shelf::copy_image(hwnd, img);
+                    if m == Mod::Ctrl || self.prev_fg.is_invalid() { After::None } else { After::Paste(self.prev_fg) }
+                }
+                None => After::None,
+            },
+            Item::File(p) | Item::Recent(_, p) => {
+                let recent = std::path::Path::new(&p).extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) && p.starts_with(std::env::var_os("APPDATA").unwrap_or_default());
+                match m {
+                    Mod::Ctrl => {
+                        // Para um atalho recente, mostra o arquivo de verdade.
+                        let target = if recent { apps::link_target(&p).map(PathBuf::from).unwrap_or(p.clone()) } else { p.clone() };
+                        shell_open("explorer.exe", Some(&format!("/select,\"{}\"", target.display())), None);
+                    }
+                    Mod::Shift => {
+                        let target = if recent { apps::link_target(&p).map(PathBuf::from).unwrap_or(p.clone()) } else { p.clone() };
+                        crate::textedit::copy(hwnd, &target.to_string_lossy());
+                    }
+                    _ => {
+                        shell_open(&p.to_string_lossy(), None, None);
+                    }
+                }
+                After::None
+            }
         };
         (done, true, after)
     }
@@ -667,6 +966,31 @@ enum Mod {
     Shift,
     Ctrl,
     Alt,
+}
+
+/// Botões de energia do menu Iniciar: (ícone, o que faz).
+const POWER: [(&str, &str); 4] = [("\u{E72E}", "bloquear"), ("\u{E708}", "suspender"), ("\u{E777}", "reiniciar"), ("\u{E7E8}", "desligar")];
+
+fn hover_power(m: &Option<(f32, f32)>, r: &D2D_RECT_F) -> bool {
+    m.is_some_and(|(x, y)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+fn power(k: u8) {
+    log::info!("menu Iniciar: {}", POWER[k as usize].1);
+    match k {
+        0 => {
+            shell_open("rundll32.exe", Some("user32.dll,LockWorkStation"), None);
+        }
+        1 => unsafe {
+            let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+        },
+        2 => {
+            shell_open("shutdown.exe", Some("/r /t 0"), None);
+        }
+        _ => {
+            shell_open("shutdown.exe", Some("/s /t 0"), None);
+        }
+    }
 }
 
 const COMMANDS: &[(&str, &str, &str)] = &[

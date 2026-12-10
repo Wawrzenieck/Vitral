@@ -74,6 +74,12 @@ pub enum Request {
     Reminders,
     /// Abrir a busca rápida.
     Search,
+    /// Abrir o menu Iniciar do Vitral.
+    Start,
+    /// O atalho da busca mudou (registrar de novo).
+    SearchKey,
+    /// Esvaziar a prateleira de arquivos.
+    ClearShelf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -172,6 +178,8 @@ struct Tip {
 
 pub struct TopBar {
     pub hwnd: HWND,
+    /// Atalho que a busca rápida conseguiu (para marcar no menu).
+    pub search_key: &'static str,
     pub hmon: HMONITOR,
     win: GlassWin,
     pub scale: f32,
@@ -290,6 +298,7 @@ impl TopBar {
             ai: Arc::new(Mutex::new(Vec::new())),
             ai_at: None,
             ai_claude: settings.get_bool("uso_claude_online", false),
+            search_key: "",
             ai_seen: std::collections::HashMap::new(),
             dev: Arc::new(Mutex::new(Vec::new())),
             dev_at: None,
@@ -1181,7 +1190,7 @@ impl TopBar {
                         }
                     }
                     Some((h, r)) if msg == WM_LBUTTONUP => match h {
-                        Hit::Start => vitral_shell::vdesk::open_start(),
+                        Hit::Start => req = Request::Start,
                         Hit::Search => req = Request::Search,
                         Hit::Desk(i) => {
                             if let Some((_, cur)) = self.desks {
@@ -1275,6 +1284,10 @@ impl TopBar {
         const C_AI: usize = 5;
         const C_AI_CLAUDE: usize = 6;
         const C_HOOKS: usize = 7;
+        const C_KEY: usize = 20; // 20..=23
+        const C_START: usize = 24;
+        const C_IMAGES: usize = 25;
+        const C_SHELF: usize = 26;
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
@@ -1286,6 +1299,21 @@ impl TopBar {
             if vitral_productivity::agenthooks::claude_present() {
                 let on = vitral_productivity::agenthooks::claude_installed();
                 let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_HOOKS, w!("Avisos do Claude Code na ilha"));
+            }
+            if !self.search_key.is_empty() || settings.get_bool("busca_rapida", true) {
+                if let Ok(sub) = CreatePopupMenu() {
+                    for (i, (_, name)) in crate::app::SEARCH_KEYS.iter().enumerate() {
+                        let f = if *name == self.search_key { MF_STRING | MF_CHECKED } else { MF_STRING };
+                        let _ = AppendMenuW(sub, f, C_KEY + i, &HSTRING::from(format!("Atalho: {name}")));
+                    }
+                    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                    let on = settings.get_bool("iniciar_do_vitral", true);
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_START, w!("Botão Iniciar abre o menu do Vitral"));
+                    let on = settings.get_bool("historico_imagens", true);
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_IMAGES, w!("Guardar imagens copiadas no histórico"));
+                    let _ = AppendMenuW(sub, MF_STRING, C_SHELF, w!("Esvaziar a prateleira de arquivos"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Busca rápida"));
+                }
             }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
@@ -1349,6 +1377,18 @@ impl TopBar {
                     }
                 }
             }
+            k if (C_KEY..C_KEY + 4).contains(&k) => {
+                settings.set("atalho_busca", crate::app::SEARCH_KEYS[k - C_KEY].1);
+                let _ = settings.save();
+                return Request::SearchKey;
+            }
+            C_START | C_IMAGES => {
+                let key = if cmd == C_START { "iniciar_do_vitral" } else { "historico_imagens" };
+                let on = !settings.get_bool(key, true);
+                settings.set_bool(key, on);
+                let _ = settings.save();
+            }
+            C_SHELF => return Request::ClearShelf,
             C_DATE => open_uri("ms-settings:dateandtime"),
             C_TASKMGR => open_uri("taskmgr.exe"),
             C_OFF => return Request::TurnOff,

@@ -172,3 +172,6 @@ uso das IAs, servidores abertos), parado:
 - Com a **busca rápida** (Fase 5, primeira parte) ligada e fechada: 23,3 MB, 0,04% CPU (2 min).
   O aumento de ~2 MB vem do histórico de cópias (até 40 textos) e da lista de apps guardada depois
   da primeira busca. A janela da busca só existe enquanto está aberta.
+- Fase 5 completa (busca + arquivos pelo Everything + prateleira + imagens copiadas + Iniciar):
+  21,1 MB médio (pico 21,5), 0,02% CPU. Com o Everything aberto não há lista própria de arquivos;
+  sem ele, a lista (até 40 mil nomes) só existe enquanto a busca está aberta.

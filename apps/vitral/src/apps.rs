@@ -296,6 +296,11 @@ fn file_description(exe: &str) -> Option<String> {
     }
 }
 
+/// Para onde aponta um atalho (.lnk), se for um arquivo ou pasta.
+pub fn link_target(lnk: &std::path::Path) -> Option<String> {
+    resolve_link(&lnk.to_string_lossy()).0
+}
+
 /// Alvo e ID de app de um atalho (.lnk).
 fn resolve_link(lnk: &str) -> (Option<String>, Option<String>) {
     unsafe {
@@ -346,6 +351,18 @@ pub fn load_icon(gpu: &Gpu, app: &AppRef, px: u32) -> Option<ID2D1Bitmap1> {
         }
     }
     None
+}
+
+/// Miniatura de uma imagem (ou o ícone, se não houver miniatura).
+pub fn load_thumb(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
+    let item = shell_item(path)?;
+    unsafe {
+        let f: IShellItemImageFactory = item.cast().ok()?;
+        let hbmp = f.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let r = bitmap_from_hbitmap(gpu, hbmp);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        r
+    }
 }
 
 fn icon_from(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
