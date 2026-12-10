@@ -14,6 +14,9 @@ pub const WIN_H: f32 = 240.0;
 /// Distância do topo da tela até a ilha (DIP).
 pub const TOP: f32 = 8.0;
 
+/// Depois de pausar, a ilha compacta continua por este tempo antes de fechar.
+pub const PAUSE_LINGER: Duration = Duration::from_secs(8);
+
 /// Tempo que o mouse precisa ficar parado sobre a ilha fechada para ela abrir.
 pub const HOVER_DELAY: Duration = Duration::from_millis(220);
 
@@ -58,6 +61,8 @@ pub struct Island {
     /// Há mídia para mostrar e se ela está tocando.
     pub has_media: bool,
     pub media_playing: bool,
+    /// Quando a música pausou (a ilha continua compacta por um tempo, sem piscar).
+    paused_at: Option<Instant>,
     /// Há um agente de IA trabalhando (mostra indicador na pílula).
     pub agent_busy: bool,
     /// Câmera/microfone em uso (mostra indicador na pílula).
@@ -71,7 +76,7 @@ fn size_of(kind: Kind, has_media: bool, indicators: u32) -> (f32, f32) {
         Kind::Idle => (120.0 + extra, 30.0),
         Kind::Compact => (230.0 + extra, 34.0),
         Kind::Popup => (320.0, 50.0),
-        Kind::Expanded if has_media => (440.0, 168.0),
+        Kind::Expanded if has_media => (440.0, 192.0),
         Kind::Expanded => (320.0, 78.0),
     }
 }
@@ -89,6 +94,7 @@ impl Island {
             popup: None,
             has_media: false,
             media_playing: false,
+            paused_at: None,
             agent_busy: false,
             camera: false,
             mic: false,
@@ -97,6 +103,22 @@ impl Island {
 
     pub fn indicators(&self) -> u32 {
         self.camera as u32 + self.mic as u32 + self.agent_busy as u32
+    }
+
+    /// Atualiza a música. Pausas curtas não fecham a ilha compacta.
+    pub fn set_media(&mut self, has: bool, playing: bool, now: Instant) {
+        if self.media_playing && !playing {
+            self.paused_at = Some(now);
+        }
+        if playing || !has {
+            self.paused_at = None;
+        }
+        self.has_media = has;
+        self.media_playing = has && playing;
+    }
+
+    fn paused_recently(&self, now: Instant) -> bool {
+        self.paused_at.is_some_and(|t| now.duration_since(t) < PAUSE_LINGER)
     }
 
     pub fn show_popup(&mut self, p: Popup, now: Instant) {
@@ -125,6 +147,10 @@ impl Island {
         if let Some((_, until)) = &self.popup {
             d = Some(*until);
         }
+        if let Some(t) = self.paused_at {
+            let t = t + PAUSE_LINGER;
+            d = Some(d.map_or(t, |x| x.min(t)));
+        }
         if let Some(since) = self.hover_since {
             if self.kind != Kind::Expanded {
                 let t = since + HOVER_DELAY;
@@ -140,7 +166,7 @@ impl Island {
             Kind::Expanded
         } else if self.popup.is_some() {
             Kind::Popup
-        } else if self.has_media && self.media_playing {
+        } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
         } else {
             Kind::Idle
@@ -222,12 +248,17 @@ mod tests {
     }
 
     #[test]
-    fn playing_media_is_compact() {
+    fn playing_media_is_compact_and_short_pauses_dont_close() {
         let mut i = Island::new();
-        i.has_media = true;
-        i.media_playing = true;
-        i.update(Instant::now());
+        let t0 = Instant::now();
+        i.set_media(true, true, t0);
+        i.update(t0);
         assert_eq!(i.kind, Kind::Compact);
+        i.set_media(true, false, t0);
+        i.update(t0 + Duration::from_secs(2));
+        assert_eq!(i.kind, Kind::Compact);
+        i.update(t0 + PAUSE_LINGER + Duration::from_secs(1));
+        assert_eq!(i.kind, Kind::Idle);
     }
 
     #[test]

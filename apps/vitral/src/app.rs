@@ -5,12 +5,15 @@
 //! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1, ID2D1SolidColorBrush};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -29,6 +32,7 @@ use windows_core::{HSTRING, PCWSTR, w};
 use vitral_core::process_stats;
 use vitral_glass::capture::{BackendKind, Capture};
 use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect, WM_APP_CAPTURE};
+use vitral_media::{Artwork, Command, Media, MediaInfo, WM_APP_MEDIA};
 use vitral_render::{Gpu, Surface};
 
 use crate::draw;
@@ -66,6 +70,8 @@ struct Gfx {
     glass: GlassRenderer,
     brush: ID2D1SolidColorBrush,
     fonts: Fonts,
+    /// Capa atual na placa de vídeo (chave = endereço do Arc da capa).
+    art: Option<(usize, ID2D1Bitmap1)>,
 }
 
 pub struct App {
@@ -79,6 +85,9 @@ pub struct App {
     params: GlassParams,
     pub island: Island,
     agents: BTreeMap<String, bool>,
+    media: Option<Media>,
+    media_info: Option<MediaInfo>,
+    media_art: Option<Arc<Artwork>>,
     cursor: Option<(f32, f32)>,
     tracking: bool,
     user_hidden: bool,
@@ -183,6 +192,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             params: island_params(),
             island: Island::new(),
             agents: BTreeMap::new(),
+            media: None,
+            media_info: None,
+            media_art: None,
             cursor: None,
             tracking: false,
             user_hidden: false,
@@ -209,6 +221,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             log::error!("falha ao iniciar a parte gráfica: {e}");
             return 1;
         }
+        app.media = Some(Media::start(hwnd));
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
         for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
@@ -291,7 +304,7 @@ impl App {
         let glass = GlassRenderer::new(&gpu)?;
         let brush = unsafe { gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)? };
         let fonts = Fonts::new(&gpu.dwrite, self.scale)?;
-        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts });
+        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None });
         self.region = None;
         self.update_capture();
         self.bg_dirty = true;
@@ -441,6 +454,18 @@ impl App {
             }
         }
 
+        // Capa nova → bitmap novo (só quando muda de música).
+        let art_key = self.media_art.as_ref().map(|a| Arc::as_ptr(a) as usize);
+        if g.art.as_ref().map(|(k, _)| *k) != art_key {
+            g.art = None;
+            if let (Some(a), Some(k)) = (&self.media_art, art_key) {
+                match unsafe { create_bitmap(&g.gpu, a) } {
+                    Ok(b) => g.art = Some((k, b)),
+                    Err(e) => log::warn!("capa: não deu para criar o bitmap: {e}"),
+                }
+            }
+        }
+
         let cursor = if self.island.kind == Kind::Expanded { self.cursor } else { None };
         g.glass.composite(
             &g.gpu,
@@ -470,7 +495,13 @@ impl App {
                 scale: self.scale,
                 alpha: self.island.fade.value.clamp(0.0, 1.0),
             };
-            draw::content(&ctx, &self.island, shape);
+            let view = self.media_info.as_ref().map(|info| draw::MediaView {
+                info,
+                art: g.art.as_ref().map(|(_, b)| b),
+                art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
+                accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
+            });
+            draw::content(&ctx, &self.island, view.as_ref(), shape);
             d2d.PopAxisAlignedClip();
             let end = d2d.EndDraw(None, None);
             d2d.SetTarget(None);
@@ -544,6 +575,40 @@ impl App {
         }
         self.bg_dirty = true;
         self.dirty = true;
+    }
+
+    fn on_media(&mut self) {
+        let Some(m) = &self.media else { return };
+        let (info, art, _) = m.snapshot();
+        let has = info.as_ref().is_some_and(|i| !(i.title.is_empty() && i.artist.is_empty()));
+        let playing = info.as_ref().is_some_and(|i| i.playing);
+        self.island.set_media(has, playing, Instant::now());
+        self.media_info = if has { info } else { None };
+        self.media_art = if has { art } else { None };
+        self.dirty = true;
+    }
+
+    /// Clique na ilha aberta com música: botões de controle.
+    fn click_media(&mut self, x: f32, y: f32) -> bool {
+        if !(self.island.kind == Kind::Expanded && self.island.has_media) {
+            return false;
+        }
+        let (w, _) = self.win_size();
+        let l = draw::media_layout(self.island.shape(w, self.scale), self.scale);
+        let cmd = if draw::hit(&l.play, x, y) {
+            Some(Command::PlayPause)
+        } else if draw::hit(&l.next, x, y) {
+            Some(Command::Next)
+        } else if draw::hit(&l.prev, x, y) {
+            Some(Command::Prev)
+        } else {
+            None
+        };
+        if let (Some(c), Some(m)) = (cmd, &self.media) {
+            m.send(c);
+            return true;
+        }
+        false
     }
 
     /// Mensagem de um agente de IA (vinda de `vitral.exe --agente ...`).
@@ -666,9 +731,28 @@ impl App {
             cap.self_skipped,
             self.start.elapsed().as_secs_f64(),
         );
+        self.media = None;
         self.capture = None;
         self.gfx = None;
         0
+    }
+}
+
+unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bitmap1> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        colorContext: std::mem::ManuallyDrop::new(None),
+    };
+    unsafe {
+        gpu.d2d.CreateBitmap(
+            D2D_SIZE_U { width: a.width, height: a.height },
+            Some(a.bgra.as_ptr() as *const _),
+            a.width * 4,
+            &props,
+        )
     }
 }
 
@@ -728,6 +812,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                let x = (lp.0 & 0xffff) as i16 as f32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+                if a.click_media(x, y) {
+                    return LRESULT(0);
+                }
                 if a.island.kind != Kind::Expanded {
                     a.island.open_now();
                     a.dirty = true;
@@ -803,6 +892,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         return LRESULT(1);
                     }
                 }
+                LRESULT(0)
+            }
+            m if m == WM_APP_MEDIA => {
+                a.on_media();
                 LRESULT(0)
             }
             m if m == WM_APP_CAPTURE => {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "apps/glass-lab", "apps/vitral"]
+members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "apps/glass-lab", "apps/vitral"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,6 +13,7 @@ vitral-core = { path = "crates/core" }
 vitral-render = { path = "crates/render" }
 vitral-glass = { path = "crates/glass" }
 vitral-ui = { path = "crates/ui" }
+vitral-media = { path = "crates/media" }
 log = "0.4"
 windows-core = "0.101"
 windows-numerics = "0.101"

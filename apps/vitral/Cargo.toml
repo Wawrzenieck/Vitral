@@ -15,3 +15,4 @@ vitral-core.workspace = true
 vitral-render.workspace = true
 vitral-glass.workspace = true
 vitral-ui.workspace = true
+vitral-media.workspace = true

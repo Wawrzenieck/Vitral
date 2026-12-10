@@ -1,0 +1,12 @@
+[package]
+name = "vitral-media"
+description = "Música do Vitral: o que está tocando em qualquer player, capa do álbum e controles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+windows.workspace = true
+windows-core.workspace = true
