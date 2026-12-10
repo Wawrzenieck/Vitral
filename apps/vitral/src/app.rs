@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVIC
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+use windows::Win32::System::Power::{GetSystemPowerStatus, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemServices::{GUID_POWER_SAVING_STATUS, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
@@ -64,6 +64,20 @@ const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
 const CMD_SLIM: usize = 114;
 const CMD_AUTOSTART: usize = 115;
+const CMD_BARS: usize = 116;
+const CMD_OPEN_HOVER: usize = 120;
+const CMD_OPEN_CLICK: usize = 121;
+const CMD_SHAPE_ISLAND: usize = 122;
+const CMD_SHAPE_NOTCH: usize = 123;
+const CMD_SIZE_BASE: usize = 130;
+const CMD_MON_PRIMARY: usize = 140;
+const CMD_MON_BASE: usize = 141;
+
+/// Tamanhos da ilha (nome no menu, fator, valor salvo).
+const SIZES: [(&str, f32, &str); 3] = [("Pequena", 0.88, "pequena"), ("Normal", 1.0, "normal"), ("Grande", 1.14, "grande")];
+
+/// Quadros por segundo das barrinhas que dançam com o som.
+const BARS_FPS: u64 = 24;
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
@@ -94,7 +108,8 @@ pub struct App {
     quality: Quality,
     params: GlassParams,
     pub island: Island,
-    agents: BTreeMap<String, bool>,
+    /// Agentes de IA trabalhando agora (nome → desde quando).
+    agents: BTreeMap<String, Instant>,
     media: Option<Media>,
     volume: Option<VolumeWatcher>,
     privacy: Option<PrivacyWatcher>,
@@ -122,7 +137,18 @@ pub struct App {
     last_frame: Instant,
     settle_at: Option<Instant>,
     settle_frame: bool,
+    /// Escala final = DPI do monitor × tamanho escolhido.
     scale: f32,
+    dpi: f32,
+    size_k: f32,
+    /// Barrinhas que dançam com o som (ligável no menu).
+    bars_on: bool,
+    levels: [f32; 3],
+    /// Último estado da energia: (na tomada, %).
+    power: Option<(bool, u8)>,
+    /// Menor aviso de bateria fraca já dado nesta descarga (20 ou 10).
+    low_warned: u8,
+    timer_minutes: u32,
     win_rect: RECT,
     region: Option<(i32, i32, i32, i32, i32)>,
     start: Instant,
@@ -239,6 +265,13 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             settle_at: None,
             settle_frame: false,
             scale,
+            dpi: scale,
+            size_k: 1.0,
+            bars_on: false,
+            levels: [0.0; 3],
+            power: None,
+            low_warned: 100,
+            timer_minutes: 0,
             win_rect: r,
             region: None,
             start,
@@ -250,6 +283,25 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let app = self::app().unwrap();
 
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
+        app.island.open_on_click_only = app.settings.get("abrir_com") == Some("clique");
+        app.island.notch = app.settings.get("formato") == Some("notch");
+        app.bars_on = app.settings.get_bool("barras_animadas", false);
+        app.size_k = SIZES.iter().find(|s| Some(s.2) == app.settings.get("tamanho")).map(|s| s.1).unwrap_or(1.0);
+        app.power = power_status();
+        if app.opts.demo.is_none() {
+            // Monitor escolhido no menu (o --monitor da linha de comando tem prioridade).
+            let pick = app.settings.get("monitor").and_then(|v| v.parse::<usize>().ok());
+            let all = sys::monitors();
+            if app.opts.monitor.is_none() {
+                if let Some(h) = pick.and_then(|i| all.get(i.wrapping_sub(1)).copied()) {
+                    app.move_to_monitor(h);
+                }
+            }
+        }
+        if app.size_k != 1.0 {
+            app.scale = app.dpi * app.size_k;
+            app.reposition();
+        }
         // Abrir com o Windows: ligado por padrão. Testes e medições não mexem no registro.
         if app.opts.demo.is_none() && app.opts.quit_after.is_none() {
             let mut on = app.settings.get_bool("abrir_com_windows", true);
@@ -265,7 +317,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             log::error!("falha ao iniciar a parte gráfica: {e}");
             return 1;
         }
-        if !app.opts.demo.as_deref().is_some_and(|d| d.starts_with("musica")) {
+        // Demonstrações com dados próprios (música de exemplo, temporizador, ilha aberta) não leem a música real.
+        if !app.opts.demo.as_deref().is_some_and(|d| d.starts_with("musica") || d.starts_with("temporizador") || d == "aberta") {
             app.media = Some(Media::start(hwnd));
         }
         match VolumeWatcher::start(hwnd) {
@@ -404,6 +457,15 @@ impl App {
         if !self.visible() || self.gfx.is_none() {
             return Action::Idle;
         }
+        if self.island.timer.is_some_and(|(end, _)| now >= end) {
+            self.island.timer = None;
+            log::info!("temporizador de {} min terminou", self.timer_minutes);
+            self.island.show_popup(Popup::TimerDone { minutes: self.timer_minutes }, now);
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+            }
+            self.raise();
+        }
         if self.island.update(now) {
             self.dirty = true;
             self.on_kind_maybe_changed();
@@ -412,6 +474,22 @@ impl App {
             return Action::Render;
         }
         let mut wait: Option<Instant> = self.island.next_deadline();
+        // Temporizador visível: redesenha quando o segundo mostrado muda.
+        if matches!(self.island.kind, Kind::Compact | Kind::Expanded) {
+            if let Some(left) = self.island.timer_left(now) {
+                let frac = left.as_secs_f64().fract();
+                let t = now + Duration::from_secs_f64(if frac < 0.002 { 1.0 } else { frac }) + Duration::from_millis(2);
+                wait = Some(wait.map_or(t, |w| w.min(t)));
+            }
+        }
+        // Barrinhas dançando: ~24 quadros por segundo só enquanto a música toca na pílula.
+        if self.bars_live() {
+            let t = self.last_frame + Duration::from_millis(1000 / BARS_FPS);
+            if now >= t {
+                return Action::Render;
+            }
+            wait = Some(wait.map_or(t, |w| w.min(t)));
+        }
         // Acorda só quando a letra troca de linha (nada de quadros por segundo).
         if matches!(self.island.kind, Kind::Compact | Kind::Expanded) {
             if let Some((_, Some(d))) = self.lyric_now() {
@@ -441,6 +519,33 @@ impl App {
         }
     }
 
+    /// As barrinhas estão animando agora?
+    fn bars_live(&self) -> bool {
+        self.bars_on
+            && self.island.kind == Kind::Compact
+            && self.island.has_media
+            && self.media_info.as_ref().is_some_and(|i| i.playing)
+            && self.volume.is_some()
+    }
+
+    /// Avança as barrinhas a partir do pico do som (sobe rápido, desce devagar).
+    fn update_levels(&mut self) {
+        if !self.bars_live() {
+            self.levels = [0.0; 3];
+            return;
+        }
+        let Some(v) = &self.volume else { return };
+        let vol = v.get().map(|(l, m)| if m { 0.0 } else { l }).unwrap_or(1.0).max(0.05);
+        let p = (v.peak() / vol).clamp(0.0, 1.0).sqrt();
+        let t = self.start.elapsed().as_secs_f32();
+        let shape = [0.75 + 0.25 * (t * 7.3).sin(), 1.0 - 0.2 * (t * 5.1 + 1.0).sin(), 0.65 + 0.3 * (t * 9.7 + 2.0).sin()];
+        for (l, k) in self.levels.iter_mut().zip(shape) {
+            let target = 0.18 + 0.82 * p * k;
+            let rate = if target > *l { 0.55 } else { 0.18 };
+            *l += (target - *l) * rate;
+        }
+    }
+
     /// Liga o relógio de 1 s só enquanto a ilha aberta mostra a hora.
     fn on_kind_maybe_changed(&mut self) {
         log::debug!("ilha: {:?} alvo {}x{}", self.island.kind, self.island.w.target, self.island.h.target);
@@ -463,6 +568,7 @@ impl App {
             self.bg_dirty = true;
         }
         self.island.step(dt);
+        self.update_levels();
         if let Err(e) = self.render() {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
                 log::warn!("placa de vídeo reiniciou; recriando tudo");
@@ -499,10 +605,25 @@ impl App {
         let quality = self.effective_quality();
         let (w, _h) = self.win_size();
         let shape = self.island.shape(w, self.scale);
+        let visible = self.island.visible(w, self.scale);
         self.params.corner_radius = self.island.corner_radius();
         let radius_px = self.params.corner_radius * self.scale;
         self.apply_region(shape, radius_px);
         let line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
+        let next_line: Option<String> = self.lyric_next();
+        // Vidro levemente tingido com a cor da capa enquanto mostra a música.
+        let base = island_params().tint;
+        let accent = self.media_art.as_ref().map(|a| a.accent);
+        self.params.tint = match accent {
+            Some(a) if self.island.has_media && matches!(self.island.kind, Kind::Compact | Kind::Expanded) => {
+                let k = 0.22;
+                [base[0] + (a[0] * 0.5 - base[0]) * k, base[1] + (a[1] * 0.5 - base[1]) * k, base[2] + (a[2] * 0.5 - base[2]) * k, base[3]]
+            }
+            _ => base,
+        };
+        let now = Instant::now();
+        let agents: Vec<(String, Duration)> = self.agents.iter().map(|(n, t)| (n.clone(), now.duration_since(*t))).collect();
+        let levels = self.bars_live().then_some(self.levels);
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
         if live && self.bg_dirty {
@@ -558,7 +679,7 @@ impl App {
             d2d.SetTarget(g.surface.d2d_target());
             d2d.BeginDraw();
             d2d.PushAxisAlignedClip(
-                &draw::rect(shape.x, shape.y, shape.w, shape.h),
+                &draw::rect(visible.x, visible.y, visible.w, visible.h),
                 windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
             let ctx = draw::Ctx {
@@ -570,12 +691,15 @@ impl App {
             };
             let view = self.media_info.as_ref().map(|info| draw::MediaView {
                 line: line.as_deref(),
+                next_line: next_line.as_deref(),
+                levels,
                 info,
                 art: g.art.as_ref().map(|(_, b)| b),
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
                 accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
             });
-            draw::content(&ctx, &self.island, view.as_ref(), shape);
+            let extra = draw::Extra { now, agents: &agents };
+            draw::content(&ctx, &self.island, view.as_ref(), &extra, visible);
             d2d.PopAxisAlignedClip();
             let end = d2d.EndDraw(None, None);
             d2d.SetTarget(None);
@@ -628,6 +752,20 @@ impl App {
 
     fn reposition(&mut self) {
         let r = place_on(self.hmon, self.scale);
+        self.move_window(r);
+    }
+
+    /// Leva a ilha para outro monitor (a parte gráfica é refeita lá).
+    fn move_to_monitor(&mut self, hmon: HMONITOR) {
+        if hmon == self.hmon {
+            return;
+        }
+        log::info!("ilha indo para o monitor {:?}", sys::monitor_info(hmon).rcMonitor);
+        let r = place_on(hmon, self.scale);
+        self.move_window(r);
+    }
+
+    fn move_window(&mut self, r: RECT) {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         }
@@ -723,13 +861,78 @@ impl App {
         Some((line, if info.playing { l.next_change(pos) } else { None }))
     }
 
-    /// Clique na ilha aberta com música: botões de controle.
+    /// Próxima linha da letra (para mostrar apagada embaixo da atual).
+    fn lyric_next(&self) -> Option<String> {
+        let (l, info) = (self.lyrics.as_ref()?, self.media_info.as_ref()?);
+        let pos = info.position_now();
+        let next = l.index_at(pos).map(|i| i + 1).unwrap_or(0);
+        l.lines.get(next).map(|n| n.text.clone())
+    }
+
+    /// Clique na ilha aberta sem música: temporizador.
+    fn click_home(&mut self, x: f32, y: f32) -> bool {
+        if !(self.island.kind == Kind::Expanded && !self.island.has_media) {
+            return false;
+        }
+        let (w, _) = self.win_size();
+        let l = draw::home_layout(self.island.visible(w, self.scale), self.scale);
+        if self.island.timer.is_some() {
+            if draw::hit(&l.cancel, x, y) {
+                log::info!("temporizador cancelado");
+                self.island.timer = None;
+                self.dirty = true;
+                return true;
+            }
+            return false;
+        }
+        for (r, m) in l.presets.iter().zip(draw::TIMER_PRESETS) {
+            if draw::hit(r, x, y) {
+                self.start_timer(m);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn start_timer(&mut self, minutes: u32) {
+        let d = Duration::from_secs(minutes as u64 * 60);
+        log::info!("temporizador: {minutes} min");
+        self.timer_minutes = minutes;
+        self.island.timer = Some((Instant::now() + d, d));
+        self.dirty = true;
+    }
+
+    /// Clique na ilha aberta com música: botões, barra de progresso, capa/título.
     fn click_media(&mut self, x: f32, y: f32) -> bool {
         if !(self.island.kind == Kind::Expanded && self.island.has_media) {
             return false;
         }
         let (w, _) = self.win_size();
-        let l = draw::media_layout(self.island.shape(w, self.scale), self.scale);
+        let l = draw::media_layout(self.island.visible(w, self.scale), self.scale);
+        // Barra de progresso: pula para o ponto clicado.
+        if draw::hit(&l.bar_hit, x, y) {
+            if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
+                if info.duration.as_secs() > 0 {
+                    let frac = ((x - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0);
+                    let to = info.duration.mul_f32(frac);
+                    log::info!("música: pulando para {}s", to.as_secs());
+                    m.send(Command::Seek(to));
+                    // Mostra já, sem esperar o player confirmar.
+                    info.position = to;
+                    info.position_at = Some(Instant::now());
+                    self.dirty = true;
+                    return true;
+                }
+            }
+        }
+        // Capa ou título: traz o player para a frente.
+        let title_area = draw::rect(l.title.left, l.title.top, l.title.right - l.title.left, l.source.bottom - l.title.top);
+        if draw::hit(&l.art, x, y) || draw::hit(&title_area, x, y) {
+            if let Some(info) = &self.media_info {
+                crate::player::bring_to_front(&info.app_id, &info.title);
+            }
+            return true;
+        }
         let cmd = if draw::hit(&l.play, x, y) {
             Some(Command::PlayPause)
         } else if draw::hit(&l.next, x, y) {
@@ -751,9 +954,9 @@ impl App {
         let now = Instant::now();
         let working = matches!(state, "trabalhando" | "working" | "start" | "inicio");
         log::info!("agente {name}: {state} {text}");
-        let was = self.agents.get(name).copied().unwrap_or(false);
+        let was = self.agents.contains_key(name);
         if working {
-            self.agents.insert(name.to_string(), true);
+            self.agents.entry(name.to_string()).or_insert(now);
             if !was {
                 let msg = if text.is_empty() { "trabalhando…".to_string() } else { text.to_string() };
                 self.island.show_popup(Popup::Agent { name: name.to_string(), working: true, text: msg }, now);
@@ -767,7 +970,8 @@ impl App {
             };
             self.island.show_popup(Popup::Agent { name: name.to_string(), working: false, text: msg }, now);
         }
-        self.island.agent_busy = self.agents.values().any(|b| *b);
+        self.island.agent_busy = !self.agents.is_empty();
+        self.island.agents_shown = self.agents.len() as u32;
         self.dirty = true;
     }
 
@@ -775,9 +979,29 @@ impl App {
     fn demo(&mut self, what: &str) {
         let now = Instant::now() + Duration::from_secs(3600);
         match what {
-            "aberta" => {
-                self.island.set_hovered(true, Instant::now() - Duration::from_secs(5));
-                self.island.open_now();
+            "aberta" => self.island.pinned = true,
+            "temporizador" => {
+                self.start_timer(25);
+                self.island.timer = Some((Instant::now() + Duration::from_secs(17 * 60 + 42), Duration::from_secs(25 * 60)));
+            }
+            "temporizador-aberta" => {
+                self.start_timer(25);
+                self.island.timer = Some((Instant::now() + Duration::from_secs(17 * 60 + 42), Duration::from_secs(25 * 60)));
+                self.agents.insert("Claude Code".into(), Instant::now() - Duration::from_secs(4 * 60));
+                self.island.agent_busy = true;
+                self.island.agents_shown = 1;
+                self.island.pinned = true;
+            }
+            "temporizador-curto" => {
+                // Teste: termina em 3 s (mostra o aviso de fim).
+                self.start_timer(1);
+                self.island.timer = Some((Instant::now() + Duration::from_secs(3), Duration::from_secs(60)));
+            }
+            "bateria" => self.island.show_popup(Popup::Battery { percent: 76, charging: true, low: false }, now),
+            "bateria-fraca" => self.island.show_popup(Popup::Battery { percent: 9, charging: false, low: true }, now),
+            "fim-temporizador" => self.island.show_popup(Popup::TimerDone { minutes: 25 }, now),
+            "notch" => {
+                self.island.notch = true;
             }
             "musica" | "musica-aberta" => {
                 // Música e letra inventadas, só para demonstração.
@@ -786,6 +1010,7 @@ impl App {
                     artist: "Banda Exemplo".into(),
                     album: "Demonstração".into(),
                     source: "Spotify".into(),
+                    app_id: "Spotify.exe".into(),
                     playing: true,
                     can_prev: true,
                     can_next: true,
@@ -794,14 +1019,13 @@ impl App {
                     position_at: Some(Instant::now()),
                 });
                 self.lyrics = Some(Arc::new(Lyrics::parse(
-                    "[00:58.00] A luz atravessa a janela\n[01:03.00] e pinta a parede de azul\n[01:09.00] o café esfria na mesa\n",
+                    "[00:58.00] A luz atravessa a janela\n[01:03.00] e pinta a parede de azul\n[01:09.00] o café esfria na mesa\n[01:15.00] e a cidade acorda devagar\n",
                 )));
                 self.lyrics_for = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone()));
                 self.island.has_lyrics = true;
                 self.island.set_media(true, true, Instant::now());
                 if what == "musica-aberta" {
-                    self.island.set_hovered(true, Instant::now() - Duration::from_secs(5));
-                    self.island.open_now();
+                    self.island.pinned = true;
                 }
             }
             "volume" => self.island.show_popup(Popup::Volume { level: 0.62, muted: false }, now),
@@ -828,8 +1052,41 @@ impl App {
                 let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &HSTRING::from(q.label()));
             }
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Qualidade do vidro"));
+            let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            if let Ok(shape) = CreatePopupMenu() {
+                let _ = AppendMenuW(shape, check(!self.island.notch), CMD_SHAPE_ISLAND, w!("Ilha flutuante"));
+                let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, w!("Notch (colada no topo da tela)"));
+                let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, w!("Formato"));
+            }
+            if let Ok(size) = CreatePopupMenu() {
+                for (i, (label, k, _)) in SIZES.iter().enumerate() {
+                    let _ = AppendMenuW(size, check((self.size_k - k).abs() < 0.001), CMD_SIZE_BASE + i, &HSTRING::from(*label));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, w!("Tamanho"));
+            }
+            if let Ok(open) = CreatePopupMenu() {
+                let _ = AppendMenuW(open, check(!self.island.open_on_click_only), CMD_OPEN_HOVER, w!("Ao parar o mouse em cima"));
+                let _ = AppendMenuW(open, check(self.island.open_on_click_only), CMD_OPEN_CLICK, w!("Só ao clicar"));
+                let _ = AppendMenuW(menu, MF_POPUP, open.0 as usize, w!("Abrir a ilha"));
+            }
+            let all = sys::monitors();
+            if all.len() > 1 {
+                if let Ok(mons) = CreatePopupMenu() {
+                    let saved = self.settings.get("monitor").and_then(|v| v.parse::<usize>().ok());
+                    let _ = AppendMenuW(mons, check(saved.is_none()), CMD_MON_PRIMARY, w!("Monitor principal"));
+                    for (i, h) in all.iter().enumerate().take(8) {
+                        let m = sys::monitor_info(*h).rcMonitor;
+                        let label = format!("Monitor {} ({}×{})", i + 1, m.right - m.left, m.bottom - m.top);
+                        let _ = AppendMenuW(mons, check(saved == Some(i + 1)), CMD_MON_BASE + i, &HSTRING::from(label));
+                    }
+                    let _ = AppendMenuW(menu, MF_POPUP, mons.0 as usize, w!("Monitor"));
+                }
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let sf = if self.island.slim_idle { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, sf, CMD_SLIM, w!("Discreta quando parada (só uma linha fina)"));
+            let bf = if self.bars_on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, bf, CMD_BARS, w!("Barrinhas que dançam com o som"));
             let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
             let af = if self.settings.get_bool("abrir_com_windows", true) { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -894,6 +1151,42 @@ impl App {
                     Err(e) => log::warn!("não deu para mudar \"abrir com o Windows\": {e}"),
                 }
             }
+            CMD_BARS => {
+                self.bars_on = !self.bars_on;
+                self.settings.set_bool("barras_animadas", self.bars_on);
+                self.save_settings();
+            }
+            CMD_OPEN_HOVER | CMD_OPEN_CLICK => {
+                self.island.open_on_click_only = cmd == CMD_OPEN_CLICK;
+                self.settings.set("abrir_com", if cmd == CMD_OPEN_CLICK { "clique" } else { "mouse" });
+                self.save_settings();
+            }
+            CMD_SHAPE_ISLAND | CMD_SHAPE_NOTCH => {
+                self.island.notch = cmd == CMD_SHAPE_NOTCH;
+                self.settings.set("formato", if self.island.notch { "notch" } else { "ilha" });
+                self.save_settings();
+                self.region = None;
+            }
+            c if (CMD_SIZE_BASE..CMD_SIZE_BASE + SIZES.len()).contains(&c) => {
+                let (_, k, key) = SIZES[c - CMD_SIZE_BASE];
+                self.size_k = k;
+                self.settings.set("tamanho", key);
+                self.save_settings();
+                self.apply_scale();
+            }
+            CMD_MON_PRIMARY => {
+                self.settings.set("monitor", "principal");
+                self.save_settings();
+                self.move_to_monitor(sys::primary_monitor());
+            }
+            c if (CMD_MON_BASE..CMD_MON_BASE + 8).contains(&c) => {
+                let i = c - CMD_MON_BASE;
+                if let Some(h) = sys::monitors().get(i).copied() {
+                    self.settings.set("monitor", &(i + 1).to_string());
+                    self.save_settings();
+                    self.move_to_monitor(h);
+                }
+            }
             CMD_HIDE => self.toggle_hidden(),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
             _ => {}
@@ -905,6 +1198,43 @@ impl App {
         if let Err(e) = self.settings.save() {
             log::warn!("não deu para salvar as configurações: {e}");
         }
+    }
+
+    /// Escala nova (DPI ou tamanho mudou): fontes, janela e região.
+    fn apply_scale(&mut self) {
+        self.scale = self.dpi * self.size_k;
+        if let Some(g) = &mut self.gfx {
+            if let Ok(f) = Fonts::new(&g.gpu.dwrite, self.scale) {
+                g.fonts = f;
+            }
+        }
+        self.region = None;
+        self.reposition();
+        self.dirty = true;
+    }
+
+    /// Carregador ligado/desligado e bateria fraca.
+    fn on_power_change(&mut self) {
+        let Some((ac, pct)) = power_status() else { return };
+        let now = Instant::now();
+        let old = self.power.replace((ac, pct));
+        if ac {
+            self.low_warned = 100;
+        }
+        match old {
+            Some((was_ac, _)) if was_ac != ac => {
+                log::info!("energia: {} ({pct}%)", if ac { "carregador ligado" } else { "na bateria" });
+                self.island.show_popup(Popup::Battery { percent: pct, charging: ac, low: false }, now);
+            }
+            _ if !ac && pct <= 20 && pct < self.low_warned && (pct <= 10 || self.low_warned > 20) => {
+                self.low_warned = if pct <= 10 { 10 } else { 20 };
+                log::info!("bateria fraca: {pct}%");
+                self.island.show_popup(Popup::Battery { percent: pct, charging: false, low: true }, now);
+            }
+            _ => return,
+        }
+        self.raise();
+        self.dirty = true;
     }
 
     fn toggle_hidden(&mut self) {
@@ -938,6 +1268,16 @@ impl App {
         self.gfx = None;
         0
     }
+}
+
+/// Energia agora: (na tomada, % da bateria). None se não houver bateria.
+fn power_status() -> Option<(bool, u8)> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).ok()? };
+    if s.BatteryFlag & 128 != 0 || s.BatteryLifePercent > 100 {
+        return None;
+    }
+    Some((s.ACLineStatus == 1, s.BatteryLifePercent))
 }
 
 unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bitmap1> {
@@ -1017,12 +1357,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_media(x, y) {
+                if a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if a.island.kind != Kind::Expanded {
                     a.island.open_now();
                     a.dirty = true;
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                // Rodinha sobre a ilha: volume (2% por "clique" da rodinha).
+                let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+                if let Some(v) = &a.volume {
+                    if let Some((level, _)) = v.get() {
+                        v.set(((level * 50.0).round() + delta) / 50.0);
+                    }
                 }
                 LRESULT(0)
             }
@@ -1035,14 +1385,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_DPICHANGED => {
-                a.scale = (wp.0 & 0xffff) as f32 / 96.0;
-                if let Some(g) = &mut a.gfx {
-                    if let Ok(f) = Fonts::new(&g.gpu.dwrite, a.scale) {
-                        g.fonts = f;
-                    }
-                }
-                a.region = None;
-                a.reposition();
+                a.dpi = (wp.0 & 0xffff) as f32 / 96.0;
+                a.apply_scale();
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => {
@@ -1056,6 +1400,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {
+                if wp.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+                    a.on_power_change();
+                }
                 if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == GUID_POWER_SAVING_STATUS && s.DataLength >= 1 {

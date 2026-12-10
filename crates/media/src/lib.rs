@@ -33,6 +33,8 @@ pub struct MediaInfo {
     pub album: String,
     /// Nome amigável do app que está tocando (Spotify, Chrome…).
     pub source: String,
+    /// Identificador do app no Windows (para trazer o player para a frente).
+    pub app_id: String,
     pub playing: bool,
     pub can_prev: bool,
     pub can_next: bool,
@@ -68,6 +70,8 @@ pub enum Command {
     PlayPause,
     Next,
     Prev,
+    /// Pular para este ponto da música.
+    Seek(Duration),
 }
 
 enum Msg {
@@ -333,6 +337,7 @@ fn read(ctx: &Ctx, session: &Session) -> windows_core::Result<(MediaInfo, Option
     let controls = pb.Controls()?;
     ctx.health.enter(Stage::Timeline);
     let tl = session.GetTimelineProperties()?;
+    let app_id = session.SourceAppUserModelId()?.to_string_lossy();
     let playing = pb.PlaybackStatus()? == Status::Playing;
     let duration = ticks_to_duration(tl.EndTime()?.duration - tl.StartTime()?.duration);
     let mut position = ticks_to_duration(tl.Position()?.duration);
@@ -347,7 +352,8 @@ fn read(ctx: &Ctx, session: &Session) -> windows_core::Result<(MediaInfo, Option
         title: props.Title()?.to_string_lossy(),
         artist: props.Artist()?.to_string_lossy(),
         album: props.AlbumTitle()?.to_string_lossy(),
-        source: friendly_source(&session.SourceAppUserModelId()?.to_string_lossy()),
+        source: friendly_source(&app_id),
+        app_id,
         playing,
         can_prev: controls.IsPreviousEnabled().unwrap_or(true),
         can_next: controls.IsNextEnabled().unwrap_or(true),
@@ -510,6 +516,7 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
                         Command::PlayPause => s.session.TryTogglePlayPauseAsync(),
                         Command::Next => s.session.TrySkipNextAsync(),
                         Command::Prev => s.session.TrySkipPreviousAsync(),
+                        Command::Seek(d) => s.session.TryChangePlaybackPositionAsync((d.as_nanos() / 100) as i64),
                     };
                     if let Err(e) = r.and_then(|op| wait(op, STEP_TIMEOUT)) {
                         log::warn!("música: comando {c:?} falhou: {e}");

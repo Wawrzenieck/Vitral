@@ -100,3 +100,22 @@ pela outra. Confirmado lendo a pilha das threads do processo travado.
 - Com música trocando o tempo todo a ilha fica em ~19 MB e 0,2% de CPU (capa, letra e animação a cada troca).
 - Testes de trava forçada: `VITRAL_TESTE=musica` (a parte da música trava 30 s) e
   `VITRAL_TESTE=interface` (a interface trava 30 s).
+
+### Ilha refinada: temporizador, notch, bateria, barrinhas (10/12/2026)
+
+Novidades: folga de 380 ms ao tirar o mouse, rodinha = volume, clique na barra pula a música, clique na
+capa abre o player, próxima linha da letra, vidro tingido pela capa, temporizador, avisos de carregador e
+bateria fraca, formato notch, tamanho, abrir só com clique, escolha de monitor, barrinhas que dançam.
+
+| Cenário (`medir.ps1`, `--demo musica`, 2 min) | RAM privada (média / pico / final) | CPU média | CPU pico |
+|---|---|---|---|
+| Barrinhas **desligadas** (padrão) | 14,9 / 15,8 / 15,8 MB | 0,13% | 1,10% |
+| Barrinhas ligadas, 30 quadros/s | 15,1 / 15,4 / 15,4 MB | 0,59% | 1,95% |
+| Barrinhas ligadas, 24 quadros/s | 16,1 / 16,3 / 16,3 MB | 0,75% | 1,95% |
+
+- RAM igual à versão anterior (~15–16 MB): as funções novas não gastam memória perceptível.
+- As barrinhas que dançam custam ~0,5% de CPU **só enquanto a música toca** (cada quadro redesenha o vidro).
+  Por isso ficam **desligadas por padrão**; quem quiser liga no menu. A diferença entre 24 e 30 quadros/s
+  ficou dentro do ruído do PC em uso.
+- Parado (sem música), nada mudou: a ilha só redesenha quando algo muda (o temporizador redesenha 1 vez por segundo enquanto está visível).
+

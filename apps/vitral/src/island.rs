@@ -20,12 +20,20 @@ pub const PAUSE_LINGER: Duration = Duration::from_secs(8);
 /// Tempo que o mouse precisa ficar parado sobre a ilha fechada para ela abrir.
 pub const HOVER_DELAY: Duration = Duration::from_millis(220);
 
+/// Folga ao tirar o mouse: a ilha aberta espera um pouco antes de fechar (sem piscar
+/// quando o mouse escorrega para fora por um instante).
+pub const LEAVE_GRACE: Duration = Duration::from_millis(380);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Popup {
     Volume { level: f32, muted: bool },
     Brightness { level: f32 },
     Device { name: String, battery: Option<u8>, connected: bool },
     Agent { name: String, working: bool, text: String },
+    /// Carregador ligado/desligado ou bateria fraca.
+    Battery { percent: u8, charging: bool, low: bool },
+    /// Temporizador terminou.
+    TimerDone { minutes: u32 },
 }
 
 impl Popup {
@@ -35,6 +43,9 @@ impl Popup {
             Popup::Device { .. } => Duration::from_millis(3500),
             Popup::Agent { working: true, .. } => Duration::from_millis(2500),
             Popup::Agent { .. } => Duration::from_millis(5000),
+            Popup::Battery { low: true, .. } => Duration::from_millis(5000),
+            Popup::Battery { .. } => Duration::from_millis(2500),
+            Popup::TimerDone { .. } => Duration::from_millis(8000),
         }
     }
 }
@@ -43,7 +54,7 @@ impl Popup {
 pub enum Kind {
     /// Pílula pequena, sem nada acontecendo.
     Idle,
-    /// Música tocando (capa + ondas).
+    /// Música tocando (capa + ondas) ou temporizador correndo.
     Compact,
     /// Aviso rápido (volume, fone, agente).
     Popup,
@@ -70,28 +81,53 @@ pub struct Island {
     paused_at: Option<Instant>,
     /// Há um agente de IA trabalhando (mostra indicador na pílula).
     pub agent_busy: bool,
+    /// Quantos agentes aparecem na ilha aberta (uma linha cada).
+    pub agents_shown: u32,
     /// Câmera/microfone em uso (mostra indicador na pílula).
     pub camera: bool,
     pub mic: bool,
+    /// Quando o mouse saiu da ilha aberta (para a folga antes de fechar).
+    left_at: Option<Instant>,
+    /// Abre só com clique (senão, também ao parar o mouse em cima).
+    pub open_on_click_only: bool,
+    clicked: bool,
+    /// Formato notch: colada na borda de cima da tela, sem cantos arredondados em cima.
+    pub notch: bool,
+    /// Sempre aberta (só para demonstração e fotos).
+    pub pinned: bool,
+    /// Temporizador: (fim, duração total).
+    pub timer: Option<(Instant, Duration)>,
 }
 
-fn size_of(kind: Kind, has_media: bool, lyrics: bool, indicators: u32, slim: bool) -> (f32, f32) {
-    let extra = indicators as f32 * 22.0;
+/// O que a ilha tem para mostrar (decide o tamanho de cada estado).
+#[derive(Clone, Copy, Default)]
+struct Content {
+    media: bool,
+    lyrics: bool,
+    indicators: u32,
+    agents: u32,
+    slim: bool,
+}
+
+fn size_of(kind: Kind, c: Content) -> (f32, f32) {
+    let extra = c.indicators as f32 * 22.0;
     match kind {
-        Kind::Idle if slim && indicators == 0 => (110.0, 5.0),
+        Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
-        Kind::Compact if lyrics => (320.0 + extra, 34.0),
+        Kind::Compact if !c.media => (124.0 + extra, 34.0),
+        Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
         Kind::Compact => (230.0 + extra, 34.0),
         Kind::Popup => (320.0, 50.0),
-        Kind::Expanded if has_media && lyrics => (440.0, 228.0),
-        Kind::Expanded if has_media => (440.0, 192.0),
-        Kind::Expanded => (320.0, 78.0),
+        Kind::Expanded if c.media && c.lyrics => (440.0, 246.0),
+        Kind::Expanded if c.media => (440.0, 192.0),
+        // Relógio + temporizador (+ uma linha por agente de IA trabalhando).
+        Kind::Expanded => (364.0, 124.0 + c.agents.min(3) as f32 * 26.0),
     }
 }
 
 impl Island {
     pub fn new() -> Self {
-        let (w, h) = size_of(Kind::Idle, false, false, 0, false);
+        let (w, h) = size_of(Kind::Idle, Content::default());
         Self {
             w: Spring::new(w, 0.42, 0.78).with_epsilon(0.05),
             h: Spring::new(h, 0.42, 0.82).with_epsilon(0.05),
@@ -106,13 +142,36 @@ impl Island {
             media_playing: false,
             paused_at: None,
             agent_busy: false,
+            agents_shown: 0,
             camera: false,
             mic: false,
+            left_at: None,
+            open_on_click_only: false,
+            clicked: false,
+            notch: false,
+            pinned: false,
+            timer: None,
         }
     }
 
+    fn content(&self) -> Content {
+        Content {
+            media: self.has_media,
+            lyrics: self.has_lyrics,
+            indicators: self.indicators(),
+            agents: self.agents_shown,
+            slim: self.slim_idle,
+        }
+    }
+
+    /// Tempo que falta no temporizador (None se parado).
+    pub fn timer_left(&self, now: Instant) -> Option<Duration> {
+        self.timer.map(|(end, _)| end.saturating_duration_since(now))
+    }
+
+    /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música).
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + self.mic as u32 + self.agent_busy as u32
+        self.camera as u32 + self.mic as u32 + self.agent_busy as u32 + (self.timer.is_some() && self.has_media) as u32
     }
 
     /// Atualiza a música. Pausas curtas não fecham a ilha compacta.
@@ -139,9 +198,14 @@ impl Island {
     pub fn set_hovered(&mut self, hovered: bool, now: Instant) {
         if hovered && !self.hovered {
             self.hover_since = Some(now);
+            self.left_at = None;
         }
-        if !hovered {
+        if !hovered && self.hovered {
             self.hover_since = None;
+            if self.kind == Kind::Expanded {
+                self.left_at = Some(now);
+            }
+            self.clicked = false;
         }
         self.hovered = hovered;
     }
@@ -149,7 +213,9 @@ impl Island {
     /// Abre na hora (clique), sem esperar o atraso do mouse.
     pub fn open_now(&mut self) {
         self.hover_since = Some(Instant::now() - HOVER_DELAY);
+        self.clicked = true;
     }
+
 
     /// Quando o próximo evento de tempo acontece (fim do aviso, atraso do mouse).
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -162,21 +228,37 @@ impl Island {
             d = Some(d.map_or(t, |x| x.min(t)));
         }
         if let Some(since) = self.hover_since {
-            if self.kind != Kind::Expanded {
+            if self.kind != Kind::Expanded && !self.open_on_click_only {
                 let t = since + HOVER_DELAY;
                 d = Some(d.map_or(t, |x| x.min(t)));
             }
+        }
+        if let Some(t) = self.left_at {
+            let t = t + LEAVE_GRACE;
+            d = Some(d.map_or(t, |x| x.min(t)));
+        }
+        if let Some((end, _)) = self.timer {
+            d = Some(d.map_or(end, |x| x.min(end)));
         }
         d
     }
 
     fn wanted_kind(&self, now: Instant) -> Kind {
-        let hover_open = self.hover_since.is_some_and(|s| now.duration_since(s) >= HOVER_DELAY);
-        if self.hovered && (hover_open || self.kind == Kind::Expanded) {
-            Kind::Expanded
-        } else if self.popup.is_some() {
+        if self.pinned {
+            return Kind::Expanded;
+        }
+        let hover_open = !self.open_on_click_only && self.hover_since.is_some_and(|s| now.duration_since(s) >= HOVER_DELAY);
+        let grace = self.left_at.is_some_and(|t| now.duration_since(t) < LEAVE_GRACE);
+        let open = (self.hovered && (hover_open || self.clicked || self.kind == Kind::Expanded)) || grace;
+        // Aviso que chegou com a ilha aberta (ex.: volume pela rodinha) passa na frente.
+        let fresh_popup = self.popup.as_ref().is_some_and(|(p, until)| *until > now + p.duration() - Duration::from_millis(1500));
+        if self.popup.is_some() && (!open || fresh_popup) {
             Kind::Popup
+        } else if open {
+            Kind::Expanded
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
+            Kind::Compact
+        } else if self.timer.is_some() {
             Kind::Compact
         } else {
             Kind::Idle
@@ -190,8 +272,11 @@ impl Island {
                 self.popup = None;
             }
         }
+        if self.left_at.is_some_and(|t| now.duration_since(t) >= LEAVE_GRACE) {
+            self.left_at = None;
+        }
         let kind = self.wanted_kind(now);
-        let (tw, th) = size_of(kind, self.has_media, self.has_lyrics, self.indicators(), self.slim_idle);
+        let (tw, th) = size_of(kind, self.content());
         let changed = kind != self.kind || tw != self.w.target || th != self.h.target;
         if kind != self.kind {
             self.kind = kind;
@@ -218,14 +303,29 @@ impl Island {
     pub fn shape(&self, win_w: f32, scale: f32) -> ShapeRect {
         let w = self.w.value.max(20.0) * scale;
         let h = self.h.value.max(4.0) * scale;
+        if self.notch {
+            // Notch: a forma sobe além da borda da tela; os cantos de cima ficam escondidos.
+            let r = self.corner_radius() * scale;
+            return ShapeRect { x: ((win_w - w) * 0.5).round(), y: -r.round(), w: w.round(), h: (h + r).round() };
+        }
         // A linha fina encosta no topo da tela (fácil de achar com o mouse); maior, desce até TOP.
         let top = TOP * ((self.h.value - 5.0) / 25.0).clamp(0.0, 1.0);
         ShapeRect { x: ((win_w - w) * 0.5).round(), y: (top * scale).round(), w: w.round(), h: h.round() }
     }
 
+    /// Parte visível da forma (no notch, sem o pedaço escondido acima da tela).
+    pub fn visible(&self, win_w: f32, scale: f32) -> ShapeRect {
+        let s = self.shape(win_w, scale);
+        if s.y < 0.0 { ShapeRect { y: 0.0, h: s.h + s.y, ..s } } else { s }
+    }
+
     /// Raio dos cantos em DIP: pílula quando baixa, cantos maiores quando alta.
     pub fn corner_radius(&self) -> f32 {
         let h = self.h.value;
+        if self.notch {
+            // Notch: cantos de baixo mais discretos, como um recorte da tela.
+            return if h <= 56.0 { h * 0.42 } else { (h * 0.42).min(20.0 + (h - 56.0) * 0.04) };
+        }
         if h <= 56.0 { h * 0.5 } else { (h * 0.5).min(22.0 + (h - 56.0) * 0.05) }
     }
 }
@@ -244,7 +344,7 @@ mod tests {
         i.update(t0 + HOVER_DELAY + Duration::from_millis(1));
         assert_eq!(i.kind, Kind::Expanded);
         i.set_hovered(false, t0 + Duration::from_secs(1));
-        i.update(t0 + Duration::from_secs(1));
+        i.update(t0 + Duration::from_secs(1) + LEAVE_GRACE);
         assert_eq!(i.kind, Kind::Idle);
     }
 
@@ -271,6 +371,45 @@ mod tests {
         assert_eq!(i.kind, Kind::Compact);
         i.update(t0 + PAUSE_LINGER + Duration::from_secs(1));
         assert_eq!(i.kind, Kind::Idle);
+    }
+
+    #[test]
+    fn leaving_has_grace_and_click_mode_needs_click() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        i.set_hovered(true, t0);
+        i.update(t0 + HOVER_DELAY);
+        assert_eq!(i.kind, Kind::Expanded);
+        let t1 = t0 + Duration::from_secs(1);
+        i.set_hovered(false, t1);
+        i.update(t1 + Duration::from_millis(100));
+        assert_eq!(i.kind, Kind::Expanded, "folga ao sair");
+        i.update(t1 + LEAVE_GRACE + Duration::from_millis(1));
+        assert_eq!(i.kind, Kind::Idle);
+
+        let mut c = Island::new();
+        c.open_on_click_only = true;
+        c.set_hovered(true, t0);
+        c.update(t0 + Duration::from_secs(2));
+        assert_eq!(c.kind, Kind::Idle, "modo clique não abre só com o mouse");
+        c.open_now();
+        c.update(t0 + Duration::from_secs(2));
+        assert_eq!(c.kind, Kind::Expanded);
+    }
+
+    #[test]
+    fn timer_shows_compact_and_notch_hides_top_corners() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        i.timer = Some((t0 + Duration::from_secs(60), Duration::from_secs(60)));
+        i.update(t0);
+        assert_eq!(i.kind, Kind::Compact);
+        i.notch = true;
+        let s = i.shape(560.0, 1.0);
+        assert!(s.y < 0.0);
+        let v = i.visible(560.0, 1.0);
+        assert_eq!(v.y, 0.0);
+        assert!((v.h - i.h.value).abs() < 1.0);
     }
 
     #[test]

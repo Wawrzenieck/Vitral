@@ -14,6 +14,14 @@ pub struct Fonts {
     pub icon_big: IDWriteTextFormat,
     /// Letra da música: semibold, centralizada.
     pub lyric: IDWriteTextFormat,
+    /// Próxima linha da letra (menor).
+    pub lyric_next: IDWriteTextFormat,
+    /// Texto de botão (centralizado).
+    pub button: IDWriteTextFormat,
+    /// Título alinhado à direita (porcentagens).
+    pub title_right: IDWriteTextFormat,
+    /// Ícone pequeno (raio dentro da bateria).
+    pub small_icon: IDWriteTextFormat,
 }
 
 fn format(
@@ -57,6 +65,10 @@ impl Fonts {
             icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0 * scale, c)?,
             icon_big: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 18.0 * scale, c)?,
             lyric: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0 * scale, c)?,
+            lyric_next: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale, c)?,
+            button: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5 * scale, c)?,
+            title_right: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            small_icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 9.0 * scale, c)?,
         })
     }
 }
@@ -90,4 +102,6 @@ pub mod glyph {
     pub const CHECK: &str = "\u{E73E}";
     pub const MUSIC: &str = "\u{E8D6}";
     pub const BRIGHTNESS: &str = "\u{E706}";
+    pub const TIMER: &str = "\u{E916}";
+    pub const BOLT: &str = "\u{E945}";
 }

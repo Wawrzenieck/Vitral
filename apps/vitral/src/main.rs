@@ -10,6 +10,7 @@ mod autostart;
 mod draw;
 mod island;
 mod options;
+mod player;
 mod sys;
 mod text;
 mod watchdog;

@@ -2,7 +2,7 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
-    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation,
 };
 use windows::Win32::Media::Audio::{
     AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
@@ -74,6 +74,8 @@ pub struct VolumeWatcher {
     enumerator: IMMDeviceEnumerator,
     device_cb: IMMNotificationClient,
     endpoint: Option<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>,
+    /// Medidor de pico do som saindo agora (para as barrinhas que dançam).
+    meter: Option<IAudioMeterInformation>,
 }
 
 impl VolumeWatcher {
@@ -82,7 +84,7 @@ impl VolumeWatcher {
         let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
         let device_cb: IMMNotificationClient = DeviceCallback { hwnd }.into();
         unsafe { enumerator.RegisterEndpointNotificationCallback(&device_cb)? };
-        let mut w = Self { hwnd, enumerator, device_cb, endpoint: None };
+        let mut w = Self { hwnd, enumerator, device_cb, endpoint: None, meter: None };
         w.reattach();
         Ok(w)
     }
@@ -94,6 +96,7 @@ impl VolumeWatcher {
             unsafe {
                 let dev = self.enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
                 let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
+                self.meter = dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok();
                 let cb: IAudioEndpointVolumeCallback = VolumeCallback { hwnd: self.hwnd }.into();
                 ep.RegisterControlChangeNotify(&cb)?;
                 Ok((ep, cb))
@@ -106,6 +109,7 @@ impl VolumeWatcher {
     }
 
     fn detach(&mut self) {
+        self.meter = None;
         if let Some((ep, cb)) = self.endpoint.take() {
             unsafe {
                 let _ = ep.UnregisterControlChangeNotify(&cb);
@@ -117,6 +121,23 @@ impl VolumeWatcher {
     pub fn device(&self) -> Option<crate::device::DeviceInfo> {
         let dev = unsafe { self.enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()? };
         crate::device::describe(&dev)
+    }
+
+    /// Muda o volume (0..1); tira do mudo ao aumentar. O aviso chega pela mensagem de sempre.
+    pub fn set(&self, level: f32) {
+        if let Some((ep, _)) = &self.endpoint {
+            unsafe {
+                let _ = ep.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null());
+                if level > 0.0 {
+                    let _ = ep.SetMute(false, std::ptr::null());
+                }
+            }
+        }
+    }
+
+    /// Pico do som que está saindo agora (0..1), já considerando o volume.
+    pub fn peak(&self) -> f32 {
+        self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0)
     }
 
     /// Volume atual (0..1) e se está mudo.
