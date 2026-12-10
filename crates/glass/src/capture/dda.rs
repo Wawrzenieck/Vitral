@@ -23,6 +23,9 @@ use vitral_render::{Gpu, SendCom};
 
 use super::{MirrorMapping, Rotation, Shared, create_mirror};
 
+/// Intervalo entre consultas por quadro novo (≈ 60 Hz).
+const POLL_MS: u64 = 16;
+
 pub struct DdaCapture {
     thread: Option<JoinHandle<()>>,
 }
@@ -96,9 +99,14 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
 
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
-        match unsafe { d.AcquireNextFrame(250, &mut info, &mut res) } {
+        match unsafe { d.AcquireNextFrame(0, &mut info, &mut res) } {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                // Espera fora da trava da placa: AcquireNextFrame com tempo de espera
+                // segura a trava do dispositivo e deixa a thread da interface parada.
+                std::thread::sleep(Duration::from_millis(POLL_MS));
+                continue;
+            }
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                 log::info!("DDA: acesso perdido (troca de modo/tela segura); recriando");
                 dupl = None;
@@ -154,6 +162,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             unsafe { d.GetFrameDirtyRects(dirty_bytes, dirty.as_mut_ptr(), &mut needed)? };
             let n_dirty = needed as usize / std::mem::size_of::<RECT>();
             let mut relevant = false;
+            let mut echo = false;
             for r in &dirty[..n_dirty] {
                 let b = D3D11_BOX {
                     left: r.left.max(0) as u32,
@@ -169,12 +178,23 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
                 unsafe {
                     ctx.context.0.CopySubresourceRegion(&mirror.tex.0, 0, b.left, b.top, 0, &tex, 0, Some(&b));
                 }
-                if !relevant && shared.touches(r, &mapping) {
-                    relevant = true;
+                if shared.touches(r, &mapping) {
+                    if shared.is_self_change(r, &mapping) {
+                        echo = true;
+                    } else {
+                        relevant = true;
+                    }
                 }
             }
             if shared.regions.lock().unwrap().is_empty() {
                 relevant = n_dirty > 0;
+            }
+            if echo {
+                // Um quadro da captura consome no máximo um eco nosso.
+                shared.self_pending.store(false, Relaxed);
+                if !relevant {
+                    shared.self_skipped.fetch_add(1, Relaxed);
+                }
             }
             Ok(relevant)
         })();

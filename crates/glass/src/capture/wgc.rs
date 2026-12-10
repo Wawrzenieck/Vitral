@@ -17,6 +17,9 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows_core::Interface;
 use vitral_render::{Gpu, SendCom};
 
+/// Janela de eco da Graphics.Capture.
+const WGC_ECHO_MS: u64 = 50;
+
 use super::{MirrorMapping, Rotation, Shared, create_mirror};
 
 pub struct WgcCapture {
@@ -95,7 +98,14 @@ impl WgcCapture {
                 let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
                 copy_frame(&device.0, &context.0, &tex, mapping, &shared)?;
                 let _ = frame.Close();
-                shared.notify();
+                // Sem retângulos alterados nesta API (no Windows 10): quadros que chegam
+                // logo depois de um quadro nosso são tratados como eco da nossa janela
+                // (o Windows 10 manda dois por apresentação).
+                if shared.recently_presented(WGC_ECHO_MS) {
+                    shared.self_skipped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    shared.notify();
+                }
                 Ok(())
             },
         );

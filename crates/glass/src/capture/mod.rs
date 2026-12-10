@@ -116,6 +116,8 @@ pub struct CaptureStats {
     pub frames: u64,
     /// Quadros que mudaram algo atrás das nossas janelas.
     pub relevant: u64,
+    /// Quadros ignorados porque a mudança era só a nossa própria janela.
+    pub self_skipped: u64,
 }
 
 /// Estado compartilhado entre a thread de captura e a thread da interface.
@@ -125,9 +127,27 @@ pub(crate) struct Shared {
     pub stop: AtomicBool,
     pub frames: AtomicU64,
     pub relevant: AtomicU64,
+    pub self_skipped: AtomicU64,
     /// Regiões de interesse em coordenadas da área de trabalho.
     pub regions: Mutex<Vec<RECT>>,
     pub mirror: Mutex<Option<Mirror>>,
+    /// Quando a nossa janela apresentou um quadro pela última vez (ms de [`now_ms`]).
+    pub last_present_ms: AtomicU64,
+    /// Há um quadro nosso cujo eco na captura ainda não chegou.
+    pub self_pending: AtomicBool,
+}
+
+/// Tempo depois de um quadro nosso em que uma mudança só dentro da nossa
+/// janela é tratada como "fomos nós" (a captura não mostra a janela, mas a
+/// Desktop Duplication ainda marca a área como alterada).
+pub(crate) const SELF_PRESENT_MS: u64 = 120;
+
+/// Relógio monotônico em milissegundos.
+pub(crate) fn now_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1_000_000
 }
 
 pub(crate) struct Mirror {
@@ -144,8 +164,11 @@ impl Shared {
             stop: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             relevant: AtomicU64::new(0),
+            self_skipped: AtomicU64::new(0),
             regions: Mutex::new(Vec::new()),
             mirror: Mutex::new(None),
+            last_present_ms: AtomicU64::new(0),
+            self_pending: AtomicBool::new(false),
         })
     }
 
@@ -163,6 +186,31 @@ impl Shared {
             }
         }
     }
+
+    /// O retângulo `r` (coordenadas do espelho) está inteiro dentro de uma região
+    /// de interesse e acabamos de apresentar um quadro? Então a mudança é nossa.
+    pub fn is_self_change(&self, r: &RECT, mapping: &MirrorMapping) -> bool {
+        if !self.echo_expected() {
+            return false;
+        }
+        let regions = self.regions.lock().unwrap();
+        regions.iter().any(|reg| {
+            let m = mapping.rect_to_mirror(*reg);
+            r.left >= m.left && r.top >= m.top && r.right <= m.right && r.bottom <= m.bottom
+        })
+    }
+
+    /// Esperamos o eco de um quadro nosso (apresentado há pouco e ainda não visto)?
+    pub fn echo_expected(&self) -> bool {
+        self.self_pending.load(Relaxed)
+            && now_ms().saturating_sub(self.last_present_ms.load(Relaxed)) <= SELF_PRESENT_MS
+    }
+
+    /// Apresentamos um quadro há no máximo `ms` milissegundos?
+    pub fn recently_presented(&self, ms: u64) -> bool {
+        now_ms().saturating_sub(self.last_present_ms.load(Relaxed)) <= ms
+    }
+
 
     /// Alguma região de interesse cruza o retângulo `r` (coordenadas do espelho)?
     pub fn touches(&self, r: &RECT, mapping: &MirrorMapping) -> bool {
@@ -207,6 +255,12 @@ impl Capture {
         *self.shared.regions.lock().unwrap() = regions.to_vec();
     }
 
+    /// A janela acabou de apresentar um quadro (evita que a captura reaja a nós mesmos).
+    pub fn note_present(&self) {
+        self.shared.last_present_ms.store(now_ms(), Relaxed);
+        self.shared.self_pending.store(true, Relaxed);
+    }
+
     /// Chamado pela janela ao tratar [`crate::WM_APP_CAPTURE`].
     pub fn acknowledge(&self) {
         self.shared.pending.store(false, Relaxed);
@@ -222,6 +276,7 @@ impl Capture {
         CaptureStats {
             frames: self.shared.frames.load(Relaxed),
             relevant: self.shared.relevant.load(Relaxed),
+            self_skipped: self.shared.self_skipped.load(Relaxed),
         }
     }
 

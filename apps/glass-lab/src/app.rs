@@ -120,6 +120,10 @@ pub struct App {
     cpu: CpuMeter,
     start: Instant,
     first_present_logged: bool,
+    /// Atualização extra do fundo pouco depois de uma sequência de quadros, para
+    /// pegar mudanças atrás da janela que foram ignoradas como "nossas".
+    settle_at: Option<Instant>,
+    settle_frame: bool,
     anim_t: f32,
     exit_code: i32,
     selftest_relevant_start: u64,
@@ -258,6 +262,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             cpu: CpuMeter::new(),
             start,
             first_present_logged: false,
+            settle_at: None,
+            settle_frame: false,
             anim_t: 0.0,
             exit_code: 0,
             selftest_relevant_start: 0,
@@ -439,6 +445,14 @@ impl App {
         if self.dirty || self.dock.is_animating() || self.opts.animate {
             return Action::Render;
         }
+        if let (Some(t), Some(_)) = (self.settle_at, &self.capture) {
+            if now >= t {
+                return Action::Render;
+            }
+            if !self.bg_dirty {
+                return Action::WaitMs((t - now).as_millis().max(1) as u32);
+            }
+        }
         if self.bg_dirty && self.capture.is_some() {
             let min = Duration::from_millis(self.quality.min_capture_interval_ms());
             let since = now.duration_since(self.last_bg_update);
@@ -452,6 +466,11 @@ impl App {
 
     fn frame(&mut self) {
         let now = Instant::now();
+        if self.settle_at.is_some_and(|t| now >= t) {
+            self.settle_at = None;
+            self.settle_frame = true;
+            self.bg_dirty = true;
+        }
         let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
         self.last_frame = now;
         let (w, h) = self.client_size();
@@ -597,6 +616,14 @@ impl App {
         }
 
         g.surface.present()?;
+        if let Some(c) = &self.capture {
+            c.note_present();
+            if self.settle_frame {
+                self.settle_frame = false;
+            } else {
+                self.settle_at = Some(Instant::now() + Duration::from_millis(250));
+            }
+        }
         self.stats.frames += 1;
         if !self.first_present_logged {
             self.first_present_logged = true;
@@ -722,6 +749,42 @@ impl App {
                 self.exit_code = 3;
             }
         }
+        // Alinhamento: pixels logo acima da janela devem ser iguais na captura e na tela.
+        let mut ok = 0;
+        let mut tried = 0;
+        let r = self.win_rect;
+        let ww = (r.right - r.left) as f32;
+        for fx in [0.1f32, 0.5, 0.9] {
+            let sx = r.left + (ww * fx) as i32;
+            let sy = r.top - 30;
+            let m = mapping.monitor;
+            if sx < m.left || sx >= m.right || sy < m.top || sy >= m.bottom {
+                continue;
+            }
+            tried += 1;
+            let screen = unsafe { screen_pixel(sx, sy) };
+            let (mx, my) = mapping.to_mirror((sx - m.left) as f32, (sy - m.top) as f32);
+            let cap_px = unsafe { read_pixel(g, &srv, mx as u32, my as u32) };
+            if let Ok([b, gg, rr, _]) = cap_px {
+                let same = (screen[0] as i32 - rr as i32).abs() <= 24
+                    && (screen[1] as i32 - gg as i32).abs() <= 24
+                    && (screen[2] as i32 - b as i32).abs() <= 24;
+                log::info!(
+                    "AUTOTESTE alinhamento ({sx},{sy}): tela RGB {:?}, captura RGB [{rr}, {gg}, {b}] → {}",
+                    screen,
+                    if same { "igual" } else { "diferente" }
+                );
+                if same {
+                    ok += 1;
+                }
+            }
+        }
+        if tried > 0 && ok * 2 < tried + 1 {
+            log::error!("AUTOTESTE: captura desalinhada da tela ({ok}/{tried} pontos iguais)");
+            if self.exit_code == 0 {
+                self.exit_code = 5;
+            }
+        }
         log::info!("AUTOTESTE: quadros relevantes desde o início: {rel}");
         self.selftest_relevant_start = rel;
         // Fica parado 3 s para ver se a captura entra em laço consigo mesma.
@@ -734,7 +797,7 @@ impl App {
     fn selftest_loop_check(&mut self) {
         let rel = self.capture.as_ref().map(|c| c.stats().relevant).unwrap_or(0);
         let per_s = (rel - self.selftest_relevant_start) as f64 / 3.0;
-        if per_s > 20.0 {
+        if per_s > 10.0 {
             log::error!("AUTOTESTE: laço de captura detectado ({per_s:.0} quadros relevantes/s parado)");
             if self.exit_code == 0 {
                 self.exit_code = 4;
@@ -750,12 +813,12 @@ impl App {
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
-            "RESUMO: RAM privada {:.1} MB, working set {:.1} MB, commit {:.1} MB, heap Rust {:.2} MB (pico {:.2}), GPU nossa {:.1} MB, quadros {}, fundos {}, captura {} quadros ({} relevantes), {:.0} s",
+            "RESUMO: RAM privada {:.1} MB, working set {:.1} MB, commit {:.1} MB, heap Rust {:.0} KB (pico {:.0} KB), GPU nossa {:.1} MB, quadros {}, fundos {}, captura {} quadros ({} relevantes, {} nossos ignorados), {:.0} s",
             mem.private_working_set as f64 / 1048576.0,
             mem.working_set as f64 / 1048576.0,
             mem.private_commit as f64 / 1048576.0,
-            vitral_core::alloc::heap_current() as f64 / 1048576.0,
-            vitral_core::alloc::heap_peak() as f64 / 1048576.0,
+            vitral_core::alloc::heap_current() as f64 / 1024.0,
+            vitral_core::alloc::heap_peak() as f64 / 1024.0,
             (self.gfx.as_ref().map(|g| g.gpu.mem.get()).unwrap_or(0)
                 + self.capture.as_ref().map(|c| c.mirror_bytes()).unwrap_or(0)) as f64
                 / 1048576.0,
@@ -763,6 +826,7 @@ impl App {
             self.stats.bg_updates,
             cap.frames,
             cap.relevant,
+            cap.self_skipped,
             self.start.elapsed().as_secs_f64(),
         );
         self.capture = None;
@@ -861,6 +925,17 @@ unsafe fn read_pixel(g: &Gfx, srv: &windows::Win32::Graphics::Direct3D11::ID3D11
         let out = [p[0], p[1], p[2], p[3]];
         g.gpu.context.Unmap(&st, 0);
         Ok(out)
+    }
+}
+
+/// Cor de um pixel da tela (RGB), lida pelo GDI.
+unsafe fn screen_pixel(x: i32, y: i32) -> [u8; 3] {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, x, y).0;
+        ReleaseDC(None, dc);
+        [(c & 0xff) as u8, ((c >> 8) & 0xff) as u8, ((c >> 16) & 0xff) as u8]
     }
 }
 
