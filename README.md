@@ -39,6 +39,31 @@ Opções: `--quality baixo|medio|alto|economia`, `--backend dda|wgc`, `--monitor
 
 Logs em `%APPDATA%\Vitral\logs\`.
 
+## Ilha dinâmica (`vitral.exe`)
+
+Fica no topo do monitor principal, sobre o Vidro Líquido. **Não mexe na barra de tarefas do Windows.**
+
+Abrir:
+
+```powershell
+& "C:\Users\Thiago Oliveira\Documents\Vitral\target\release\vitral.exe"
+```
+
+O que ela faz:
+- **Música** de qualquer player que fale com o Windows (Spotify, YouTube no navegador, Media Player…): capa, nome, progresso, botões anterior/tocar/próxima. Pausas curtas não fecham a ilha.
+- **Letras sincronizadas** (LRCLIB): a linha cantada aparece na ilha. É a única função que usa a internet; desligue no menu do botão direito. As letras ficam guardadas em `%APPDATA%\Vitral\cache\letras`.
+- **Avisos** de volume, brilho (tela do notebook), saída de som/fone (com bateria, se o Bluetooth informar).
+- **Câmera e microfone em uso**: bolinhas na pílula enquanto algum app usa.
+- **Agentes de IA** (Claude Code etc.): veja [docs/AGENTES.md](docs/AGENTES.md).
+- Mouse parado sobre a ilha (ou clique) abre: relógio e data, ou o player completo.
+- Some sozinha em tela cheia e jogos.
+
+Atalhos: `Ctrl+Alt+Shift+I` esconde/mostra, `Ctrl+Alt+Shift+Q` fecha.
+Botão direito: qualidade do vidro, ilha discreta (linha fina quando parada), letras, aparecer nos prints, esconder, sair.
+As escolhas ficam salvas em `%APPDATA%\Vitral\config.ini` (com cópia `config.ini.bak`).
+
+Demonstração para fotos: `vitral.exe --prints --demo aberta|musica|musica-aberta|volume|brilho|fone|agente`.
+
 ## Medir
 
 ```powershell

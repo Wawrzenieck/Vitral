@@ -1,0 +1,47 @@
+# Avisos de agentes de IA na ilha
+
+A ilha mostra quando um agente de IA (Claude Code, Codex, scripts seus…) começa a trabalhar,
+termina ou precisa de você. Qualquer programa pode avisar chamando o `vitral.exe`:
+
+```
+vitral.exe --agente "Nome do agente" trabalhando ["texto"]
+vitral.exe --agente "Nome do agente" pronto ["texto"]
+vitral.exe --agente "Nome do agente" erro ["texto"]
+```
+
+- `trabalhando`: aparece um aviso e um robozinho fica na pílula enquanto o agente trabalha.
+- `pronto` / `erro`: aparece o aviso e o robozinho sai.
+- O texto é opcional (até 200 letras).
+- Se a ilha não estiver aberta, o comando termina sem fazer nada.
+
+## Claude Code
+
+O Claude Code roda comandos em certos momentos ("hooks"). Para ligar os avisos, coloque isto
+no arquivo `C:\Users\<você>\.claude\settings.json` (junte com o que já existir lá). Troque o
+caminho se o `vitral.exe` estiver em outro lugar.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" trabalhando" } ] }
+    ],
+    "Notification": [
+      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"precisa de você\"" } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"terminou\"" } ] }
+    ]
+  }
+}
+```
+
+- **UserPromptSubmit**: você mandou uma mensagem → "trabalhando".
+- **Notification**: o Claude Code está esperando uma resposta ou permissão sua → "precisa de você".
+- **Stop**: terminou de responder → "terminou".
+
+Para testar sem o Claude Code, rode num terminal (PowerShell):
+
+```powershell
+& "C:\Users\Thiago Oliveira\Documents\Vitral\target\release\vitral.exe" --agente "Teste" pronto "funcionou"
+```

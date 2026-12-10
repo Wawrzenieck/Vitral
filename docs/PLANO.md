@@ -116,6 +116,8 @@ CLAUDE.md  BENCHMARKS.md  docs/
 **Ajuste 1 — bandeja do sistema mais cedo:** sem os ícones de Wi-Fi, antivírus, Discord etc., ninguém consegue esconder a barra do Windows no dia a dia. Proponho trazer a bandeja da Fase 10 para a **Fase 2** (ela mora na barra superior). Notificações e badges continuam na Fase 10.
 **Ajuste 2 — base de configurações, idiomas e monitor de consumo desde o começo:** o monitor de consumo é a régua das metas, então ele nasce na Fase 0 (versão simples) e a tela completa fica na Fase 11.
 
+**Ajuste 3 (10/12/2026, pedido do Thiago):** a ilha (Fase 3) veio logo depois da Fase 0, antes do dock e da troca da barra de tarefas, porque o Thiago está usando o PC para trabalhar e não quer a barra do Windows trocada agora. A ilha não esconde nem mexe na barra de tarefas, não reserva espaço na tela e não rouba o foco. As Fases 1 e 2 continuam na fila, na mesma ordem.
+
 | Fase | Entrega | Como provo que funcionou |
 |---|---|---|
 | **Preparação** | Instalar Rust; criar a pasta do projeto, repositório git, `CLAUDE.md` com as regras do seu documento, `BENCHMARKS.md` vazio, `scripts/medir.ps1` | `cargo build` funciona |
