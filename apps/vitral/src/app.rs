@@ -69,6 +69,7 @@ const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
 const CMD_SLIM: usize = 114;
 const CMD_AUTOSTART: usize = 115;
+const CMD_DOCK: usize = 117;
 const CMD_BARS: usize = 116;
 const CMD_OPEN_HOVER: usize = 120;
 const CMD_OPEN_CLICK: usize = 121;
@@ -396,7 +397,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.quality = Quality::Economia;
         }
         // Barra de tarefas: escondida só se o usuário pediu (e nunca no modo de segurança ou em testes).
-        let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("esconder_barra", false);
+        let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", false);
         if want_hidden {
             app.set_taskbar_hidden(true);
         } else if vitral_shell::taskbar::saved().is_some() {
@@ -902,6 +903,16 @@ impl App {
         }
     }
 
+    /// Desliga o dock. Sem dock, a barra do Windows nunca fica escondida.
+    fn turn_off_dock(&mut self) {
+        if self.taskbar_hidden {
+            self.settings.set_bool("esconder_barra", false);
+            self.save_settings();
+            self.set_taskbar_hidden(false);
+        }
+        self.stop_dock();
+    }
+
     fn stop_dock(&mut self) {
         if let Some(mut d) = self.dock.take() {
             log::info!("dock desligado");
@@ -1036,7 +1047,7 @@ impl App {
             dock::Request::TurnOff => {
                 self.settings.set_bool("dock", false);
                 self.save_settings();
-                self.stop_dock();
+                self.turn_off_dock();
             }
         }
     }
@@ -1404,6 +1415,8 @@ impl App {
             let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
             let af = if self.settings.get_bool("abrir_com_windows", true) { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, af, CMD_AUTOSTART, w!("Abrir com o Windows"));
+            let df = if self.dock.is_some() { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, df, CMD_DOCK, w!("Dock (barra de apps embaixo)"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1465,6 +1478,16 @@ impl App {
                 self.island.slim_idle = !self.island.slim_idle;
                 self.settings.set_bool("ilha_discreta", self.island.slim_idle);
                 self.save_settings();
+            }
+            CMD_DOCK => {
+                let on = self.dock.is_none();
+                self.settings.set_bool("dock", on);
+                self.save_settings();
+                if on {
+                    self.start_dock();
+                } else {
+                    self.turn_off_dock();
+                }
             }
             CMD_AUTOSTART => {
                 let on = !self.settings.get_bool("abrir_com_windows", true);

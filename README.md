@@ -65,7 +65,7 @@ O que ela faz:
 - Some sozinha em tela cheia e jogos.
 
 Atalhos: `Ctrl+Alt+Shift+I` esconde/mostra, `Ctrl+Alt+Shift+Q` fecha.
-Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada no topo), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, aparecer nos prints, esconder, sair.
+Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada no topo), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, **dock** (liga/desliga), aparecer nos prints, esconder, sair.
 As escolhas ficam salvas em `%APPDATA%\Vitral\config.ini` (com cópia `config.ini.bak`).
 
 Demonstração para fotos: `vitral.exe --prints --demo aberta|musica|musica-aberta|volume|brilho|fone|agente|temporizador|temporizador-aberta|temporizador-curto|bateria|bateria-fraca|fim-temporizador|notch`.
@@ -81,6 +81,7 @@ Barra de apps de vidro embaixo da tela, junto com a ilha (mesmo programa, `vitra
 - **Botão direito num app**: lista de janelas, nova janela, fixar/tirar do dock, fechar.
 - **Botão direito no dock**: ocultar o dock (nunca / quando uma janela encostar / sempre), tamanho dos ícones, ampliar ao passar o mouse, **esconder a barra de tarefas do Windows**, desligar o dock.
 - Some em tela cheia e jogos.
+- Desligou o dock e quer de volta? Botão direito na **ilha** → "Dock". Sem dock, a barra do Windows nunca fica escondida.
 
 ### Esconder a barra de tarefas do Windows (opcional, desligado por padrão)
 
