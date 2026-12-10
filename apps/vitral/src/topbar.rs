@@ -86,6 +86,10 @@ pub enum Request {
     RuleToggle(HWND),
     /// Apagar todas as regras de janela.
     ClearRules,
+    /// Tecla do microfone, modo jogo ou faixa de FPS mudaram.
+    GameKeys,
+    /// Abrir o navegador rápido.
+    Browser,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1473,6 +1477,10 @@ impl TopBar {
         const C_TASKVIEW: usize = 31;
         const C_MINDOCK: usize = 32;
         const C_AI_N: usize = 40; // 40 + quantidade (1..=5)
+        const C_MIC: usize = 50; // 50..=53 (última = desligada)
+        const C_GAME: usize = 55;
+        const C_FPS: usize = 56;
+        const C_BROWSER: usize = 57;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -1529,6 +1537,22 @@ impl TopBar {
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 let _ = AppendMenuW(sub, MF_STRING, C_TASKVIEW, w!("Criar ou dar nome às áreas de trabalho (Win+Tab)"));
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Janelas"));
+            }
+            if let Ok(sub) = CreatePopupMenu() {
+                let on = settings.get_bool("modo_jogo", true);
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_GAME, w!("Modo jogo: esconder e pausar tudo em tela cheia"));
+                let on = settings.get_bool("faixa_fps", false);
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FPS, w!("Faixa de FPS, CPU e GPU nos jogos (Ctrl+Alt+Shift+F)"));
+                let _ = AppendMenuW(sub, MF_STRING, C_BROWSER, w!("Abrir o navegador rápido (Ctrl+Alt+Shift+B)"));
+                let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                let cur = settings.get("tecla_microfone").unwrap_or(crate::app::MIC_KEYS[0].2).to_string();
+                for (i, (_, _, name)) in crate::app::MIC_KEYS.iter().enumerate() {
+                    let f = if cur == *name { MF_STRING | MF_CHECKED } else { MF_STRING };
+                    let _ = AppendMenuW(sub, f, C_MIC + i, &HSTRING::from(format!("Tecla do microfone: {name}")));
+                }
+                let off = !crate::app::MIC_KEYS.iter().any(|k| k.2 == cur);
+                let _ = AppendMenuW(sub, if off { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MIC + 3, w!("Tecla do microfone: desligada"));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Jogos e microfone"));
             }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
@@ -1609,6 +1633,20 @@ impl TopBar {
                 let _ = settings.save();
             }
             C_SHELF => return Request::ClearShelf,
+            m if (C_MIC..=C_MIC + 3).contains(&m) => {
+                let v = crate::app::MIC_KEYS.get(m - C_MIC).map_or("desligada", |k| k.2);
+                settings.set("tecla_microfone", v);
+                let _ = settings.save();
+                return Request::GameKeys;
+            }
+            C_GAME | C_FPS => {
+                let (key, def) = if cmd == C_GAME { ("modo_jogo", true) } else { ("faixa_fps", false) };
+                let on = !settings.get_bool(key, def);
+                settings.set_bool(key, on);
+                let _ = settings.save();
+                return Request::GameKeys;
+            }
+            C_BROWSER => return Request::Browser,
             C_RULE => return Request::RuleToggle(fg),
             C_RULES_CLEAR => return Request::ClearRules,
             C_TASKVIEW => vitral_shell::vdesk::open_task_view(),

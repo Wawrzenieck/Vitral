@@ -74,6 +74,15 @@ const HK_SEARCH: i32 = 3;
 const HK_TILE: i32 = 10;
 /// Win+Alt+F1..F9: ir para a área de trabalho 1..9.
 const HK_DESK: i32 = 40;
+/// Tecla do microfone (mudo/ligado).
+const HK_MIC: i32 = 4;
+
+/// Teclas possíveis para o microfone: (modificadores, tecla virtual, nome no menu e na config).
+pub const MIC_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, u32, &str); 3] = [
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0), 'M' as u32, "Ctrl+Alt+Shift+M"),
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(0), 0x13, "Pause"),
+    (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(0), 0x91, "Scroll Lock"),
+];
 
 /// Atalhos possíveis da busca rápida (todos com Espaço), na ordem de preferência.
 pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, &str); 4] = [
@@ -467,6 +476,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
+        }
+        if !tests {
+            app.register_mic_key();
+            app.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
         }
         if !tests && app.settings.get_bool("busca_rapida", true) {
             app.search = Some(crate::launcher::SearchData::load());
@@ -1347,6 +1360,32 @@ impl App {
 
     /// Abre ou fecha a busca rápida.
     /// Registra o atalho da busca: o escolhido no menu; se outro programa já usa, o próximo livre.
+    /// Registra (de novo) a tecla do microfone escolhida no menu ("Desligada" = nenhuma).
+    fn register_mic_key(&mut self) {
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), HK_MIC);
+        }
+        let want = self.settings.get("tecla_microfone").unwrap_or(MIC_KEYS[0].2).to_string();
+        let Some((m, vk, name)) = MIC_KEYS.iter().find(|k| k.2 == want) else { return };
+        match unsafe { RegisterHotKey(Some(self.hwnd), HK_MIC, *m | MOD_NOREPEAT, *vk) } {
+            Ok(()) => log::info!("microfone: tecla {name}"),
+            Err(e) => log::warn!("microfone: a tecla {name} já é de outro programa ({e})"),
+        }
+    }
+
+    /// Liga/desliga o mudo do microfone e avisa na ilha.
+    fn toggle_mic(&mut self) {
+        match vitral_system::mic::toggle() {
+            Some((muted, name)) => {
+                log::info!("microfone {}: {name}", if muted { "mudo" } else { "ligado" });
+                self.island.mic_muted = muted;
+                self.island.show_popup(Popup::Mic { muted, name }, Instant::now());
+                self.dirty = true;
+            }
+            None => log::warn!("microfone: nenhum microfone encontrado"),
+        }
+    }
+
     fn register_search_key(&mut self) {
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), HK_SEARCH);
@@ -1620,6 +1659,11 @@ impl App {
                 }
             }
             topbar::Request::WindowKeys => self.apply_window_keys(),
+            topbar::Request::GameKeys => {
+                self.register_mic_key();
+                self.check_fullscreen();
+            }
+            topbar::Request::Browser => log::info!("navegador rápido: ainda não"),
             topbar::Request::RuleToggle(h) => {
                 if let Some((name, on)) = self.rules.toggle(h) {
                     let text = if on { "Vai abrir sempre neste lugar".to_string() } else { "Regra apagada".to_string() };
@@ -2024,6 +2068,10 @@ impl App {
             "bateria" => self.island.show_popup(Popup::Battery { percent: 76, charging: true, low: false }, now),
             "bateria-fraca" => self.island.show_popup(Popup::Battery { percent: 9, charging: false, low: true }, now),
             "fim-temporizador" => self.island.show_popup(Popup::TimerDone { minutes: 25 }, now),
+            "microfone-mudo" => {
+                self.island.mic_muted = true;
+                self.island.show_popup(Popup::Mic { muted: true, name: "Microfone USB".into() }, now);
+            }
             "notch" => {
                 self.island.notch = true;
             }
@@ -2688,6 +2736,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(false),
+                    HK_MIC => a.toggle_mic(),
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
                         a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);
@@ -2855,6 +2904,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let st = p.state();
                     a.island.camera = st.camera.is_some();
                     a.island.mic = st.mic.is_some();
+                    a.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
                     a.dirty = true;
                 }
                 LRESULT(0)

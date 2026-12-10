@@ -106,6 +106,7 @@ pub mod glyph {
     pub const MUTE: &str = "\u{E74F}";
     pub const CAMERA: &str = "\u{E722}";
     pub const MIC: &str = "\u{E720}";
+    pub const MIC_OFF: &str = "\u{EC54}";
     pub const HEADPHONE: &str = "\u{E7F6}";
     pub const ROBOT: &str = "\u{E99A}";
     pub const CHECK: &str = "\u{E73E}";

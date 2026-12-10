@@ -455,7 +455,9 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
     if island.camera {
         put(glyph::CAMERA, (0.45, 0.85, 0.55));
     }
-    if island.mic {
+    if island.mic_muted {
+        put(glyph::MIC_OFF, (1.0, 0.42, 0.38));
+    } else if island.mic {
         put(glyph::MIC, (1.0, 0.70, 0.30));
     }
     if island.agent_busy {
@@ -545,6 +547,24 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
             let mx = tx + tw;
             if mx < right {
                 text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{next} · {minutes} min"), rect(mx, y0, right - mx, h));
+            }
+        }
+        Popup::Mic { muted, name } => {
+            if *muted {
+                c.color(1.0, 0.42, 0.38, 1.0);
+            } else {
+                c.color(0.55, 0.9, 0.6, 1.0);
+            }
+            let g = if *muted { glyph::MIC_OFF } else { glyph::MIC };
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            let tw = c.s(118.0).min(right - tx);
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, if *muted { "Microfone mudo" } else { "Microfone ligado" }, rect(tx, y0, tw, h));
+            c.white(0.6);
+            if tx + tw < right {
+                text::draw(c.d2d, &c.fonts.body, c.brush, name, rect(tx + tw, y0, right - tx - tw, h));
             }
         }
         Popup::Reminder { text: msg } => {

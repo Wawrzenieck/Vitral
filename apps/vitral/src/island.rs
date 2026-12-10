@@ -38,6 +38,8 @@ pub enum Popup {
     Pomodoro { ended: &'static str, next: &'static str, minutes: u32 },
     /// Lembrete na hora marcada.
     Reminder { text: String },
+    /// A tecla do microfone ligou ou desligou o mudo.
+    Mic { muted: bool, name: String },
 }
 
 impl Popup {
@@ -52,6 +54,7 @@ impl Popup {
             Popup::TimerDone { .. } => Duration::from_millis(8000),
             Popup::Pomodoro { .. } => Duration::from_millis(6000),
             Popup::Reminder { .. } => Duration::from_millis(12000),
+            Popup::Mic { .. } => Duration::from_millis(1800),
         }
     }
 }
@@ -92,6 +95,8 @@ pub struct Island {
     /// Câmera/microfone em uso (mostra indicador na pílula).
     pub camera: bool,
     pub mic: bool,
+    /// O microfone está mudo (pela tecla do microfone ou pelo Windows).
+    pub mic_muted: bool,
     /// Quando o mouse saiu da ilha aberta (para a folga antes de fechar).
     left_at: Option<Instant>,
     /// Abre só com clique (senão, também ao parar o mouse em cima).
@@ -151,6 +156,7 @@ impl Island {
             agents_shown: 0,
             camera: false,
             mic: false,
+            mic_muted: false,
             left_at: None,
             open_on_click_only: false,
             clicked: false,
@@ -177,7 +183,7 @@ impl Island {
 
     /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música).
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + self.mic as u32 + self.agent_busy as u32 + (self.timer.is_some() && self.has_media) as u32
+        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agent_busy as u32 + (self.timer.is_some() && self.has_media) as u32
     }
 
     /// Atualiza a música. Pausas curtas não fecham a ilha compacta.
