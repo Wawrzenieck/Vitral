@@ -389,7 +389,17 @@ impl TextEdit {
 pub(crate) fn copy(hwnd: HWND, s: &str) {
     let wide: Vec<u16> = s.replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        // Outro programa pode estar com a área aberta por um instante: tenta algumas vezes.
+        let mut ok = false;
+        for _ in 0..6 {
+            if OpenClipboard(Some(hwnd)).is_ok() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        if !ok {
+            log::warn!("não deu para copiar: a área de transferência está ocupada");
             return;
         }
         let _ = EmptyClipboard();

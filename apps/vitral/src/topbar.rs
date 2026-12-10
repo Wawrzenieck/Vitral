@@ -1,4 +1,4 @@
-//! Barra superior: botão Iniciar, app em uso, áreas de trabalho, bandeja, rede, som,
+﻿//! Barra superior: botão Iniciar, app em uso, áreas de trabalho, bandeja, rede, som,
 //! bateria, CPU/memória (opcional), data e hora. Painel de controles e calendário.
 //!
 //! A barra reserva o espaço no topo da tela (janelas maximizadas param embaixo dela).
@@ -61,6 +61,7 @@ enum Hit {
     Focus,
     Ai,
     Dev,
+    Search,
 }
 
 /// O que a barra pediu para a ilha fazer.
@@ -71,6 +72,8 @@ pub enum Request {
     Pomodoro,
     /// Os lembretes mudaram (reprogramar o aviso).
     Reminders,
+    /// Abrir a busca rápida.
+    Search,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -730,6 +733,13 @@ impl TopBar {
                 c.fill_round(sr(c, rect(x + 9.0 + dx * 6.5, cy - 6.0 + dy * 6.5, 5.5, 5.5)), c.s(1.4));
             }
             hits.push((Hit::Start, r));
+            x += 32.0;
+            // Busca rápida.
+            let r = rect(x, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Search);
+            c.white(0.9);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
+            hits.push((Hit::Search, r));
             x += 36.0;
             c.white(0.95);
             name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
@@ -1172,6 +1182,7 @@ impl TopBar {
                     }
                     Some((h, r)) if msg == WM_LBUTTONUP => match h {
                         Hit::Start => vitral_shell::vdesk::open_start(),
+                        Hit::Search => req = Request::Search,
                         Hit::Desk(i) => {
                             if let Some((_, cur)) = self.desks {
                                 vitral_shell::vdesk::switch(i as i32 - cur as i32);
@@ -1610,7 +1621,7 @@ impl TopBar {
 /// Junta os itens da barra em grupos (cápsulas de vidro soltas).
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Search | Hit::Desk(_) => 0,
         Hit::Tray(_) => 1,
         Hit::Clock => 3,
         _ => 2,

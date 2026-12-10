@@ -4,9 +4,13 @@
 
 pub mod agenthooks;
 pub mod aiusage;
+pub mod calc;
+pub mod clips;
 pub mod ics;
 pub mod json;
 pub mod pomodoro;
+pub mod projects;
+pub mod search;
 pub mod store;
 pub mod time;
 pub mod weather;

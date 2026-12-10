@@ -15,6 +15,13 @@ do `PLANO.md`; cada item segue as mesmas metas de RAM/CPU (módulo desligado = 0
 - **PC não dorme sozinho com agente trabalhando** (a tela pode apagar; agente esquecido sai em 3 h).
 - **Servidores abertos na barra** (`</> N`): porta e programa, com Abrir, Copiar endereço e Parar.
 
+- **Busca rápida** (Alt+Shift+Espaço, ou a lupa da barra; Alt+Espaço quando estiver livre):
+  apps, projetos recentes (do Claude Code, Codex e editores, com ramo e mudanças do git), prompts
+  prontos, histórico do que foi copiado (reconhece código, erro e link), contas, configurações e
+  pesquisa na web. Projeto: Enter abre no editor, Shift+Enter terminal, Alt+Enter Claude Code,
+  Ctrl+Enter pasta. Copiados e prompts: Enter cola na janela de antes.
+- **Recortar a tela para a IA** (na busca): a ilha avisa quando a imagem está pronta para colar.
+
 ## Próximos (em ordem)
 1. **Uso do Claude**: consultar o uso do plano com o login do Claude Code já salvo no PC.
    Precisa da autorização do Thiago (usa a internet e um login dele). Liga/desliga no menu.

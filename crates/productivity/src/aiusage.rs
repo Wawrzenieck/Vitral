@@ -266,7 +266,7 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// Os `n` arquivos .jsonl mais novos, olhando as pastas de data da mais recente para trás.
-fn newest_files(dir: &Path, n: usize) -> Vec<PathBuf> {
+pub fn newest_files(dir: &Path, n: usize) -> Vec<PathBuf> {
     fn subdirs(d: &Path) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         v.sort();

@@ -168,3 +168,7 @@ uso das IAs, servidores abertos), parado:
   do Windows a cada 10 s, também num thread curto. Nada fica rodando entre as leituras.
 - A pergunta ao Windows sobre tela cheia/jogo agora é feita num thread à parte: ela chegava a prender a
   interface por 7–9 s.
+
+- Com a **busca rápida** (Fase 5, primeira parte) ligada e fechada: 23,3 MB, 0,04% CPU (2 min).
+  O aumento de ~2 MB vem do histórico de cópias (até 40 textos) e da lista de apps guardada depois
+  da primeira busca. A janela da busca só existe enquanto está aberta.

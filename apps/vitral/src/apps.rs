@@ -571,3 +571,39 @@ mod tests {
         assert_eq!(stem("C:\\x\\Google Chrome.lnk"), "Google Chrome");
     }
 }
+
+/// Todos os apps do menu Iniciar (programas e apps da loja): (nome, ID para `shell:AppsFolder\<ID>`).
+/// Chamar num thread com COM iniciado.
+pub fn all_apps() -> Vec<(String, String)> {
+    use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, SIGDN_PARENTRELATIVEPARSING};
+    let mut out = Vec::new();
+    let Some(folder) = shell_item("shell:AppsFolder") else { return out };
+    unsafe {
+        let Ok(en) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut items = [None];
+            let mut got = 0u32;
+            if en.Next(&mut items, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let Some(it) = items[0].take() else { break };
+            let get = |k| -> Option<String> {
+                let p = it.GetDisplayName(k).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s.filter(|s| !s.is_empty())
+            };
+            let (Some(name), Some(id)) = (get(SIGDN_NORMALDISPLAY), get(SIGDN_PARENTRELATIVEPARSING)) else { continue };
+            let low = name.to_lowercase();
+            // Desinstaladores, leia-me e links da web não são apps.
+            if ["uninstall", "desinstal", "readme", "leia-me", "release notes"].iter().any(|w| low.contains(w)) || id.starts_with("http") {
+                continue;
+            }
+            out.push((name, id));
+            if out.len() >= 2000 {
+                break;
+            }
+        }
+    }
+    out
+}

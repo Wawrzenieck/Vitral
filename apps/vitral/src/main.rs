@@ -12,6 +12,7 @@ mod dock;
 mod draw;
 mod glasswin;
 mod island;
+mod launcher;
 mod options;
 mod player;
 mod preview;

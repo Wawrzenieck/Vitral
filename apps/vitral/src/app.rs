@@ -69,6 +69,9 @@ const TIMER_PROD: usize = 7;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
+const HK_SEARCH: i32 = 3;
+/// Cola na janela de antes, logo depois de a busca fechar.
+const TIMER_PASTE: usize = 9;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -171,6 +174,14 @@ pub struct App {
     dock: Option<Dock>,
     /// Barra superior (None = desligada).
     topbar: Option<TopBar>,
+    /// Busca rápida aberta (Alt+Espaço); fechada = None.
+    launcher: Option<crate::launcher::Launcher>,
+    /// Histórico de cópias, prompts e listas da busca (None = busca desligada).
+    search: Option<crate::launcher::SearchData>,
+    /// Atalho que abriu a busca (o primeiro livre).
+    search_key: &'static str,
+    /// Colar nesta janela assim que ela estiver na frente (tentativas restantes).
+    paste_to: Option<(HWND, u8)>,
     want_bar: bool,
     /// Ícones da bandeja (só com a barra superior ligada).
     tray: Option<Box<Tray>>,
@@ -336,6 +347,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             menu_open: false,
             dock: None,
             topbar: None,
+            launcher: None,
+            search: None,
+            search_key: "",
+            paste_to: None,
             want_bar: false,
             tray: None,
             prod: None,
@@ -419,6 +434,27 @@ pub fn run(opts: Options, start: Instant) -> i32 {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
         }
+        if !tests && app.settings.get_bool("busca_rapida", true) {
+            app.search = Some(crate::launcher::SearchData::load());
+            // Alt+Espaço; se outro programa já usa, a próxima livre.
+            let combos = [
+                (MOD_ALT, "Alt+Espaço"),
+                (MOD_ALT | MOD_SHIFT, "Alt+Shift+Espaço"),
+                (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+Espaço"),
+                (MOD_CONTROL | MOD_SHIFT, "Ctrl+Shift+Espaço"),
+            ];
+            let got = combos.iter().find(|(m, _)| RegisterHotKey(Some(hwnd), HK_SEARCH, *m | MOD_NOREPEAT, 0x20).is_ok());
+            match got {
+                Some((_, name)) => {
+                    log::info!("busca rápida: {name}");
+                    app.search_key = name;
+                }
+                None => log::warn!("busca rápida: todos os atalhos já são de outros programas (use o botão da barra)"),
+            }
+            if app.settings.get_bool("historico_copias", true) {
+                let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(hwnd);
+            }
+        }
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         if let Some(s) = app.opts.quit_after {
             let _ = SetTimer(Some(hwnd), TIMER_QUIT, (s * 1000.0) as u32, None);
@@ -475,6 +511,7 @@ enum Owner {
     Island,
     Dock,
     Bar,
+    Launcher,
 }
 
 enum Action {
@@ -516,6 +553,9 @@ fn main_loop() -> i32 {
                             let _ = WaitForSingleObjectEx(b.waitable(), 100, true);
                         }
                         app.bar_frame();
+                    }
+                    if app.launcher.as_ref().is_some_and(|l| l.dirty) {
+                        app.launcher_frame();
                     }
                 }
                 Action::WaitMs(ms) => {
@@ -637,7 +677,7 @@ impl App {
         self.want_island = matches!(island, Action::Render);
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
-        if self.want_island || self.want_dock || self.want_bar {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1052,6 +1092,10 @@ impl App {
             b.regions(&mut r);
         }
         owner.resize(r.len(), Owner::Bar);
+        if let Some(l) = &self.launcher {
+            r.push(l.win.rect);
+        }
+        owner.resize(r.len(), Owner::Launcher);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -1255,6 +1299,60 @@ impl App {
         self.sync_regions();
     }
 
+    /// Abre ou fecha a busca rápida.
+    fn toggle_launcher(&mut self) {
+        if self.launcher.take().is_some() {
+            self.sync_regions();
+            return;
+        }
+        let (Some(g), Some(d)) = (&self.gfx, &mut self.search) else { return };
+        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints) {
+            Ok(l) => self.launcher = Some(l),
+            Err(e) => log::warn!("busca rápida: não abriu ({e})"),
+        }
+        self.sync_regions();
+    }
+
+    fn handle_launcher(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let (Some(l), Some(d)) = (&mut self.launcher, &mut self.search) else { return None };
+        let (r, close, after) = l.handle(msg, wp, lp, d);
+        if close {
+            // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
+            // a busca pela metade.
+            drop(self.launcher.take());
+            self.sync_regions();
+            if let crate::launcher::After::Paste(prev) = after {
+                unsafe {
+                    let _ = SetForegroundWindow(prev);
+                    self.paste_to = Some((prev, 8));
+                    let _ = SetTimer(Some(self.hwnd), TIMER_PASTE, 60, None);
+                }
+            }
+        }
+        r
+    }
+
+    fn launcher_frame(&mut self) {
+        let (Some(l), Some(g), Some(d)) = (&mut self.launcher, &self.gfx, &self.search) else { return };
+        if let Err(e) = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d) {
+            log::warn!("busca rápida: erro ao desenhar ({e})");
+            drop(self.launcher.take());
+        }
+        self.sync_regions();
+    }
+
+    /// Algo foi copiado: guarda no histórico; imagem depois de "recortar a tela" avisa na ilha.
+    fn on_clipboard(&mut self) {
+        let Some(d) = &mut self.search else { return };
+        if let Some(t) = crate::launcher::read_clipboard_text(self.hwnd) {
+            d.history.push(&t);
+        } else if d.snip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) && crate::launcher::clipboard_has_image() {
+            d.snip_at = None;
+            self.island.show_popup(Popup::Agent { name: "Recorte".into(), working: false, text: "pronto: cole na IA com Ctrl+V".into() }, Instant::now());
+            self.dirty = true;
+        }
+    }
+
     fn on_bar_request(&mut self, req: topbar::Request) {
         match req {
             topbar::Request::TurnOff => {
@@ -1263,6 +1361,7 @@ impl App {
                 self.stop_topbar();
             }
             topbar::Request::Pomodoro => self.sync_pomodoro(),
+            topbar::Request::Search => self.toggle_launcher(),
             topbar::Request::Reminders => {
                 if let Some(p) = &mut self.prod {
                     p.save_store();
@@ -2094,7 +2193,16 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             if let Some(b) = &mut a.topbar {
                 b.dirty = true;
             }
+            if let Some(l) = &mut a.launcher {
+                l.dirty = true;
+            }
             return LRESULT(0);
+        }
+        if a.launcher.as_ref().is_some_and(|l| l.hwnd() == hwnd) {
+            if let Some(r) = a.handle_launcher(msg, wp, lp) {
+                return r;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         if let Some(d) = a.dock.as_mut() {
             if d.preview_hwnd() == Some(hwnd) {
@@ -2251,6 +2359,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 as i32 {
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
+                    HK_SEARCH => a.toggle_launcher(),
                     _ => {}
                 }
                 LRESULT(0)
@@ -2323,6 +2432,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_PROD => a.check_reminders(),
+                    TIMER_PASTE => match a.paste_to {
+                        Some((target, tries)) if GetForegroundWindow() != target && tries > 0 => {
+                            let _ = SetForegroundWindow(target);
+                            a.paste_to = Some((target, tries - 1));
+                        }
+                        Some((target, _)) => {
+                            let _ = KillTimer(Some(hwnd), TIMER_PASTE);
+                            a.paste_to = None;
+                            if GetForegroundWindow() == target {
+                                crate::launcher::send_paste();
+                            } else {
+                                log::info!("busca: a janela de antes não voltou para a frente; o texto ficou copiado");
+                            }
+                        }
+                        None => {
+                            let _ = KillTimer(Some(hwnd), TIMER_PASTE);
+                        }
+                    },
                     TIMER_STARTED_OK => {
                         let _ = KillTimer(Some(hwnd), TIMER_STARTED_OK);
                         started_ok();
@@ -2400,12 +2527,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let (true, Some(b)) = (bar, &mut a.topbar) {
                     b.mark_bg_dirty();
                 }
+                if let (true, Some(l)) = (hit(Owner::Launcher), &mut a.launcher) {
+                    l.win.bg_dirty = true;
+                    l.dirty = true;
+                }
                 LRESULT(0)
             }
             m if m == traymod::WM_APP_TRAY => {
                 if let Some(b) = &mut a.topbar {
                     b.dirty = true;
                 }
+                LRESULT(0)
+            }
+            m if m == crate::launcher::WM_APP_SEARCH_DATA => {
+                if let (Some(l), Some(d)) = (&mut a.launcher, &a.search) {
+                    l.rebuild_keep(d);
+                }
+                LRESULT(0)
+            }
+            WM_CLIPBOARDUPDATE => {
+                a.on_clipboard();
                 LRESULT(0)
             }
             m if m == crate::prod::WM_APP_PROD => {
