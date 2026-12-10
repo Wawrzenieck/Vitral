@@ -72,3 +72,31 @@ música do navegador, letras ligadas, volume/câmera/microfone/brilho acompanhad
 - Primeiro quadro na tela em 0,26–0,37 s. Executável `vitral.exe` em release: 510 KB.
 - Meta do núcleo (dock + barra + ilha) é ≤ 40 MB: a ilha sozinha usa ~17 MB.
 - A única função que usa a internet é a das letras (LRCLIB); desligável no menu.
+
+### Correção do travamento com o YouTube Music (10/12/2026)
+
+**O que acontecia:** ao abrir uma música com vídeo, a ilha congelava para sempre (processador em 0%).
+A cópia da tela (Desktop Duplication, numa thread separada) e o desenho da ilha usam o mesmo dispositivo
+de vídeo e pegavam as travas internas do DXGI e do D3D em ordem trocada → as duas threads esperavam uma
+pela outra. Confirmado lendo a pilha das threads do processo travado.
+
+**Correção:**
+- A captura agora pega a trava do D3D antes de chamar o DXGI (mesma ordem do desenho). Vale também para o
+  `glass-lab` e para a captura do Windows 11 (WGC).
+- Toda conversa com o player do Windows (dados da música, capa, comandos) tem limite de 3 s. Se a parte da
+  música ficar presa mais de 8 s, ela é trocada por uma nova sozinha.
+- Vigia da interface: avisa no log se ela ficar presa mais de 4 s; passou de 15 s, a ilha se reinicia
+  sozinha (no máximo 3 vezes por sessão). Testado com uma trava forçada: voltou em 0,3 s.
+- O YouTube Music manda o álbum um instante depois do título; isso contava como música nova (log e letra
+  em dobro). Agora só título + artista contam.
+
+| Cenário (`medir.ps1`) | RAM privada (média / pico / final) | CPU média | CPU pico | Threads |
+|---|---|---|---|---|
+| YouTube Music trocando de música a cada 20 s, 10 min (~30 trocas, nenhuma trava) | 18,8 / 19,6 / 18,9 MB | 0,21% | 2,38% | 39 |
+| Comparação, música pausada, 3 min — versão **antiga** | 15,6 / 16,2 / 16,0 MB | 0,04% | 0,80% | 25 |
+| Comparação, música pausada, 3 min — versão **nova** | 13,7 / 16,1 / 16,1 MB | 0,08% | 0,81% | 32 |
+
+- Nas mesmas condições a correção não aumentou a memória (16,0 → 16,1 MB no fim, dentro da variação).
+- Com música trocando o tempo todo a ilha fica em ~19 MB e 0,2% de CPU (capa, letra e animação a cada troca).
+- Testes de trava forçada: `VITRAL_TESTE=musica` (a parte da música trava 30 s) e
+  `VITRAL_TESTE=interface` (a interface trava 30 s).

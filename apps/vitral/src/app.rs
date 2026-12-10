@@ -4,6 +4,7 @@
 //! sem reservar espaço na tela e sem roubar o foco. A região da janela
 //! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
 
+use crate::watchdog;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -104,7 +105,8 @@ pub struct App {
     lyrics_req: Option<vitral_lyrics::Request>,
     lyrics_seq: usize,
     /// Música para a qual a letra já foi pedida (título, artista, álbum).
-    lyrics_for: Option<(String, String, String)>,
+    /// Música (título, artista) cuja letra já foi pedida.
+    lyrics_for: Option<(String, String)>,
     media_art: Option<Arc<Artwork>>,
     cursor: Option<(f32, f32)>,
     tracking: bool,
@@ -297,6 +299,7 @@ fn main_loop() -> i32 {
     let mut msg = MSG::default();
     loop {
         unsafe {
+            watchdog::busy(watchdog::Ui::Messages);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return app().map(|a| a.finish()).unwrap_or(0);
@@ -307,15 +310,18 @@ fn main_loop() -> i32 {
             let Some(app) = app() else { return 1 };
             match app.next_action(Instant::now()) {
                 Action::Render => {
+                    watchdog::busy(watchdog::Ui::Drawing);
                     if let Some(g) = &app.gfx {
                         let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
                     }
                     app.frame();
                 }
                 Action::WaitMs(ms) => {
+                    watchdog::idle();
                     MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
                 Action::Idle => {
+                    watchdog::idle();
                     MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
             }
@@ -512,6 +518,7 @@ impl App {
         if g.art.as_ref().map(|(k, _)| *k) != art_key {
             g.art = None;
             if let (Some(a), Some(k)) = (&self.media_art, art_key) {
+                watchdog::busy(watchdog::Ui::Cover);
                 match unsafe { create_bitmap(&g.gpu, a) } {
                     Ok(b) => g.art = Some((k, b)),
                     Err(e) => log::warn!("capa: não deu para criar o bitmap: {e}"),
@@ -597,6 +604,7 @@ impl App {
     }
 
     fn check_fullscreen(&mut self) {
+        watchdog::busy(watchdog::Ui::Fullscreen);
         let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
         if fs != self.hidden_fullscreen {
             log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
@@ -641,6 +649,7 @@ impl App {
     }
 
     fn on_media(&mut self) {
+        watchdog::busy(watchdog::Ui::Music);
         let Some(m) = &self.media else { return };
         let (info, art, _) = m.snapshot();
         let has = info.as_ref().is_some_and(|i| !(i.title.is_empty() && i.artist.is_empty()));
@@ -654,7 +663,7 @@ impl App {
 
     /// Pede a letra quando a música muda (se as letras estiverem ligadas).
     fn request_lyrics(&mut self) {
-        let key = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone(), i.album.clone()));
+        let key = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone()));
         if key == self.lyrics_for {
             return;
         }
@@ -673,6 +682,7 @@ impl App {
     }
 
     fn on_lyrics(&mut self, id: usize) {
+        watchdog::busy(watchdog::Ui::Lyrics);
         let Some(req) = &self.lyrics_req else { return };
         if req.id != id {
             return;
@@ -773,7 +783,7 @@ impl App {
                 self.lyrics = Some(Arc::new(Lyrics::parse(
                     "[00:58.00] A luz atravessa a janela\n[01:03.00] e pinta a parede de azul\n[01:09.00] o café esfria na mesa\n",
                 )));
-                self.lyrics_for = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone(), i.album.clone()));
+                self.lyrics_for = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone()));
                 self.island.has_lyrics = true;
                 self.island.set_media(true, true, Instant::now());
                 if what == "musica-aberta" {
@@ -796,6 +806,7 @@ impl App {
     }
 
     fn show_menu(&mut self) {
+        watchdog::busy(watchdog::Ui::Menu);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let Ok(sub) = CreatePopupMenu() else { return };
@@ -1054,7 +1065,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_TIMER => {
                 match wp.0 {
-                    TIMER_FULLSCREEN => a.check_fullscreen(),
+                    TIMER_FULLSCREEN => {
+                        a.check_fullscreen();
+                        watchdog::test_hang();
+                        // Vigia da música: se travou, troca a thread e relê.
+                        if a.media.as_mut().is_some_and(|m| m.check()) {
+                            a.on_media();
+                        }
+                    }
                     TIMER_CLOCK => a.dirty = true,
                     TIMER_QUIT => PostQuitMessage(0),
                     _ => {}
@@ -1081,6 +1099,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             m if m == WM_APP_AUDIO_DEVICE => {
+                watchdog::busy(watchdog::Ui::Sound);
                 if let Some(v) = &mut a.volume {
                     v.reattach();
                     if let Some(d) = v.device() {

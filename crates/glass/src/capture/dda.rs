@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows_core::Interface;
-use vitral_render::{Gpu, SendCom};
+use vitral_render::{DeviceLock, Gpu, SendCom};
 
 use super::{MirrorMapping, Rotation, Shared, create_mirror};
 
@@ -86,7 +86,11 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
     while !shared.stop.load(Relaxed) {
         let Some(d) = dupl.as_ref() else {
             std::thread::sleep(Duration::from_millis(500));
-            match unsafe { ctx.output.0.DuplicateOutput(&ctx.device.0) } {
+            let recreated = {
+                let _lock = DeviceLock::new(&ctx.device.0);
+                unsafe { ctx.output.0.DuplicateOutput(&ctx.device.0) }
+            };
+            match recreated {
                 Ok(nd) => {
                     log::info!("DDA: duplicação recriada");
                     dupl = Some(nd);
@@ -99,11 +103,14 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
 
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
+        // Trava do D3D primeiro, sempre (ver `DeviceLock`); solta antes de dormir.
+        let lock = DeviceLock::new(&ctx.device.0);
         match unsafe { d.AcquireNextFrame(0, &mut info, &mut res) } {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                 // Espera fora da trava da placa: AcquireNextFrame com tempo de espera
                 // segura a trava do dispositivo e deixa a thread da interface parada.
+                drop(lock);
                 std::thread::sleep(Duration::from_millis(POLL_MS));
                 continue;
             }
@@ -203,6 +210,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             let _ = d.ReleaseFrame();
         }
         drop(res);
+        drop(lock);
 
         match relevant {
             Ok(true) => shared.notify(),

@@ -11,13 +11,14 @@ mod island;
 mod options;
 mod sys;
 mod text;
+mod watchdog;
 
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA};
 use windows_core::w;
@@ -72,8 +73,16 @@ fn main() {
     // Uma ilha só por usuário.
     let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\VitralIsland")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        log::info!("o Vitral já está aberto; saindo");
-        return;
+        // Reinício automático: a ilha antiga está terminando; espera ela soltar a trava.
+        let took = opts.restart > 0
+            && _mutex.as_ref().is_ok_and(|m| {
+                let r = unsafe { WaitForSingleObject(*m, 10_000) };
+                r == WAIT_OBJECT_0 || r == WAIT_ABANDONED
+            });
+        if !took {
+            log::info!("o Vitral já está aberto; saindo");
+            return;
+        }
     }
 
     let v = vitral_core::winver::get();
@@ -82,6 +91,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    watchdog::start(opts.restart);
     let code = app::run(opts, start);
     log::logger().flush();
     std::process::exit(code);

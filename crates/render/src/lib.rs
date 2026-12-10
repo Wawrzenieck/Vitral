@@ -6,7 +6,7 @@
 mod gpu;
 mod surface;
 
-pub use gpu::{Gpu, GpuMemory, SendCom};
+pub use gpu::{DeviceLock, Gpu, GpuMemory, SendCom};
 pub use surface::Surface;
 
 /// Converte texto Rust em UTF-16 para as APIs do Windows.

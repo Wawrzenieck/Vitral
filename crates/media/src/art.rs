@@ -17,8 +17,10 @@ pub struct Artwork {
     pub accent: [f32; 3],
 }
 
-pub fn load(r: &IRandomAccessStreamReference) -> windows_core::Result<Artwork> {
-    let stream = r.OpenReadAsync()?.join()?;
+pub fn load(r: &IRandomAccessStreamReference, stage: &dyn Fn(crate::Stage)) -> windows_core::Result<Artwork> {
+    stage(crate::Stage::ArtOpen);
+    let stream = crate::wait(r.OpenReadAsync()?, crate::STEP_TIMEOUT)?;
+    stage(crate::Stage::ArtDecode);
     unsafe {
         let istream: IStream = CreateStreamOverRandomAccessStream(&stream)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;

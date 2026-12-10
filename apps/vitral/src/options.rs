@@ -21,6 +21,8 @@ pub struct Options {
     pub demo: Option<String>,
     /// (nome, estado, texto) quando chamado como aviso de agente.
     pub agent: Option<(String, String, String)>,
+    /// Quantas vezes a ilha já se reiniciou sozinha nesta sessão (`--reinicio N`).
+    pub restart: u32,
 }
 
 impl Options {
@@ -54,6 +56,7 @@ impl Options {
                 "--quit-after" => o.quit_after = next(&mut i).and_then(|s| s.parse().ok()),
                 "--prints" => o.prints = true,
                 "--demo" => o.demo = next(&mut i),
+                "--reinicio" => o.restart = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(1),
                 "--agente" => {
                     let name = next(&mut i).unwrap_or_else(|| "Agente".into());
                     let state = next(&mut i).unwrap_or_else(|| "pronto".into());

@@ -79,6 +79,8 @@ impl WgcCapture {
                 // Captura os embrulhos inteiros (Send), não os campos internos.
                 let (device, context, d3d_for_recreate) = (&device, &context, &d3d_for_recreate);
                 let Some(pool) = pool.as_ref() else { return Ok(()) };
+                // Trava do D3D antes de mexer na captura (ver `DeviceLock`).
+                let _lock = vitral_render::DeviceLock::new(&device.0);
                 let frame = match pool.TryGetNextFrame() {
                     Ok(f) => f,
                     Err(_) => return Ok(()),

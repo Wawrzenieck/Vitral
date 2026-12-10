@@ -28,6 +28,32 @@ pub struct SendCom<T>(pub T);
 unsafe impl<T> Send for SendCom<T> {}
 unsafe impl<T> Sync for SendCom<T> {}
 
+/// Trava do dispositivo D3D11 (a mesma que a proteção multithread usa em cada chamada).
+///
+/// Quem usa a captura de tela (DXGI Desktop Duplication / WGC) numa thread separada
+/// precisa segurar esta trava **antes** de chamar a captura: por dentro, a captura pega
+/// primeiro a trava do DXGI e depois a do D3D, enquanto o desenho (Present) pega na ordem
+/// contrária. Com as duas ordens ao mesmo tempo o programa trava para sempre.
+pub struct DeviceLock(Option<ID3D11Multithread>);
+
+impl DeviceLock {
+    pub fn new(device: &ID3D11Device) -> Self {
+        let mt = device.cast::<ID3D11Multithread>().ok();
+        if let Some(m) = &mt {
+            unsafe { m.Enter() };
+        }
+        Self(mt)
+    }
+}
+
+impl Drop for DeviceLock {
+    fn drop(&mut self) {
+        if let Some(m) = &self.0 {
+            unsafe { m.Leave() };
+        }
+    }
+}
+
 /// Contabilidade das texturas que nós criamos (para o monitor de consumo).
 #[derive(Default)]
 pub struct GpuMemory {

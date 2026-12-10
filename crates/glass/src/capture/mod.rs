@@ -294,7 +294,10 @@ impl Drop for Capture {
             Backend::Dda(d) => d.stop(),
             Backend::Wgc(w) => w.stop(),
         }
-        *self.shared.mirror.lock().unwrap() = None;
+        // Tira o espelho da trava antes de soltá-lo: soltar textura pega a trava do D3D,
+        // e a ordem tem de ser sempre D3D → espelho (nunca o contrário).
+        let old = self.shared.mirror.lock().unwrap().take();
+        drop(old);
         log::info!("captura parada: {}", self.kind.label());
     }
 }
