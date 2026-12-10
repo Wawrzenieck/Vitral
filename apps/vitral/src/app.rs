@@ -86,6 +86,8 @@ pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MO
 const TIMER_PASTE: usize = 9;
 /// Janelas novas esperando a regra de posição (um instante depois de aparecerem).
 const TIMER_RULES: usize = 10;
+/// Copiar da bandeja do Explorer os ícones de quem não respondeu ao aviso.
+const TIMER_TRAY_IMPORT: usize = 11;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -1316,6 +1318,10 @@ impl App {
                 t.broadcast(self.msg_taskbar_created);
                 log::info!("bandeja: recebendo os ícones dos programas");
                 self.tray = Some(t);
+                // Quem não respondeu ao aviso: copia da bandeja do Explorer daqui a pouco.
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_TRAY_IMPORT, 2000, None);
+                }
             }
             Err(e) => log::warn!("bandeja indisponível: {e}"),
         }
@@ -2755,6 +2761,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_PROD => a.check_reminders(),
+                    TIMER_TRAY_IMPORT => {
+                        let _ = KillTimer(Some(hwnd), TIMER_TRAY_IMPORT);
+                        if let Some(t) = a.tray.as_deref_mut() {
+                            let n = t.import_from_explorer();
+                            log::info!("bandeja: {n} ícone(s) copiados da bandeja do Explorer");
+                        }
+                    }
                     TIMER_RULES => {
                         let _ = KillTimer(Some(hwnd), TIMER_RULES);
                         for h in std::mem::take(&mut a.rule_pending) {

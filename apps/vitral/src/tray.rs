@@ -75,6 +75,12 @@ pub struct Tray {
 
 static mut TRAY: *mut Tray = std::ptr::null_mut();
 
+fn is_explorer_owner(h: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    crate::apps::process_exe(pid).is_some_and(|e| e.ends_with("\\explorer.exe"))
+}
+
 fn handle32(v: u32) -> isize {
     v as i32 as isize
 }
@@ -153,6 +159,120 @@ impl Tray {
         unsafe {
             let _ = SendNotifyMessageW(HWND_BROADCAST, msg_taskbar_created, WPARAM(0), LPARAM(0));
         }
+    }
+
+    /// Copia os ícones que já estão na bandeja do Explorer e que não chegaram até nós.
+    ///
+    /// Alguns programas (Lark, por exemplo) ignoram o aviso de "barra nova" e nunca mandam o
+    /// ícone de novo. A bandeja do Explorer (Windows 10) é uma barra de botões comum: lemos a
+    /// lista dela (só leitura dos dados; um pequeno espaço emprestado para a resposta, devolvido
+    /// logo em seguida). No Windows 11 essa barra não existe e nada acontece.
+    pub fn import_from_explorer(&mut self) -> usize {
+        use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+        use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE};
+        const TB_GETBUTTON: u32 = WM_USER + 23;
+        const TB_BUTTONCOUNT: u32 = WM_USER + 24;
+        const TBSTATE_HIDDEN: u8 = 0x8;
+        let Some(tray) = vitral_shell::taskbar::explorer_tray() else { return 0 };
+        let mut bars = Vec::new();
+        unsafe {
+            if let Ok(n) = FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), None)
+                && let Ok(p) = FindWindowExW(Some(n), None, w!("SysPager"), None)
+                && let Ok(t) = FindWindowExW(Some(p), None, w!("ToolbarWindow32"), None)
+            {
+                bars.push(t);
+            }
+            if let Ok(o) = FindWindowW(w!("NotifyIconOverflowWindow"), None)
+                && let Ok(t) = FindWindowExW(Some(o), None, w!("ToolbarWindow32"), None)
+            {
+                bars.push(t);
+            }
+        }
+        if bars.is_empty() {
+            return 0;
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(tray, Some(&mut pid)) };
+        let mut added = 0;
+        unsafe {
+            let Ok(proc) = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return 0;
+            };
+            let remote = VirtualAllocEx(proc, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if !remote.is_null() {
+                let read = |at: usize, buf: &mut [u8]| -> bool {
+                    ReadProcessMemory(proc, at as *const _, buf.as_mut_ptr() as *mut _, buf.len(), None).is_ok()
+                };
+                for tb in bars {
+                    let mut count = 0usize;
+                    if SendMessageTimeoutW(tb, TB_BUTTONCOUNT, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, Some(&mut count)).0 == 0 {
+                        continue;
+                    }
+                    for i in 0..count.min(64) {
+                        let zero = [0u8; 32];
+                        let _ = WriteProcessMemory(proc, remote, zero.as_ptr() as *const _, 32, None);
+                        let mut ok = 0usize;
+                        if SendMessageTimeoutW(tb, TB_GETBUTTON, WPARAM(i), LPARAM(remote as isize), SMTO_ABORTIFHUNG, 500, Some(&mut ok)).0 == 0 || ok == 0 {
+                            continue;
+                        }
+                        // TBBUTTON de 64 bits: estado no byte 8, dados em 16, texto em 24.
+                        let mut b = [0u8; 32];
+                        if !read(remote as usize, &mut b) {
+                            continue;
+                        }
+                        let state = b[8];
+                        let data = u64::from_le_bytes(b[16..24].try_into().unwrap()) as usize;
+                        let text = u64::from_le_bytes(b[24..32].try_into().unwrap()) as usize;
+                        // Dados de cada ícone: janela (8), id (4), mensagem (4), reservado (8), ícone (8).
+                        let mut d = [0u8; 32];
+                        if data == 0 || !read(data, &mut d) {
+                            continue;
+                        }
+                        let owner = HWND(u64::from_le_bytes(d[0..8].try_into().unwrap()) as isize as *mut _);
+                        let id = u32::from_le_bytes(d[8..12].try_into().unwrap());
+                        let callback = u32::from_le_bytes(d[12..16].try_into().unwrap());
+                        let hicon = HICON(u64::from_le_bytes(d[24..32].try_into().unwrap()) as isize as *mut _);
+                        if !IsWindow(Some(owner)).as_bool() || is_explorer_owner(owner) || self.icons.iter().any(|ic| ic.owner == owner && ic.id == id) {
+                            continue;
+                        }
+                        let mut tip = String::new();
+                        if text > 0x10000 {
+                            let mut t = [0u8; 256];
+                            if read(text, &mut t) || read(text, &mut t[..128]) {
+                                tip = read_wstr(&t, 0, 128);
+                            }
+                        }
+                        let icon = if hicon.is_invalid() { HICON::default() } else { CopyIcon(hicon).unwrap_or_default() };
+                        log::info!("bandeja: ícone que já estava no Explorer: {}", crate::apps::process_exe({
+                            let mut p = 0u32;
+                            GetWindowThreadProcessId(owner, Some(&mut p));
+                            p
+                        }).unwrap_or_default());
+                        self.icons.push(TrayIcon {
+                            owner,
+                            id,
+                            guid: None,
+                            callback,
+                            version: 0,
+                            hidden: state & TBSTATE_HIDDEN != 0,
+                            tip,
+                            icon,
+                            bmp: None,
+                            bmp_dirty: true,
+                            screen: RECT::default(),
+                        });
+                        added += 1;
+                    }
+                }
+                let _ = VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+            }
+            let _ = CloseHandle(proc);
+        }
+        if added > 0 {
+            self.changed();
+        }
+        added
     }
 
     /// Ícones visíveis, na ordem em que chegaram.
@@ -245,7 +365,11 @@ impl Tray {
             NIM_ADD | NIM_MODIFY => {
                 let i = match (pos, msg) {
                     (Some(p), _) => p,
-                    (None, NIM_MODIFY) => return false,
+                    // Programa que não reenviou o ícone (ignora o aviso de "barra nova"),
+                    // mas continua atualizando: adota se vier com tudo o que precisamos.
+                    (None, NIM_MODIFY) if flags & (NIF_MESSAGE | NIF_ICON) != NIF_MESSAGE | NIF_ICON || is_explorer_owner(owner) => {
+                        return false;
+                    }
                     (None, _) => {
                         self.icons.push(TrayIcon {
                             owner,
