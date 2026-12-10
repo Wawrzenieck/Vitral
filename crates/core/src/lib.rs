@@ -1,0 +1,9 @@
+//! Base compartilhada por todos os executáveis do Vitral.
+
+pub mod alloc;
+pub mod logging;
+pub mod paths;
+pub mod process_stats;
+pub mod winver;
+
+pub const APP_NAME: &str = "Vitral";

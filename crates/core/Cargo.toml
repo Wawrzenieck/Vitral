@@ -1,0 +1,11 @@
+[package]
+name = "vitral-core"
+description = "Base do Vitral: logs com rotação, contabilidade de memória, versão do Windows, caminhos."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+windows.workspace = true

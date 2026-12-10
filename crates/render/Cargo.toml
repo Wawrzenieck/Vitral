@@ -1,0 +1,12 @@
+[package]
+name = "vitral-render"
+description = "Renderizador nativo do Vitral: Direct3D 11, Direct2D, DirectWrite e DirectComposition."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+windows.workspace = true
+windows-core.workspace = true
