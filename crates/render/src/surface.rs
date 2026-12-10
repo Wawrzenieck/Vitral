@@ -31,6 +31,8 @@ pub struct Surface {
     pub height: u32,
     rtv: Option<ID3D11RenderTargetView>,
     d2d_target: Option<ID2D1Bitmap1>,
+    /// Para descontar da conta de memória de vídeo quando a superfície some.
+    mem: std::sync::Arc<crate::GpuMemory>,
 }
 
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -70,6 +72,7 @@ impl Surface {
 
             gpu.mem.add(bytes(desc.Width, desc.Height));
             let mut s = Self {
+                mem: gpu.mem.clone(),
                 dcomp,
                 _target: target,
                 _visual: visual,
@@ -147,14 +150,11 @@ impl Surface {
         unsafe { self.swapchain.Present(1, DXGI_PRESENT(0)).ok() }
     }
 
-    /// Libera a memória contada deste swapchain.
-    pub fn release_accounting(&self, gpu: &Gpu) {
-        gpu.mem.add(-bytes(self.width, self.height));
-    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        self.mem.add(-bytes(self.width, self.height));
         if !self.waitable.is_invalid() {
             unsafe {
                 let _ = CloseHandle(self.waitable);

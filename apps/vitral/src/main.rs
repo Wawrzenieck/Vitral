@@ -18,6 +18,7 @@ mod everything;
 mod keyhook;
 mod switcher;
 mod tiling;
+mod rules;
 mod options;
 mod player;
 mod preview;

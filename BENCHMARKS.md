@@ -175,3 +175,21 @@ uso das IAs, servidores abertos), parado:
 - Fase 5 completa (busca + arquivos pelo Everything + prateleira + imagens copiadas + Iniciar):
   21,1 MB médio (pico 21,5), 0,02% CPU. Com o Everything aberto não há lista própria de arquivos;
   sem ele, a lista (até 40 mil nomes) só existe enquanto a busca está aberta.
+
+## 10/12/2026 — Fase 6: Alt+Tab do Vitral, organizar janelas, áreas de trabalho e regras (Win 10, release)
+
+`scripts\medir.ps1 -Iniciar target\release\vitral.exe -Minutos 2 -Rotulo fase6-parado`, tudo ligado, parado:
+
+| Cenário | RAM privada (média / pico) | CPU média | CPU pico |
+|---|---|---|---|
+| Tudo ligado, parado (Alt+Tab, atalhos Win+Alt e regras ligados) | 20,7 / 21,1 MB | 0,04% | 0,49% |
+| Depois de usar o Alt+Tab 15 vezes | 25,0 MB (estável) | — | — |
+
+- O Alt+Tab só cria a janela enquanto o Alt está apertado; as miniaturas são do Windows (DWM), sem cópia
+  de imagem para o Vitral. O vigia de teclado é um thread pequeno que só olha teclas.
+- **Primeiro uso do Alt+Tab deixa ~4 MB** (reserva do driver de vídeo para uma janela de vidro grande).
+  Antes da correção ficavam ~7 MB; agora, ao fechar o Alt+Tab ou a busca, o Vitral pede ao driver que
+  devolva as sobras (`Trim`). Em 15 usos seguidos o valor não cresce (25,0 MB), então não é vazamento.
+- Corrigida a conta interna de memória de vídeo: superfícies fechadas não eram descontadas (o monitor de
+  consumo subia 3,6 MB a cada Alt+Tab, sem a memória real subir).
+- Regras de janela: o vigia de janelas novas só existe quando há pelo menos uma regra.

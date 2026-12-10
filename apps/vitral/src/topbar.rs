@@ -82,6 +82,10 @@ pub enum Request {
     ClearShelf,
     /// Alt+Tab do Vitral ou atalhos de janelas ligados/desligados.
     WindowKeys,
+    /// Ligar/desligar "sempre abrir este app neste lugar" para esta janela.
+    RuleToggle(HWND),
+    /// Apagar todas as regras de janela.
+    ClearRules,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -182,6 +186,12 @@ pub struct TopBar {
     pub hwnd: HWND,
     /// Atalho que a busca rápida conseguiu (para marcar no menu).
     pub search_key: &'static str,
+    /// Apps com regra de janela (para marcar no menu).
+    pub rule_keys: Vec<String>,
+    /// Nome de cada área de trabalho (vazio = sem nome).
+    desk_names: Vec<String>,
+    /// A área mudou: texto para a ilha.
+    desk_note: Option<String>,
     pub hmon: HMONITOR,
     win: GlassWin,
     pub scale: f32,
@@ -291,6 +301,9 @@ impl TopBar {
             hits: Vec::new(),
             app_name: String::new(),
             desks: None,
+            rule_keys: Vec::new(),
+            desk_names: Vec::new(),
+            desk_note: None,
             net: NetState::default(),
             battery: None,
             volume: None,
@@ -482,10 +495,28 @@ impl TopBar {
 
     pub fn check_desks(&mut self) {
         let d = vitral_shell::vdesk::state();
+        // Nome trocado na Visão de Tarefas (sem trocar de área): só redesenha.
+        if d.is_some() && d == self.desks {
+            let names = vitral_shell::vdesk::names();
+            if names != self.desk_names {
+                self.desk_names = names;
+                self.dirty = true;
+            }
+        }
         if d != self.desks {
+            let changed = matches!((self.desks, d), (Some((_, a)), Some((_, b))) if a != b);
             self.desks = d;
+            self.desk_names = if d.is_some() { vitral_shell::vdesk::names() } else { Vec::new() };
+            if let (true, Some((_, cur))) = (changed, d) {
+                let name = self.desk_names.get(cur).cloned().unwrap_or_default();
+                self.desk_note = Some(if name.is_empty() { format!("Área {}", cur + 1) } else { format!("{} · {name}", cur + 1) });
+            }
             self.dirty = true;
         }
+    }
+
+    pub fn take_desk_change(&mut self) -> Option<String> {
+        self.desk_note.take()
     }
 
     /// A cada 2 s: CPU e memória (se ligados).
@@ -713,6 +744,21 @@ impl TopBar {
         let clock = format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute);
         let app_name = self.app_name.clone();
         let desks = self.desks;
+        // A área atual mostra o nome (se tiver); as outras, só o número.
+        let desk_w: Vec<(String, f32)> = match desks {
+            Some((n, cur)) => (0..n.min(9))
+                .map(|i| {
+                    let name = self.desk_names.get(i).filter(|s| i == cur && !s.is_empty());
+                    let label = match name {
+                        Some(nm) => format!("{} {}", i + 1, nm.chars().take(18).collect::<String>()),
+                        None => (i + 1).to_string(),
+                    };
+                    let w = if name.is_some() { measure(&self.win.fonts.button, &label) + 16.0 } else { 22.0 };
+                    (label, w)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         let net = self.net.clone();
         let battery = self.battery;
         let volume = self.volume;
@@ -765,9 +811,9 @@ impl TopBar {
                 );
             }
             x += name_w + 10.0;
-            if let Some((n, cur)) = desks {
-                for i in 0..n.min(9) {
-                    let r = rect(x, 6.0, 22.0, bh - 12.0);
+            if let Some((_, cur)) = desks {
+                for (i, (label, dw)) in desk_w.iter().enumerate() {
+                    let r = rect(x, 6.0, *dw, bh - 12.0);
                     let id = Hit::Desk(i);
                     if i == cur {
                         c.white(0.85);
@@ -777,9 +823,9 @@ impl TopBar {
                         hl(c, r, id);
                         c.white(0.7);
                     }
-                    text::draw(c.d2d, &c.fonts.button, c.brush, &(i + 1).to_string(), sr(c, r));
+                    text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
                     hits.push((id, r));
-                    x += 26.0;
+                    x += dw + 4.0;
                 }
             }
             // --- direita ---
@@ -1292,6 +1338,12 @@ impl TopBar {
         const C_SHELF: usize = 26;
         const C_ALTTAB: usize = 27;
         const C_TILE: usize = 28;
+        const C_RULE: usize = 29;
+        const C_RULES_CLEAR: usize = 30;
+        const C_TASKVIEW: usize = 31;
+        // Janela da frente (antes do menu roubar o foco), para a regra de posição.
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
@@ -1323,7 +1375,17 @@ impl TopBar {
                 let on = settings.get_bool("alt_tab_vitral", true);
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_ALTTAB, w!("Alt+Tab do Vitral (miniaturas ao vivo)"));
                 let on = settings.get_bool("janelas_teclado", true);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, w!("Organizar janelas com Win+Alt (setas, U I J K, Enter, C, O, N)"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, w!("Atalhos Win+Alt: organizar janelas e F1–F9 para ir às áreas"));
+                let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                if let Some((key, name)) = &fg_app {
+                    let on = self.rule_keys.contains(key);
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_RULE, &HSTRING::from(format!("Sempre abrir “{name}” neste lugar")));
+                }
+                if !self.rule_keys.is_empty() {
+                    let _ = AppendMenuW(sub, MF_STRING, C_RULES_CLEAR, &HSTRING::from(format!("Apagar as regras de posição ({})", self.rule_keys.len())));
+                }
+                let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(sub, MF_STRING, C_TASKVIEW, w!("Criar ou dar nome às áreas de trabalho (Win+Tab)"));
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Janelas"));
             }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
@@ -1400,6 +1462,9 @@ impl TopBar {
                 let _ = settings.save();
             }
             C_SHELF => return Request::ClearShelf,
+            C_RULE => return Request::RuleToggle(fg),
+            C_RULES_CLEAR => return Request::ClearRules,
+            C_TASKVIEW => vitral_shell::vdesk::open_task_view(),
             C_ALTTAB | C_TILE => {
                 let key = if cmd == C_ALTTAB { "alt_tab_vitral" } else { "janelas_teclado" };
                 let on = !settings.get_bool(key, true);

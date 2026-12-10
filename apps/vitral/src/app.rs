@@ -72,6 +72,8 @@ const HK_QUIT: i32 = 2;
 const HK_SEARCH: i32 = 3;
 /// Win+Alt+teclas para organizar janelas (10, 11, ...).
 const HK_TILE: i32 = 10;
+/// Win+Alt+F1..F9: ir para a área de trabalho 1..9.
+const HK_DESK: i32 = 40;
 
 /// Atalhos possíveis da busca rápida (todos com Espaço), na ordem de preferência.
 pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, &str); 4] = [
@@ -82,6 +84,8 @@ pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MO
 ];
 /// Cola na janela de antes, logo depois de a busca fechar.
 const TIMER_PASTE: usize = 9;
+/// Janelas novas esperando a regra de posição (um instante depois de aparecerem).
+const TIMER_RULES: usize = 10;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -192,6 +196,9 @@ pub struct App {
     switcher: Option<crate::switcher::Switcher>,
     tiler: crate::tiling::Tiler,
     tile_keys: bool,
+    rules: crate::rules::Rules,
+    rules_hook: Option<HWINEVENTHOOK>,
+    rule_pending: Vec<isize>,
     switch_icons: HashMap<isize, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
     /// Atalho que abriu a busca (o primeiro livre).
     search_key: &'static str,
@@ -366,6 +373,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             switcher: None,
             tiler: Default::default(),
             tile_keys: false,
+            rules: crate::rules::Rules::load(),
+            rules_hook: None,
+            rule_pending: Vec::new(),
             switch_icons: HashMap::new(),
             search: None,
             search_key: "",
@@ -463,6 +473,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         if !tests {
             app.apply_window_keys();
+            app.sync_rules_hook();
         }
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         if let Some(s) = app.opts.quit_after {
@@ -1359,6 +1370,9 @@ impl App {
             if let Some(d) = &mut self.search {
                 d.closed();
             }
+            if let Some(g) = &self.gfx {
+                g.gpu.trim();
+            }
             self.sync_regions();
             return;
         }
@@ -1380,6 +1394,9 @@ impl App {
             if let Some(d) = &mut self.search {
                 d.closed();
             }
+            if let Some(g) = &self.gfx {
+                g.gpu.trim();
+            }
             self.sync_regions();
             if let crate::launcher::After::Paste(prev) = after {
                 unsafe {
@@ -1393,6 +1410,40 @@ impl App {
     }
 
     // ---------- Alt+Tab ----------
+
+    /// Mostra na ilha o nome da área de trabalho, quando ela muda.
+    fn desk_popup(&mut self) {
+        if let Some(text) = self.topbar.as_mut().and_then(|b| b.take_desk_change()) {
+            self.island.show_popup(Popup::Agent { name: "Área de trabalho".into(), working: false, text }, Instant::now());
+            self.dirty = true;
+        }
+    }
+
+    /// O vigia de janelas novas só existe enquanto houver alguma regra.
+    fn sync_rules_hook(&mut self) {
+        let keys: Vec<String> = self.rules.list.iter().map(|r| r.key.clone()).collect();
+        if let Some(b) = &mut self.topbar {
+            b.rule_keys = keys;
+        }
+        let want = !self.rules.list.is_empty();
+        unsafe {
+            match (want, self.rules_hook) {
+                (true, None) => {
+                    let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_any_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                    if !h.is_invalid() {
+                        self.rules_hook = Some(h);
+                        log::info!("regras de janela: {} ligadas", self.rules.list.len());
+                    }
+                }
+                (false, Some(h)) => {
+                    let _ = UnhookWinEvent(h);
+                    self.rules_hook = None;
+                    self.rule_pending.clear();
+                }
+                _ => {}
+            }
+        }
+    }
 
     /// Liga ou desliga o Alt+Tab do Vitral e os atalhos de organizar janelas, conforme o menu.
     fn apply_window_keys(&mut self) {
@@ -1412,6 +1463,9 @@ impl App {
                 for i in 0..crate::tiling::KEYS.len() as i32 {
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(h), HK_TILE + i);
                 }
+                for i in 0..9 {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(h), HK_DESK + i);
+                }
                 log::info!("organizar janelas: desligado");
                 return;
             }
@@ -1419,6 +1473,11 @@ impl App {
             for (i, (vk, _)) in crate::tiling::KEYS.iter().enumerate() {
                 if RegisterHotKey(Some(h), HK_TILE + i as i32, windows::Win32::UI::Input::KeyboardAndMouse::MOD_WIN | MOD_ALT | MOD_NOREPEAT, *vk).is_err() {
                     taken.push(*vk);
+                }
+            }
+            for i in 0..9u32 {
+                if RegisterHotKey(Some(h), HK_DESK + i as i32, windows::Win32::UI::Input::KeyboardAndMouse::MOD_WIN | MOD_ALT | MOD_NOREPEAT, 0x70 + i).is_err() {
+                    taken.push(0x70 + i);
                 }
             }
             if taken.is_empty() {
@@ -1474,7 +1533,13 @@ impl App {
 
     fn end_switch(&mut self, to: Option<HWND>) {
         crate::keyhook::end_switching();
+        let shown = self.switcher.as_ref().is_some_and(|s| s.hwnd().is_some());
         drop(self.switcher.take());
+        if shown {
+            if let Some(g) = &self.gfx {
+                g.gpu.trim();
+            }
+        }
         self.sync_regions();
         if let Some(h) = to {
             switch_to(h);
@@ -1543,6 +1608,18 @@ impl App {
                 }
             }
             topbar::Request::WindowKeys => self.apply_window_keys(),
+            topbar::Request::RuleToggle(h) => {
+                if let Some((name, on)) = self.rules.toggle(h) {
+                    let text = if on { "Vai abrir sempre neste lugar".to_string() } else { "Regra apagada".to_string() };
+                    self.island.show_popup(Popup::Agent { name, working: false, text }, Instant::now());
+                    self.dirty = true;
+                }
+                self.sync_rules_hook();
+            }
+            topbar::Request::ClearRules => {
+                self.rules.clear();
+                self.sync_rules_hook();
+            }
             topbar::Request::ClearShelf => {
                 if let Some(d) = &mut self.search {
                     d.shelf.clear();
@@ -2310,6 +2387,26 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
         if let Some(b) = &mut a.topbar {
             b.on_foreground();
         }
+        a.desk_popup();
+    }
+}
+
+/// Uma janela apareceu (só ligado quando há regras de janela).
+unsafe extern "system" fn on_any_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
+    if id_object != OBJID_WINDOW.0 || id_child != 0 {
+        return;
+    }
+    // Só janelas de primeiro nível; o resto (menus, dicas) é descartado aqui, sem custo.
+    if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+        return;
+    }
+    if let Some(a) = app() {
+        if a.rule_pending.len() < 64 {
+            a.rule_pending.push(hwnd.0 as isize);
+            unsafe {
+                let _ = SetTimer(Some(a.hwnd), TIMER_RULES, 250, None);
+            }
+        }
     }
 }
 
@@ -2579,6 +2676,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(false),
+                    id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
                         a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);
                     }
@@ -2628,6 +2726,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if let Some(b) = &mut a.topbar {
                             b.tick();
                             b.check_desks();
+                        }
+                        a.desk_popup();
+                        if let Some(b) = &mut a.topbar {
                             b.check_reserved();
                             b.refresh_ai();
                             b.refresh_dev();
@@ -2654,6 +2755,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_PROD => a.check_reminders(),
+                    TIMER_RULES => {
+                        let _ = KillTimer(Some(hwnd), TIMER_RULES);
+                        for h in std::mem::take(&mut a.rule_pending) {
+                            a.rules.apply(HWND(h as *mut _));
+                        }
+                    }
                     TIMER_PASTE => match a.paste_to {
                         Some((target, tries)) if GetForegroundWindow() != target && tries > 0 => {
                             let _ = SetForegroundWindow(target);

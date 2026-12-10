@@ -87,6 +87,22 @@ pub struct Gpu {
     pub mem: Arc<GpuMemory>,
 }
 
+impl Gpu {
+    /// Pede ao driver de vídeo que devolva a memória das janelas que já fecharam (painéis
+    /// grandes como o Alt+Tab e a busca). Sem isso o driver guarda essas sobras "para depois".
+    /// Os desenhos definem todo o estado a cada quadro, então limpar o estado é seguro.
+    pub fn trim(&self) {
+        unsafe {
+            self.d2d_device.ClearResources(0);
+            self.context.ClearState();
+            self.context.Flush();
+            if let Ok(d3) = self.dxgi_device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                d3.Trim();
+            }
+        }
+    }
+}
+
 /// Procura a placa de vídeo e a saída DXGI que mostram o monitor `hmon`.
 pub fn find_output(factory: &IDXGIFactory2, hmon: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
     unsafe {

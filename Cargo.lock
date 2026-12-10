@@ -147,6 +147,7 @@ dependencies = [
 name = "vitral-shell"
 version = "0.0.1"
 dependencies = [
+ "log",
  "windows",
  "windows-core",
 ]
