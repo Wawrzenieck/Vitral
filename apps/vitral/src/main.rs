@@ -62,7 +62,8 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    vitral_core::logging::init("vitral", log::LevelFilter::Info);
+    let level = if std::env::var_os("VITRAL_DEBUG").is_some() { log::LevelFilter::Debug } else { log::LevelFilter::Info };
+    vitral_core::logging::init("vitral", level);
     std::panic::set_hook(Box::new(|info| {
         log::error!("PANIC: {info}");
         log::logger().flush();

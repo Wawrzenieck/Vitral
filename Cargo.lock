@@ -66,6 +66,7 @@ dependencies = [
  "vitral-glass",
  "vitral-media",
  "vitral-render",
+ "vitral-system",
  "vitral-ui",
  "windows",
  "windows-core",
@@ -102,6 +103,15 @@ dependencies = [
 
 [[package]]
 name = "vitral-render"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "vitral-system"
 version = "0.0.1"
 dependencies = [
  "log",

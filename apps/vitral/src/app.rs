@@ -34,6 +34,9 @@ use vitral_glass::capture::{BackendKind, Capture};
 use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect, WM_APP_CAPTURE};
 use vitral_media::{Artwork, Command, Media, MediaInfo, WM_APP_MEDIA};
 use vitral_render::{Gpu, Surface};
+use vitral_system::privacy::PrivacyWatcher;
+use vitral_system::volume::VolumeWatcher;
+use vitral_system::{WM_APP_AUDIO_DEVICE, WM_APP_PRIVACY, WM_APP_VOLUME};
 
 use crate::draw;
 use crate::island::{self, Island, Kind, Popup};
@@ -86,6 +89,8 @@ pub struct App {
     pub island: Island,
     agents: BTreeMap<String, bool>,
     media: Option<Media>,
+    volume: Option<VolumeWatcher>,
+    privacy: Option<PrivacyWatcher>,
     media_info: Option<MediaInfo>,
     media_art: Option<Arc<Artwork>>,
     cursor: Option<(f32, f32)>,
@@ -193,6 +198,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             island: Island::new(),
             agents: BTreeMap::new(),
             media: None,
+            volume: None,
+            privacy: None,
             media_info: None,
             media_art: None,
             cursor: None,
@@ -222,6 +229,17 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             return 1;
         }
         app.media = Some(Media::start(hwnd));
+        match VolumeWatcher::start(hwnd) {
+            Ok(v) => {
+                log::info!("volume: acompanhando ({:?})", v.get());
+                app.volume = Some(v)
+            }
+            Err(e) => log::warn!("volume: indisponível ({e})"),
+        }
+        match PrivacyWatcher::start(hwnd) {
+            Ok(p) => app.privacy = Some(p),
+            Err(e) => log::warn!("câmera/microfone: indisponível ({e})"),
+        }
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
         for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
@@ -373,6 +391,7 @@ impl App {
 
     /// Liga o relógio de 1 s só enquanto a ilha aberta mostra a hora.
     fn on_kind_maybe_changed(&mut self) {
+        log::debug!("ilha: {:?} alvo {}x{}", self.island.kind, self.island.w.target, self.island.h.target);
         unsafe {
             if self.island.kind == Kind::Expanded {
                 let _ = SetTimer(Some(self.hwnd), TIMER_CLOCK, 1000, None);
@@ -531,6 +550,15 @@ impl App {
         }
         self.update_capture();
         self.dirty = true;
+    }
+
+    /// Volta a ficar por cima de tudo (avisos do Windows às vezes passam na frente).
+    fn raise(&self) {
+        if self.visible() {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+            }
+        }
     }
 
     fn check_fullscreen(&mut self) {
@@ -732,6 +760,8 @@ impl App {
             self.start.elapsed().as_secs_f64(),
         );
         self.media = None;
+        self.volume = None;
+        self.privacy = None;
         self.capture = None;
         self.gfx = None;
         0
@@ -759,6 +789,7 @@ unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bit
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.check_fullscreen();
+        a.raise();
     }
 }
 
@@ -891,6 +922,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.on_agent(&parts[1], &parts[2], text);
                         return LRESULT(1);
                     }
+                }
+                LRESULT(0)
+            }
+            m if m == WM_APP_VOLUME => {
+                let level = wp.0 as f32 / 1000.0;
+                log::debug!("volume: {:.0}%{}", level * 100.0, if lp.0 != 0 { " (mudo)" } else { "" });
+                a.island.show_popup(Popup::Volume { level, muted: lp.0 != 0 }, Instant::now());
+                a.raise();
+                a.dirty = true;
+                LRESULT(0)
+            }
+            m if m == WM_APP_AUDIO_DEVICE => {
+                if let Some(v) = &mut a.volume {
+                    v.reattach();
+                    if let Some((level, muted)) = v.get() {
+                        a.island.show_popup(Popup::Volume { level, muted }, Instant::now());
+                        a.dirty = true;
+                    }
+                }
+                LRESULT(0)
+            }
+            m if m == WM_APP_PRIVACY => {
+                if let Some(p) = &a.privacy {
+                    let st = p.state();
+                    a.island.camera = st.camera.is_some();
+                    a.island.mic = st.mic.is_some();
+                    a.dirty = true;
                 }
                 LRESULT(0)
             }
