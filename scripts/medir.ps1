@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Mede a RAM privada e o uso de CPU de um processo por alguns minutos.
 
