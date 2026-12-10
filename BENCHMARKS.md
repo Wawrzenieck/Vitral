@@ -56,3 +56,19 @@ No Windows 11 testar a Graphics.Capture com regiões alteradas (`DirtyRegionMode
 - Animando o tempo todo custa ~1,6–1,9% de CPU (só acontece enquanto o mouse mexe no dock).
   Melhorar na Fase 1: desenhar só a área que mudou e evitar refazer o vidro inteiro a cada quadro.
 - Pendente: teste de 1 hora (vazamento de memória), Windows 11, notebook só na bateria.
+
+## Fase 3 (adiantada) — ilha dinâmica (`vitral.exe`), 10/12/2026
+
+Build release, Windows 10 19045, monitor principal 2560×1080 (NVIDIA), qualidade Alto, ilha compacta com a
+música do navegador, letras ligadas, volume/câmera/microfone/brilho acompanhados. `scripts/medir.ps1`, 10 min.
+
+| Cenário | RAM privada (média / pico / final) | CPU média | CPU pico |
+|---|---|---|---|
+| Ilha parada, 10 min | 14,6 / 17,0 / 16,7 MB | 0,065% | 1,78% |
+
+- Começa com 10,1 MB. Perto dos 4 min deu um degrau para ~16,8 MB, junto com o aumento de threads e handles
+  (o player do navegador mudou de faixa/sessão e o Windows criou threads de mídia). Depois disso fica parada
+  em 16,6–17,0 MB até o fim: não parece vazamento, mas **o teste de 1 hora ainda está pendente**.
+- Primeiro quadro na tela em 0,26–0,37 s. Executável `vitral.exe` em release.
+- Meta do núcleo (dock + barra + ilha) é ≤ 40 MB: a ilha sozinha usa ~17 MB.
+- A única função que usa a internet é a das letras (LRCLIB); desligável no menu.
