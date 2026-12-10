@@ -705,7 +705,7 @@ impl TopBar {
             }
             // Foco (Pomodoro, tarefas, notas, lembretes).
             {
-                let fw = if pomo.is_some() { 64.0 } else { 30.0 };
+                let fw = if pomo.is_some() { 80.0 } else { 30.0 };
                 let r = rect(x - fw, 3.0, fw, bh - 6.0);
                 hl(c, r, Hit::Focus);
                 match pomo {

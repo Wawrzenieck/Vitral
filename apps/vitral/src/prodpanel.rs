@@ -565,22 +565,23 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
                 draw_sky(c, pad + 22.0, y + 24.0, 34.0, weather::sky(w.code), w.is_day);
                 c.white(0.97);
                 text::draw(c.d2d, &c.fonts.clock, c.brush, &format!("{:.0}°", w.temp), sr(c, rect(pad + 48.0, y, 70.0, 34.0)));
-                c.white(0.65);
-                text::draw(c.d2d, &c.fonts.small, c.brush, weather::describe(w.code), sr(c, rect(pad + 48.0, y + 32.0, 110.0, 16.0)));
-                c.white(0.45);
-                text::draw(c.d2d, &c.fonts.small, c.brush, &place, sr(c, rect(pad + 48.0, y + 47.0, 110.0, 16.0)));
-                // Próximos dias.
+                // Próximos dias (à direita); o texto da esquerda para antes deles.
                 let cols: Vec<_> = w.days.iter().filter(|d| d.day > today).take(4).collect();
-                let cw = 40.0;
+                let cw = 36.0;
                 let mut x = pw - pad - cw * cols.len() as f32;
+                let tw = (x - (pad + 48.0) - 6.0).max(40.0);
+                c.white(0.65);
+                text::draw(c.d2d, &c.fonts.small, c.brush, weather::describe(w.code), sr(c, rect(pad + 48.0, y + 32.0, tw, 16.0)));
+                c.white(0.45);
+                text::draw(c.d2d, &c.fonts.small, c.brush, &place, sr(c, rect(pad + 48.0, y + 47.0, tw, 16.0)));
                 for d in cols {
                     c.white(0.6);
                     text::draw(c.d2d, &c.fonts.body_center, c.brush, time::DIAS[time::weekday(d.day) as usize].trim_end_matches('.'), sr(c, rect(x, y, cw, 14.0)));
-                    draw_sky(c, x + cw * 0.5, y + 26.0, 18.0, weather::sky(d.code), true);
+                    draw_sky(c, x + cw * 0.5, y + 24.0, 16.0, weather::sky(d.code), true);
                     c.white(0.92);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.max), sr(c, rect(x, y + 36.0, cw, 16.0)));
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.max), sr(c, rect(x, y + 36.0, cw, 15.0)));
                     c.white(0.5);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.min), sr(c, rect(x, y + 50.0, cw, 14.0)));
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.min), sr(c, rect(x, y + 51.0, cw, 15.0)));
                     x += cw;
                 }
             }

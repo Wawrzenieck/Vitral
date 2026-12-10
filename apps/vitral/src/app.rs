@@ -432,7 +432,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.quality = Quality::Economia;
         }
         // Barra de tarefas: escondida só se o usuário pediu (e nunca no modo de segurança ou em testes).
-        let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", false);
+        let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", true);
         if want_hidden {
             app.set_taskbar_hidden(true);
         } else if vitral_shell::taskbar::saved().is_some() {
@@ -1119,14 +1119,14 @@ impl App {
         }
     }
 
-    /// O vigia (ou o atalho de emergência) devolveu a barra: a opção desliga.
+    /// O vigia (ou o atalho de emergência) devolveu a barra: ela fica à mostra até o
+    /// Vitral abrir de novo. Para desligar de vez, use o menu do dock. (Duas falhas
+    /// seguidas ao abrir ligam o modo de segurança, que também deixa a barra à mostra.)
     fn on_bar_returned(&mut self) {
         if self.taskbar_hidden {
             self.unhook_tray();
-            log::info!("a barra foi devolvida pelo vigia; desligando \"esconder a barra\"");
+            log::info!("a barra foi devolvida pelo vigia; fica à mostra até o Vitral abrir de novo");
             self.taskbar_hidden = false;
-            self.settings.set_bool("esconder_barra", false);
-            self.save_settings();
             if let Some(d) = &mut self.dock {
                 d.taskbar_hidden = false;
                 d.place();
