@@ -2,6 +2,7 @@
 //!
 //! Só lógica (sem janelas): fácil de testar. O desenho fica no app.
 
+pub mod agenthooks;
 pub mod aiusage;
 pub mod ics;
 pub mod json;

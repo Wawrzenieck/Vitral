@@ -386,7 +386,7 @@ impl TextEdit {
     }
 }
 
-fn copy(hwnd: HWND, s: &str) {
+pub(crate) fn copy(hwnd: HWND, s: &str) {
     let wide: Vec<u16> = s.replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {

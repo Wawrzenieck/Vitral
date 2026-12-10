@@ -40,6 +40,11 @@ pub fn split_url(url: &str) -> Option<(String, String)> {
 
 /// Faz o GET e devolve (código HTTP, corpo), lendo no máximo `max` bytes.
 pub fn get_max(host: &str, path: &str, user_agent: &str, max: usize) -> windows_core::Result<(u32, Vec<u8>)> {
+    get_with(host, path, user_agent, &[], max)
+}
+
+/// GET com cabeçalhos extras (`("Nome", "valor")`).
+pub fn get_with(host: &str, path: &str, user_agent: &str, headers: &[(&str, &str)], max: usize) -> windows_core::Result<(u32, Vec<u8>)> {
     unsafe {
         let session = check(WinHttpOpen(
             &HSTRING::from(user_agent),
@@ -59,7 +64,9 @@ pub fn get_max(host: &str, path: &str, user_agent: &str, max: usize) -> windows_
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        WinHttpSendRequest(req.0, None, None, 0, 0, 0)?;
+        let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        let wide: Vec<u16> = extra.encode_utf16().collect();
+        WinHttpSendRequest(req.0, if wide.is_empty() { None } else { Some(&wide) }, None, 0, 0, 0)?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
         let mut status = 0u32;
         let mut len = 4u32;

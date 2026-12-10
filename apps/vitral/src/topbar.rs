@@ -60,6 +60,7 @@ enum Hit {
     Weather,
     Focus,
     Ai,
+    Dev,
 }
 
 /// O que a barra pediu para a ilha fazer.
@@ -76,6 +77,7 @@ pub enum Request {
 pub enum PanelKind {
     Control,
     Ai,
+    Dev,
     Calendar,
     /// Pomodoro, tarefas, notas e lembretes.
     Focus,
@@ -126,6 +128,9 @@ pub(crate) enum PHit {
     RemAdd,
     RemDel(u64),
     RemRow(u64),
+    DevOpen(u16),
+    DevCopy(u16),
+    DevStop(u32),
 }
 
 struct Panel {
@@ -188,6 +193,14 @@ pub struct TopBar {
     ai_on: bool,
     ai: Arc<Mutex<Vec<vitral_productivity::aiusage::Usage>>>,
     ai_at: Option<Instant>,
+    /// Consultar o uso do Claude no servidor da Anthropic (usa a internet; desligado por padrão).
+    ai_claude: bool,
+    /// Por IA e janela (sessão/semana): (quando renova, já avisou dos 80%, último uso visto).
+    ai_seen: std::collections::HashMap<(&'static str, bool), (i64, bool, f32)>,
+    /// Servidores de desenvolvimento abertos (porta, programa), lidos num thread à parte.
+    dev: Arc<Mutex<Vec<vitral_system::devports::DevServer>>>,
+    dev_at: Option<Instant>,
+    dev_busy: Arc<std::sync::atomic::AtomicBool>,
     cpu: CpuMeter,
     cpu_pct: Option<f32>,
     mem_pct: Option<u32>,
@@ -273,6 +286,11 @@ impl TopBar {
             ai_on: settings.get_bool("uso_ias", true),
             ai: Arc::new(Mutex::new(Vec::new())),
             ai_at: None,
+            ai_claude: settings.get_bool("uso_claude_online", false),
+            ai_seen: std::collections::HashMap::new(),
+            dev: Arc::new(Mutex::new(Vec::new())),
+            dev_at: None,
+            dev_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cpu: CpuMeter::default(),
             cpu_pct: None,
             mem_pct: None,
@@ -484,6 +502,69 @@ impl TopBar {
     }
 
     /// Relê o uso das IAs (a cada minuto; a cada 10 s com o painel aberto). Só lê arquivos locais.
+    /// Avisos para a ilha: passou de 80% ou renovou (depois de ter passado da metade).
+    pub fn take_ai_alerts(&mut self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if !self.ai_on {
+            return out;
+        }
+        let now = unix_now();
+        let list = self.ai.lock().unwrap().clone();
+        for u in &list {
+            for (week, w) in [(false, &u.session), (true, &u.week)] {
+                let Some(w) = w else { continue };
+                let label = if week { "da semana" } else { "da sessão" };
+                let used = w.used_now(now);
+                let e = self.ai_seen.entry((u.provider, week)).or_insert((w.resets_at, used >= 80.0, used));
+                if now >= e.0 && e.2 >= 50.0 {
+                    out.push((u.provider.to_string(), format!("o limite {label} renovou")));
+                    e.2 = 0.0;
+                }
+                if w.resets_at != e.0 && now < w.resets_at {
+                    *e = (w.resets_at, false, used);
+                }
+                if used >= 80.0 && !e.1 {
+                    out.push((u.provider.to_string(), format!("já usou {used:.0}% {label}")));
+                    e.1 = true;
+                }
+                if now < e.0 {
+                    e.2 = used;
+                }
+            }
+        }
+        out
+    }
+
+    /// Relê as portas dos servidores de desenvolvimento (a cada 10 s; 2 s com o painel aberto).
+    pub fn refresh_dev(&mut self) {
+        let open = self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Dev);
+        let every = if open { 2 } else { 10 };
+        if self.dev_at.is_some_and(|t| t.elapsed().as_secs() < every) {
+            return;
+        }
+        if self.dev_busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        self.dev_at = Some(Instant::now());
+        let (dev, busy) = (self.dev.clone(), self.dev_busy.clone());
+        let notify = self.notify.0 as isize;
+        let _ = std::thread::Builder::new().name("portas-dev".into()).stack_size(128 * 1024).spawn(move || {
+            let v = vitral_system::devports::list();
+            let changed = {
+                let mut g = dev.lock().unwrap();
+                let c = *g != v;
+                *g = v;
+                c
+            };
+            busy.store(false, std::sync::atomic::Ordering::Release);
+            if changed {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PANEL_DATA, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
+
     pub fn refresh_ai(&mut self) {
         if !self.ai_on {
             return;
@@ -496,8 +577,9 @@ impl TopBar {
         self.ai_at = Some(Instant::now());
         let ai = self.ai.clone();
         let notify = self.notify.0 as isize;
+        let claude = self.ai_claude;
         let _ = std::thread::Builder::new().name("uso-ias".into()).stack_size(256 * 1024).spawn(move || {
-            let v = vitral_productivity::aiusage::read_all();
+            let v = vitral_productivity::aiusage::read_all(claude);
             let changed = {
                 let mut g = ai.lock().unwrap();
                 let c = *g != v;
@@ -628,6 +710,7 @@ impl TopBar {
         };
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
         let ai_peak = if self.ai_on { ai_peak(&self.ai.lock().unwrap()) } else { None };
+        let dev_n = self.dev.lock().unwrap().len();
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
         self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
@@ -765,6 +848,18 @@ impl TopBar {
                 hits.push((Hit::Focus, r));
                 x -= fw + 4.0;
             }
+            // Servidores de desenvolvimento abertos.
+            if dev_n > 0 {
+                let dw = 52.0;
+                let r = rect(x - dw, 3.0, dw, bh - 6.0);
+                hl(c, r, Hit::Dev);
+                c.color(0.36, 0.82, 0.52, 1.0);
+                c.fill_round(sr(c, rect(r.left + 7.0, cy - 3.0, 6.0, 6.0)), c.s(3.0));
+                c.white(0.92);
+                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("</> {dev_n}"), sr(c, rect(r.left + 17.0, 0.0, dw - 17.0, bh)));
+                hits.push((Hit::Dev, r));
+                x -= dw + 4.0;
+            }
             // Uso das IAs: o maior uso agora (sessão ou semana) entre as que têm números.
             if let Some(peak) = ai_peak {
                 let aw = 62.0;
@@ -899,6 +994,7 @@ impl TopBar {
         let (pw, ph) = match kind {
             PanelKind::Control => (330.0, 330.0),
             PanelKind::Ai => (360.0, 360.0),
+            PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (320.0, 570.0),
             PanelKind::Focus => (360.0, 476.0),
         };
@@ -932,7 +1028,7 @@ impl TopBar {
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
             PanelKind::Calendar => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
-            PanelKind::Control | PanelKind::Ai => Vec::new(),
+            PanelKind::Control | PanelKind::Ai | PanelKind::Dev => Vec::new(),
         };
         self.panel = Some(Panel {
             kind,
@@ -975,6 +1071,7 @@ impl TopBar {
     fn draw_panel(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, prod: Option<&Prod>) -> windows_core::Result<()> {
         let weather_on = self.weather_on;
         let ai = self.ai.lock().unwrap().clone();
+        let dev = self.dev.lock().unwrap().clone();
         let dw = self.dwrite.clone();
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
@@ -1000,6 +1097,7 @@ impl TopBar {
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
             PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright),
             PanelKind::Ai => draw_ai(c, pw, &ai),
+            PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
                 let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
                 let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit };
@@ -1090,6 +1188,11 @@ impl TopBar {
                                 let _ = self.open_panel(g, PanelKind::Focus, r);
                             }
                         }
+                        Hit::Dev => {
+                            if let Some(g) = gpu {
+                                let _ = self.open_panel(g, PanelKind::Dev, r);
+                            }
+                        }
                         Hit::Ai => {
                             if let Some(g) = gpu {
                                 let _ = self.open_panel(g, PanelKind::Ai, r);
@@ -1159,11 +1262,20 @@ impl TopBar {
         const C_OFF: usize = 9;
         const C_FLOAT: usize = 4;
         const C_AI: usize = 5;
+        const C_AI_CLAUDE: usize = 6;
+        const C_HOOKS: usize = 7;
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, w!("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
+            if self.ai_on {
+                let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, w!("Consultar o uso do Claude na internet (com o login do Claude Code)"));
+            }
+            if vitral_productivity::agenthooks::claude_present() {
+                let on = vitral_productivity::agenthooks::claude_installed();
+                let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_HOOKS, w!("Avisos do Claude Code na ilha"));
+            }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1203,6 +1315,27 @@ impl TopBar {
                     self.refresh_ai();
                 } else {
                     self.ai.lock().unwrap().clear();
+                }
+            }
+            C_AI_CLAUDE => {
+                self.ai_claude = !self.ai_claude;
+                settings.set_bool("uso_claude_online", self.ai_claude);
+                let _ = settings.save();
+                self.ai_at = None;
+                self.refresh_ai();
+            }
+            C_HOOKS => {
+                let on = !vitral_productivity::agenthooks::claude_installed();
+                let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                match vitral_productivity::agenthooks::set_claude(&exe, on) {
+                    Ok(()) => log::info!("avisos do Claude Code {}", if on { "ligados" } else { "desligados" }),
+                    Err(e) => {
+                        log::warn!("avisos do Claude Code: {e}");
+                        let msg = HSTRING::from(format!("Não deu para mudar os avisos do Claude Code:\n{e}"));
+                        unsafe {
+                            let _ = MessageBoxW(Some(self.hwnd), &msg, w!("Vitral"), MB_OK | MB_ICONWARNING);
+                        }
+                    }
                 }
             }
             C_DATE => open_uri("ms-settings:dateandtime"),
@@ -1400,6 +1533,20 @@ impl TopBar {
                         self.weather_on = settings.get_bool("clima", true);
                     }
                     Some(PHit::WeatherToggle) => self.weather_on = !self.weather_on,
+                    Some(PHit::DevOpen(port)) => {
+                        open_uri(&format!("http://localhost:{port}/"));
+                        close = true;
+                    }
+                    Some(PHit::DevCopy(port)) => {
+                        crate::textedit::copy(self.hwnd, &format!("http://localhost:{port}/"));
+                        p.hint = Some("Endereço copiado".into());
+                    }
+                    Some(PHit::DevStop(pid)) => {
+                        let ok = vitral_system::devports::stop(pid);
+                        log::info!("servidor de desenvolvimento (processo {pid}) {}", if ok { "parado" } else { "não parou" });
+                        self.dev.lock().unwrap().retain(|d| d.pid != pid || !ok);
+                        self.dev_at = None;
+                    }
                     Some(PHit::Tab(t)) => {
                         if let Some(pr) = prod.as_deref_mut() {
                             close_note(p, pr);
@@ -1580,7 +1727,7 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                 _ => Request::None,
             }
         }
-        PanelKind::Control | PanelKind::Ai => Request::None,
+        PanelKind::Control | PanelKind::Ai | PanelKind::Dev => Request::None,
     }
 }
 
@@ -1791,6 +1938,39 @@ fn draw_ai_window(c: &Ctx, x: f32, y: f32, w: f32, label: &str, win: &vitral_pro
     by + 30.0 - y
 }
 
+fn draw_dev(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &[vitral_system::devports::DevServer]) {
+    let pad = 16.0;
+    let w = pw - pad * 2.0;
+    let mut y = pad;
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, "Servidores abertos", sr(c, rect(pad, y, w, 20.0)));
+    y += 30.0;
+    if v.is_empty() {
+        c.white(0.55);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Nenhum servidor de desenvolvimento aberto agora.", sr(c, rect(pad, y, w, 16.0)));
+        return;
+    }
+    for d in v {
+        c.white(0.07);
+        c.fill_round(sr(c, rect(pad - 6.0, y - 4.0, w + 12.0, 54.0)), c.s(10.0));
+        c.color(0.36, 0.82, 0.52, 1.0);
+        c.fill_round(sr(c, rect(pad, y + 8.0, 7.0, 7.0)), c.s(3.5));
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("localhost:{}", d.port), sr(c, rect(pad + 14.0, y, w * 0.5, 22.0)));
+        c.white(0.5);
+        text::draw(c.d2d, &c.fonts.small, c.brush, &d.program, sr(c, rect(pad + 14.0, y + 22.0, w * 0.4, 16.0)));
+        let bw = 58.0;
+        let mut bx = pad + w - bw * 3.0 - 12.0;
+        for (hit, label) in [(PHit::DevOpen(d.port), "Abrir"), (PHit::DevCopy(d.port), "Copiar"), (PHit::DevStop(d.pid), "Parar")] {
+            let r = rect(bx, y + 8.0, bw, 28.0);
+            link(c, r, hover == Some(hit), label);
+            hits.push((hit, r));
+            bx += bw + 6.0;
+        }
+        y += 62.0;
+    }
+}
+
 fn draw_ai(c: &Ctx, pw: f32, v: &[vitral_productivity::aiusage::Usage]) {
     use vitral_productivity::aiusage::Status;
     let pad = 16.0;
@@ -1837,7 +2017,9 @@ fn draw_ai(c: &Ctx, pw: f32, v: &[vitral_productivity::aiusage::Usage]) {
                 let msg = match st {
                     Status::NotInstalled => "Não encontrado neste PC.",
                     Status::NoData => "Use uma vez para aparecerem os números.",
-                    Status::NeedsPermission => "Precisa da sua autorização para consultar com o seu login.",
+                    Status::NeedsPermission => "Ligue no menu da barra (botão direito): consulta na internet.",
+                    Status::Expired => "Login do Claude Code vencido: abra o Claude Code uma vez.",
+                    Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
                     _ => "Ainda sem como ler esses números fora do app.",
                 };
                 c.white(0.55);

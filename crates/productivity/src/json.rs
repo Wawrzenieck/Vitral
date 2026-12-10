@@ -188,3 +188,73 @@ mod tests {
         assert!(parse("{\"a\":").is_none());
     }
 }
+
+/// Escreve o valor como JSON com recuo de 2 espaços (para arquivos que pessoas também leem).
+pub fn to_pretty(v: &Value) -> String {
+    let mut out = String::new();
+    write_value(v, 0, &mut out);
+    out.push('\n');
+    out
+}
+
+fn write_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_value(v: &Value, ind: usize, out: &mut String) {
+    let pad = |n: usize, out: &mut String| out.extend(std::iter::repeat_n(' ', n * 2));
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Num(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => out.push_str(&format!("{}", *n as i64)),
+        Value::Num(n) => out.push_str(&format!("{n}")),
+        Value::Str(s) => write_str(s, out),
+        Value::Arr(a) if a.is_empty() => out.push_str("[]"),
+        Value::Obj(o) if o.is_empty() => out.push_str("{}"),
+        Value::Arr(a) => {
+            out.push_str("[\n");
+            for (i, x) in a.iter().enumerate() {
+                pad(ind + 1, out);
+                write_value(x, ind + 1, out);
+                out.push_str(if i + 1 < a.len() { ",\n" } else { "\n" });
+            }
+            pad(ind, out);
+            out.push(']');
+        }
+        Value::Obj(o) => {
+            out.push_str("{\n");
+            for (i, (k, x)) in o.iter().enumerate() {
+                pad(ind + 1, out);
+                write_str(k, out);
+                out.push_str(": ");
+                write_value(x, ind + 1, out);
+                out.push_str(if i + 1 < o.len() { ",\n" } else { "\n" });
+            }
+            pad(ind, out);
+            out.push('}');
+        }
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    #[test]
+    fn roundtrip() {
+        let src = r#"{"a":[1,2.5,"x\"y\\z\n"],"b":{"c":true,"d":null},"e":[],"f":{}}"#;
+        let v = parse(src).unwrap();
+        assert_eq!(parse(&to_pretty(&v)).unwrap(), v);
+    }
+}

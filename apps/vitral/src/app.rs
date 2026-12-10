@@ -125,6 +125,7 @@ pub struct App {
     pub island: Island,
     /// Agentes de IA trabalhando agora (nome → desde quando).
     agents: BTreeMap<String, Instant>,
+    keep_awake: bool,
     media: Option<Media>,
     volume: Option<VolumeWatcher>,
     privacy: Option<PrivacyWatcher>,
@@ -307,6 +308,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             params: island_params(),
             island: Island::new(),
             agents: BTreeMap::new(),
+            keep_awake: false,
             media: None,
             volume: None,
             privacy: None,
@@ -1569,7 +1571,23 @@ impl App {
             };
             self.island.show_popup(Popup::Agent { name: name.to_string(), working: false, text: msg }, now);
         }
-        self.island.agent_busy = !self.agents.is_empty();
+        self.agents_changed();
+    }
+
+    /// Agente trabalhando: o PC não dorme sozinho (a tela pode apagar). Agente esquecido há 3 h sai.
+    fn agents_changed(&mut self) {
+        let now = Instant::now();
+        self.agents.retain(|_, t| now.duration_since(*t) < Duration::from_secs(3 * 3600));
+        let busy = !self.agents.is_empty();
+        if busy != self.keep_awake {
+            self.keep_awake = busy;
+            unsafe {
+                use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+                SetThreadExecutionState(if busy { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS });
+            }
+            log::info!("{}", if busy { "agente trabalhando: o PC não vai dormir sozinho" } else { "sem agentes: o PC volta a poder dormir" });
+        }
+        self.island.agent_busy = busy;
         self.island.agents_shown = self.agents.len() as u32;
         self.dirty = true;
     }
@@ -2281,9 +2299,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             b.check_desks();
                             b.check_reserved();
                             b.refresh_ai();
+                            b.refresh_dev();
+                            for (name, text) in b.take_ai_alerts() {
+                                a.island.show_popup(Popup::Agent { name, working: false, text }, Instant::now());
+                                a.dirty = true;
+                            }
                         }
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);
+                        if a.bar_ticks % 30 == 0 && !a.agents.is_empty() {
+                            a.agents_changed();
+                        }
                         if a.bar_ticks % 15 == 0 {
                             if let Some(n) = &a.net {
                                 n.refresh();

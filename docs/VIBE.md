@@ -8,7 +8,12 @@ do `PLANO.md`; cada item segue as mesmas metas de RAM/CPU (módulo desligado = 0
 - **Avisos de agentes na ilha** (Fase 3): Claude Code, Codex ou qualquer script avisa
   "trabalhando / pronto / erro / precisa de você" (`docs/AGENTES.md`).
 - **Uso das IAs na barra** (10/12/2026): sessão de 5 h, semana e quando renova.
-  ChatGPT/Codex lido dos arquivos locais do Codex (sem internet).
+  ChatGPT/Codex lido dos arquivos locais do Codex (sem internet). Claude: liga no menu da barra
+  (consulta o servidor da Anthropic com o login do Claude Code; no máximo 1 vez a cada 3 min).
+- **Aviso de limite na ilha**: passou de 80% da sessão/semana, ou o limite renovou.
+- **Avisos do Claude Code com um clique** (menu da barra), com cópia do `settings.json` antes.
+- **PC não dorme sozinho com agente trabalhando** (a tela pode apagar; agente esquecido sai em 3 h).
+- **Servidores abertos na barra** (`</> N`): porta e programa, com Abrir, Copiar endereço e Parar.
 
 ## Próximos (em ordem)
 1. **Uso do Claude**: consultar o uso do plano com o login do Claude Code já salvo no PC.
