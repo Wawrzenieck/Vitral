@@ -1064,6 +1064,14 @@ impl App {
         if self.guard.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
             return;
         }
+        // Um vigia de uma vez anterior já está de olho (ele adota o Vitral novo): não abre outro.
+        unsafe {
+            use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+            if let Ok(h) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\VitralGuard")) {
+                let _ = CloseHandle(h);
+                return;
+            }
+        }
         let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("vitral-guard.exe"))) else { return };
         match std::process::Command::new(&exe).arg("--pid").arg(std::process::id().to_string()).spawn() {
             Ok(c) => {
