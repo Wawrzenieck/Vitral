@@ -4,6 +4,8 @@ pub mod audio;
 pub mod devports;
 pub mod brightness;
 pub mod device;
+pub mod fps;
+pub mod gpu;
 pub mod mic;
 pub mod network;
 pub mod privacy;

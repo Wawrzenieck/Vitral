@@ -82,6 +82,12 @@ fn main() {
         std::process::exit(0);
     }
 
+    // `vitral --medir-fps`: mostra FPS (janela da frente), CPU e GPU por 5 s e sai.
+    if std::env::args().any(|a| a == "--medir-fps") {
+        measure_fps();
+        std::process::exit(0);
+    }
+
     // Modo "aviso de agente": não abre outra ilha, só avisa a que está aberta.
     if let Some((name, state, text)) = &opts.agent {
         let ok = send_agent(name, state, text);
@@ -129,6 +135,50 @@ fn main() {
 }
 
 /// Escreve o uso das IAs em JSON na saída do terminal que chamou (ou no arquivo/pipe).
+fn write_out(text: &str) {
+    use std::io::Write;
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    static CONSOLE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let has_out = unsafe { GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) };
+    if has_out {
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        let _ = std::io::stdout().flush();
+        return;
+    }
+    let f = CONSOLE.get_or_init(|| {
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.ok()?;
+        std::fs::OpenOptions::new().write(true).open("CONOUT$").ok()
+    });
+    if let Some(mut f) = f.as_ref() {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
+fn measure_fps() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut fps = match vitral_system::fps::FpsMeter::start() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            write_out(&format!("FPS indisponível: {e:?}\n"));
+            None
+        }
+    };
+    let mut gpu = vitral_system::gpu::GpuMeter::new();
+    let mut cpu = vitral_system::stats::CpuMeter::default();
+    cpu.sample();
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        }
+        let f = fps.as_mut().map(|m| m.sample(pid));
+        let g = gpu.as_mut().and_then(|g| g.sample());
+        let c = cpu.sample();
+        write_out(&format!("processo {pid}: FPS {f:?}  CPU {c:?}%  GPU {g:?}%\n"));
+    }
+}
+
 fn print_ai_usage() {
     use std::io::Write;
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
