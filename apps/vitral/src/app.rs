@@ -149,6 +149,8 @@ pub struct App {
     /// Menor aviso de bateria fraca já dado nesta descarga (20 ou 10).
     low_warned: u8,
     timer_minutes: u32,
+    /// Menu do botão direito aberto (a ilha não se coloca por cima dele).
+    menu_open: bool,
     win_rect: RECT,
     region: Option<(i32, i32, i32, i32, i32)>,
     start: Instant,
@@ -272,6 +274,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             power: None,
             low_warned: 100,
             timer_minutes: 0,
+            menu_open: false,
             win_rect: r,
             region: None,
             start,
@@ -733,7 +736,7 @@ impl App {
 
     /// Volta a ficar por cima de tudo (avisos do Windows às vezes passam na frente).
     fn raise(&self) {
-        if self.visible() {
+        if self.visible() && !self.menu_open {
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
             }
@@ -1096,10 +1099,21 @@ impl App {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, w!("Esconder a ilha\tCtrl+Alt+Shift+I"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Sair do Vitral\tCtrl+Alt+Shift+Q"));
+            // O menu abre logo abaixo da ilha (na mesma direção do mouse), nunca por cima dela.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
+            let (w, _) = self.win_size();
+            let vis = self.island.visible(w, self.scale);
+            let below = self.win_rect.top + (vis.y + vis.h).ceil() as i32 + 6;
+            let r = self.win_rect;
+            if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
+                p.x = r.left + (vis.x + vis.w * 0.5) as i32;
+            }
+            let y = p.y.max(below);
+            self.menu_open = true;
             let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_TOPALIGN, p.x, p.y, None, self.hwnd, None);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_TOPALIGN, p.x, y, None, self.hwnd, None);
+            self.menu_open = false;
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             self.on_command(cmd.0 as usize);
