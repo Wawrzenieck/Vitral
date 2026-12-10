@@ -21,6 +21,25 @@ fn check(h: *mut core::ffi::c_void) -> windows_core::Result<H> {
 
 /// Faz o GET e devolve (código HTTP, corpo). Limite de 1 MB.
 pub fn get(host: &str, path: &str, user_agent: &str) -> windows_core::Result<(u32, Vec<u8>)> {
+    get_max(host, path, user_agent, 1024 * 1024)
+}
+
+/// Separa um endereço `https://host/caminho` (ou `webcal://`) em (host, caminho).
+pub fn split_url(url: &str) -> Option<(String, String)> {
+    let u = url.trim();
+    let rest = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("webcal://"))
+        .or_else(|| u.strip_prefix("webcals://"))?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    (!host.is_empty() && !host.contains(char::is_whitespace)).then(|| (host.to_string(), path.to_string()))
+}
+
+/// Faz o GET e devolve (código HTTP, corpo), lendo no máximo `max` bytes.
+pub fn get_max(host: &str, path: &str, user_agent: &str, max: usize) -> windows_core::Result<(u32, Vec<u8>)> {
     unsafe {
         let session = check(WinHttpOpen(
             &HSTRING::from(user_agent),
@@ -64,7 +83,7 @@ pub fn get(host: &str, path: &str, user_agent: &str) -> windows_core::Result<(u3
             let mut read = 0u32;
             WinHttpReadData(req.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read)?;
             body.truncate(start + read as usize);
-            if read == 0 || body.len() > 1024 * 1024 {
+            if read == 0 || body.len() > max {
                 break;
             }
         }
@@ -87,6 +106,13 @@ pub fn encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn splits() {
+        assert_eq!(super::split_url("webcal://ex.com/a/b.ics?x=1"), Some(("ex.com".into(), "/a/b.ics?x=1".into())));
+        assert_eq!(super::split_url(" https://ex.com "), Some(("ex.com".into(), "/".into())));
+        assert_eq!(super::split_url("http://ex.com/a"), None);
+    }
+
     #[test]
     fn encodes() {
         assert_eq!(super::encode("Ação & Já"), "A%C3%A7%C3%A3o%20%26%20J%C3%A1");

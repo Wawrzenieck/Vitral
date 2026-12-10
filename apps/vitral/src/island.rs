@@ -34,6 +34,10 @@ pub enum Popup {
     Battery { percent: u8, charging: bool, low: bool },
     /// Temporizador terminou.
     TimerDone { minutes: u32 },
+    /// Pomodoro mudou de fase (a que acabou → a que começou).
+    Pomodoro { ended: &'static str, next: &'static str, minutes: u32 },
+    /// Lembrete na hora marcada.
+    Reminder { text: String },
 }
 
 impl Popup {
@@ -46,6 +50,8 @@ impl Popup {
             Popup::Battery { low: true, .. } => Duration::from_millis(5000),
             Popup::Battery { .. } => Duration::from_millis(2500),
             Popup::TimerDone { .. } => Duration::from_millis(8000),
+            Popup::Pomodoro { .. } => Duration::from_millis(6000),
+            Popup::Reminder { .. } => Duration::from_millis(12000),
         }
     }
 }

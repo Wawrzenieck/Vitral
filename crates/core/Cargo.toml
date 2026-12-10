@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 log.workspace = true
 windows.workspace = true
+windows-core.workspace = true

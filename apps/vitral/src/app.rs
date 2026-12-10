@@ -64,6 +64,8 @@ const TIMER_DOCK: usize = 4;
 const TIMER_STARTED_OK: usize = 5;
 /// Barra superior: CPU/memória, áreas de trabalho, ícones da bandeja.
 const TIMER_BAR: usize = 6;
+/// Próximo lembrete.
+const TIMER_PROD: usize = 7;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -171,6 +173,10 @@ pub struct App {
     want_bar: bool,
     /// Ícones da bandeja (só com a barra superior ligada).
     tray: Option<Box<Tray>>,
+    /// Pomodoro, tarefas, notas, lembretes, clima e agenda (só com a barra superior).
+    prod: Option<crate::prod::Prod>,
+    /// O temporizador da ilha está mostrando o Pomodoro.
+    pomo_timer: bool,
     net: Option<NetworkWatcher>,
     /// Contagem do relógio da barra (a rede é relida a cada 30 s).
     bar_ticks: u32,
@@ -330,6 +336,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             topbar: None,
             want_bar: false,
             tray: None,
+            prod: None,
+            pomo_timer: false,
             net: None,
             ignore_taskbar_created_until: None,
             region_owner: Vec::new(),
@@ -621,7 +629,7 @@ impl App {
             _ => None,
         };
         let bar = match (&mut self.topbar, &self.gfx) {
-            (Some(b), Some(_)) => b.next_wake(now, min, live),
+            (Some(b), Some(_)) => b.next_wake(now, min, live, self.prod.as_ref()),
             _ => None,
         };
         self.want_island = matches!(island, Action::Render);
@@ -642,7 +650,20 @@ impl App {
     }
 
     fn island_action(&mut self, now: Instant) -> Action {
-        if self.island.timer.is_some_and(|(end, _)| now >= end) {
+        if self.pomo_timer {
+            if let Some(ended) = self.prod.as_mut().and_then(|p| p.pomo.check(now)) {
+                let p = &self.prod.as_ref().unwrap().pomo;
+                let (next, minutes) = (p.phase.label(), (p.total().as_secs() / 60) as u32);
+                log::info!("pomodoro: {} terminou, começa {next}", ended.label());
+                self.island.show_popup(Popup::Pomodoro { ended: ended.label(), next, minutes }, now);
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+                }
+                self.sync_pomodoro();
+                self.raise();
+            }
+        }
+        if !self.pomo_timer && self.island.timer.is_some_and(|(end, _)| now >= end) {
             self.island.timer = None;
             log::info!("temporizador de {} min terminou", self.timer_minutes);
             self.island.show_popup(Popup::TimerDone { minutes: self.timer_minutes }, now);
@@ -1154,6 +1175,14 @@ impl App {
                 }
                 self.topbar = Some(b);
                 self.start_tray();
+                if self.prod.is_none() && self.settings.get_bool("produtividade", true) {
+                    let mut p = crate::prod::Prod::new(&self.settings, self.hwnd);
+                    if self.opts.demo.is_none() {
+                        p.tick(&mut self.settings);
+                    }
+                    self.prod = Some(p);
+                    self.schedule_reminders();
+                }
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_BAR, 2000, None);
                 }
@@ -1172,8 +1201,13 @@ impl App {
             b.destroy();
             self.tray = None;
             self.net = None;
+            if let Some(mut p) = self.prod.take() {
+                p.save_store();
+            }
+            self.sync_pomodoro();
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_BAR);
+                let _ = KillTimer(Some(self.hwnd), TIMER_PROD);
             }
             self.update_capture();
             self.sync_regions();
@@ -1198,7 +1232,7 @@ impl App {
 
     fn bar_frame(&mut self) {
         let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) else { return };
-        if let Err(e) = b.frame(&g.gpu, self.capture.as_ref(), self.quality, self.tray.as_deref_mut()) {
+        if let Err(e) = b.frame(&g.gpu, self.capture.as_ref(), self.quality, self.tray.as_deref_mut(), self.prod.as_ref()) {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
                 log::warn!("placa de vídeo reiniciou (barra); recriando tudo");
                 if let Err(e) = self.init_graphics() {
@@ -1212,11 +1246,73 @@ impl App {
     }
 
     fn on_bar_request(&mut self, req: topbar::Request) {
-        if let topbar::Request::TurnOff = req {
-            self.settings.set_bool("barra_superior", false);
-            self.save_settings();
-            self.stop_topbar();
+        match req {
+            topbar::Request::TurnOff => {
+                self.settings.set_bool("barra_superior", false);
+                self.save_settings();
+                self.stop_topbar();
+            }
+            topbar::Request::Pomodoro => self.sync_pomodoro(),
+            topbar::Request::Reminders => {
+                if let Some(p) = &mut self.prod {
+                    p.save_store();
+                }
+                self.schedule_reminders();
+            }
+            topbar::Request::None => {}
         }
+    }
+
+    /// O temporizador da ilha acompanha o Pomodoro (correndo); pausado ou parado, some.
+    fn sync_pomodoro(&mut self) {
+        let t = self.prod.as_ref().and_then(|p| match p.pomo.state {
+            vitral_productivity::pomodoro::State::Running { end } => Some((end, p.pomo.total())),
+            _ => None,
+        });
+        if let Some(t) = t {
+            self.island.timer = Some(t);
+            self.pomo_timer = true;
+        } else if self.pomo_timer {
+            self.island.timer = None;
+            self.pomo_timer = false;
+        }
+        self.dirty = true;
+        if let Some(b) = &mut self.topbar {
+            b.dirty = true;
+        }
+    }
+
+    /// Programa o relógio para o próximo lembrete (no máximo 1 min de espera por vez).
+    fn schedule_reminders(&mut self) {
+        let next = self.prod.as_ref().and_then(|p| p.next_reminder_in());
+        unsafe {
+            match next {
+                Some(d) => {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_PROD, d.as_millis().clamp(300, 60_000) as u32, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_PROD);
+                }
+            }
+        }
+    }
+
+    fn check_reminders(&mut self) {
+        let due = self.prod.as_mut().map(|p| p.due_reminders()).unwrap_or_default();
+        if !due.is_empty() {
+            let text = due.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" · ");
+            log::info!("lembrete: {} aviso(s)", due.len());
+            self.island.show_popup(Popup::Reminder { text }, Instant::now());
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+            }
+            self.raise();
+            self.dirty = true;
+            if let Some(b) = &mut self.topbar {
+                b.on_panel_data();
+            }
+        }
+        self.schedule_reminders();
     }
 
     /// O Explorer reiniciou: a barra voltou e o dock precisa se reposicionar.
@@ -1475,10 +1571,23 @@ impl App {
         let now = Instant::now() + Duration::from_secs(3600);
         match what {
             "aberta" => self.island.pinned = true,
-            "barra-controles" | "barra-calendario" => {
-                let kind = if what == "barra-controles" { topbar::PanelKind::Control } else { topbar::PanelKind::Calendar };
+            "barra-controles" | "barra-calendario" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
+                let (kind, tab) = match what {
+                    "barra-controles" => (topbar::PanelKind::Control, 0),
+                    "barra-calendario" => (topbar::PanelKind::Calendar, 0),
+                    "barra-foco" => (topbar::PanelKind::Focus, 0),
+                    "barra-tarefas" => (topbar::PanelKind::Focus, 1),
+                    "barra-notas" => (topbar::PanelKind::Focus, 2),
+                    _ => (topbar::PanelKind::Focus, 3),
+                };
+                if let Some(p) = &mut self.prod {
+                    p.demo_data();
+                }
+                if what == "barra-foco" {
+                    self.sync_pomodoro();
+                }
                 if let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) {
-                    b.demo_panel(&g.gpu, kind);
+                    b.demo_panel(&g.gpu, kind, tab);
                 }
             }
             "dock-lupa" => {
@@ -1822,6 +1931,9 @@ impl App {
         // A bandeja sai antes: os programas voltam a falar só com o Explorer.
         self.tray = None;
         self.net = None;
+        if let Some(mut p) = self.prod.take() {
+            p.save_store();
+        }
         if self.taskbar_hidden {
             self.unhook_tray();
             vitral_shell::taskbar::restore();
@@ -1967,7 +2079,9 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if b.panel_hwnd() == Some(hwnd) {
-            if let Some(r) = b.handle_panel(msg, wp, lp, a.volume.as_ref()) {
+            let (r, req) = b.handle_panel(msg, wp, lp, a.volume.as_ref(), a.prod.as_mut(), &mut a.settings);
+            a.on_bar_request(req);
+            if let Some(r) = r {
                 return r;
             }
         }
@@ -2153,6 +2267,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if let Some(b) = &mut a.topbar {
                             b.tick();
                             b.check_desks();
+                            b.check_reserved();
                         }
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);
@@ -2161,7 +2276,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 n.refresh();
                             }
                         }
+                        if let Some(p) = &mut a.prod {
+                            if a.opts.demo.is_none() {
+                                p.tick(&mut a.settings);
+                            }
+                            p.save_store();
+                        }
                     }
+                    TIMER_PROD => a.check_reminders(),
                     TIMER_STARTED_OK => {
                         let _ = KillTimer(Some(hwnd), TIMER_STARTED_OK);
                         started_ok();
@@ -2244,6 +2366,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             m if m == traymod::WM_APP_TRAY => {
                 if let Some(b) = &mut a.topbar {
                     b.dirty = true;
+                }
+                LRESULT(0)
+            }
+            m if m == crate::prod::WM_APP_PROD => {
+                if let Some(b) = &mut a.topbar {
+                    b.dirty = true;
+                    b.on_panel_data();
                 }
                 LRESULT(0)
             }

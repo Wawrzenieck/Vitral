@@ -376,3 +376,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
     }
 }
+
+/// Mensagem de barra de app (reservar espaço na tela) para o Explorer.
+///
+/// O Windows manda essas mensagens para a primeira janela "Shell_TrayWnd", que é a nossa
+/// bandeja. Vindas do próprio Vitral, a posição pedida se perdia no caminho (as janelas
+/// maximizadas ficavam por baixo da barra). Então a bandeja sai da frente por um instante
+/// e a mensagem vai direto para o Explorer.
+pub fn appbar_msg(msg: u32, abd: &mut windows::Win32::UI::Shell::APPBARDATA) -> usize {
+    use windows::Win32::UI::Shell::SHAppBarMessage;
+    unsafe {
+        let tray = TRAY.as_ref();
+        let ours = tray.filter(|t| t.is_first()).map(|t| t.hwnd);
+        if let Some(h) = ours {
+            let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+        }
+        let r = SHAppBarMessage(msg, abd);
+        if let (Some(t), Some(_)) = (tray, ours) {
+            t.reassert();
+        }
+        r
+    }
+}

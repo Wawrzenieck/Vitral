@@ -1,6 +1,7 @@
 //! Base compartilhada por todos os executáveis do Vitral.
 
 pub mod alloc;
+pub mod http;
 pub mod logging;
 pub mod paths;
 pub mod process_stats;

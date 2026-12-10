@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CU
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, HMONITOR, SetWindowRgn};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA, SHAppBarMessage};
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, PCWSTR, w};
 
@@ -351,16 +351,17 @@ impl Dock {
     /// Reserva o espaço do dock na tela (janelas maximizadas param em cima dele) quando
     /// a barra do Windows está escondida e o dock não se esconde sozinho.
     fn update_appbar(&mut self) {
-        let want = self.taskbar_hidden && self.autohide == AutoHide::Never && !self.fullscreen;
-        unsafe {
+        // Em tela cheia o dock só se esconde e mantém o espaço (como a barra do Windows).
+        let want = self.taskbar_hidden && self.autohide == AutoHide::Never;
+        {
             let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
             if want && !self.appbar {
                 abd.uCallbackMessage = WM_APP_DOCK_APPBAR;
-                SHAppBarMessage(ABM_NEW, &mut abd);
+                crate::tray::appbar_msg(ABM_NEW, &mut abd);
                 self.appbar = true;
             }
             if !want && self.appbar {
-                SHAppBarMessage(ABM_REMOVE, &mut abd);
+                crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
                 self.appbar = false;
                 return;
             }
@@ -369,18 +370,18 @@ impl Dock {
                 let h = ((self.icon + 16.0 + BOTTOM) * self.scale).round() as i32;
                 abd.uEdge = ABE_BOTTOM;
                 abd.rc = RECT { left: m.left, top: m.bottom - h, right: m.right, bottom: m.bottom };
-                SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                crate::tray::appbar_msg(ABM_QUERYPOS, &mut abd);
                 abd.rc.top = abd.rc.bottom - h;
-                SHAppBarMessage(ABM_SETPOS, &mut abd);
+                crate::tray::appbar_msg(ABM_SETPOS, &mut abd);
             }
         }
     }
 
     pub fn destroy(&mut self) {
         if self.appbar {
-            unsafe {
+            {
                 let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
-                SHAppBarMessage(ABM_REMOVE, &mut abd);
+                crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
             }
             self.appbar = false;
         }

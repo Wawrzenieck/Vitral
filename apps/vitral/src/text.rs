@@ -26,6 +26,8 @@ pub struct Fonts {
     pub body_right: IDWriteTextFormat,
     /// Texto normal centralizado (calendário).
     pub body_center: IDWriteTextFormat,
+    /// Número grande (Pomodoro, temperatura).
+    pub big: IDWriteTextFormat,
 }
 
 fn format(
@@ -75,6 +77,7 @@ impl Fonts {
             small_icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 9.0 * scale, c)?,
             body_right: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             body_center: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, c)?,
+            big: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 40.0 * scale, c)?,
         })
     }
 }
@@ -120,4 +123,11 @@ pub mod glyph {
     pub const VOL3: &str = "\u{E995}";
     pub const LEFT: &str = "\u{E76B}";
     pub const RIGHT: &str = "\u{E76C}";
+    pub const BELL: &str = "\u{EA8F}";
+    pub const TASKS: &str = "\u{E9D5}";
+    pub const ADD: &str = "\u{E710}";
+    pub const CLOSE: &str = "\u{E711}";
+    pub const DELETE: &str = "\u{E74D}";
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const BACK: &str = "\u{E72B}";
 }

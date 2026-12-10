@@ -532,6 +532,29 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
             let label = format!("{minutes} min");
             text::draw(c.d2d, &c.fonts.body, c.brush, &label, rect(mx, y0, shape.x + shape.w - pad - mx, h));
         }
+        Popup::Pomodoro { ended, next, minutes } => {
+            c.color(TIMER_COLOR.0, TIMER_COLOR.1, TIMER_COLOR.2, 1.0);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::TIMER, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            c.white(0.95);
+            let title = if *next == "Foco" { "Hora de focar".to_string() } else { format!("{ended} concluído") };
+            let tw = c.s(130.0).min(right - tx);
+            text::draw(c.d2d, &c.fonts.title, c.brush, &title, rect(tx, y0, tw, h));
+            c.white(0.7);
+            let mx = tx + tw;
+            if mx < right {
+                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{next} · {minutes} min"), rect(mx, y0, right - mx, h));
+            }
+        }
+        Popup::Reminder { text: msg } => {
+            c.color(1.0, 0.78, 0.35, 1.0);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, msg, rect(tx, y0, right - tx, h));
+        }
         Popup::Agent { name, working, text: msg } => {
             if *working {
                 c.color(0.70, 0.75, 1.0, 0.95);

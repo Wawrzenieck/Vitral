@@ -1,0 +1,13 @@
+[package]
+name = "vitral-productivity"
+description = "Produtividade do Vitral: Pomodoro, tarefas, notas, lembretes, clima (Open-Meteo) e agenda (ICS)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+vitral-core.workspace = true

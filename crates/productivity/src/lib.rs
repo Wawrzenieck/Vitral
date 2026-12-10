@@ -1,0 +1,10 @@
+//! Produtividade do Vitral: Pomodoro, tarefas, notas, lembretes, clima e agenda.
+//!
+//! Só lógica (sem janelas): fácil de testar. O desenho fica no app.
+
+pub mod ics;
+pub mod json;
+pub mod pomodoro;
+pub mod store;
+pub mod time;
+pub mod weather;

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUB
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::Shell::{ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage, ShellExecuteW};
+use windows::Win32::UI::Shell::{ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBARDATA, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, PCWSTR, w};
 
@@ -27,7 +27,10 @@ use vitral_system::stats::CpuMeter;
 
 use crate::draw::{self, Ctx, rect};
 use crate::glasswin::{GlassWin, panel_params};
+use crate::prod::{self, Prod};
+use crate::prodpanel::{self, CalView, FocusView};
 use crate::sys;
+use crate::textedit::{KeyResult, TextEdit};
 use crate::text::{self, glyph};
 use crate::tray::{self, Tray};
 
@@ -36,11 +39,10 @@ pub const WM_APP_BAR_APPBAR: u32 = WM_APP + 42;
 /// Dados do painel chegaram (rádios, brilho de monitor externo).
 pub const WM_APP_PANEL_DATA: u32 = WM_APP + 43;
 
-const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
+pub(crate) const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
 const TIP_DELAY: Duration = Duration::from_millis(550);
 
 const DIAS: [&str; 7] = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."];
-const DIAS_LONGOS: [&str; 7] = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
 const MESES: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,18 +55,26 @@ enum Hit {
     Battery,
     Clock,
     Stats,
+    Weather,
+    Focus,
 }
 
 /// O que a barra pediu para a ilha fazer.
 pub enum Request {
     None,
     TurnOff,
+    /// O Pomodoro mudou (a ilha mostra o tempo).
+    Pomodoro,
+    /// Os lembretes mudaram (reprogramar o aviso).
+    Reminders,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelKind {
     Control,
     Calendar,
+    /// Pomodoro, tarefas, notas e lembretes.
+    Focus,
 }
 
 #[derive(Default)]
@@ -75,7 +85,7 @@ struct PanelData {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum PHit {
+pub(crate) enum PHit {
     Wifi,
     Bluetooth,
     Mute,
@@ -88,6 +98,30 @@ enum PHit {
     PrevMonth,
     NextMonth,
     Today,
+    Day(i64),
+    AgendaSetup,
+    SetupSave,
+    SetupCancel,
+    WeatherToggle,
+    Tab(u8),
+    PomoStart,
+    PomoSkip,
+    PomoStop,
+    /// Ajuste do Pomodoro (qual linha, mais?).
+    Adj(u8, bool),
+    /// Caixa de texto.
+    Field(u8),
+    TaskAdd,
+    TaskCycle(u64),
+    TaskDel(u64),
+    TaskRow(u64),
+    NoteNew,
+    NoteOpen(u64),
+    NoteBack,
+    NoteDel,
+    RemAdd,
+    RemDel(u64),
+    RemRow(u64),
 }
 
 struct Panel {
@@ -100,6 +134,22 @@ struct Panel {
     data: Arc<Mutex<PanelData>>,
     opened: Instant,
     dirty: bool,
+    /// Aba do painel de Foco.
+    tab: u8,
+    edits: Vec<TextEdit>,
+    focus_edit: Option<usize>,
+    note_open: Option<u64>,
+    hint: Option<String>,
+    scroll: f32,
+    content_h: f32,
+    /// Dia escolhido no calendário (dias desde 1970).
+    day: Option<i64>,
+    /// Calendário mostrando a configuração de agenda e clima.
+    setup: bool,
+    /// Metade de um caractere (emoji) que chegou em dois WM_CHAR.
+    surrogate: Option<u16>,
+    /// Segundos do Pomodoro mostrados no painel.
+    shown_secs: Option<u64>,
 }
 
 struct Tip {
@@ -115,6 +165,7 @@ pub struct TopBar {
     pub scale: f32,
     appbar: bool,
     in_appbar: bool,
+    last_reserve_fix: Option<Instant>,
     pub dirty: bool,
     fullscreen: bool,
     mouse: Option<(f32, f32)>,
@@ -138,6 +189,10 @@ pub struct TopBar {
     prints: bool,
     notify: HWND,
     pub frames: u64,
+    weather_on: bool,
+    dwrite: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    /// Minutos do Pomodoro mostrados na barra.
+    pomo_shown: Option<u64>,
 }
 
 fn now_local() -> windows::Win32::Foundation::SYSTEMTIME {
@@ -188,6 +243,7 @@ impl TopBar {
             scale,
             appbar: false,
             in_appbar: false,
+            last_reserve_fix: None,
             dirty: true,
             fullscreen: false,
             mouse: None,
@@ -210,6 +266,9 @@ impl TopBar {
             prints,
             notify,
             frames: 0,
+            weather_on: settings.get_bool("clima", true),
+            dwrite: gpu.dwrite.clone(),
+            pomo_shown: None,
         };
         b.update_appbar();
         b.win.show(false);
@@ -222,9 +281,9 @@ impl TopBar {
         self.panel = None;
         self.tip = None;
         if self.appbar {
-            unsafe {
+            {
                 let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
-                SHAppBarMessage(ABM_REMOVE, &mut abd);
+                crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
             }
             self.appbar = false;
         }
@@ -242,17 +301,19 @@ impl TopBar {
     }
 
     fn update_appbar_now(&mut self) {
-        let want = !self.fullscreen;
-        unsafe {
+        // Em tela cheia a barra só se esconde e continua com o espaço reservado (como a
+        // barra do Windows): soltar e pedir de novo deixava, às vezes, o topo sem reserva.
+        let want = true;
+        {
             let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
             if want && !self.appbar {
                 abd.uCallbackMessage = WM_APP_BAR_APPBAR;
-                SHAppBarMessage(ABM_NEW, &mut abd);
+                crate::tray::appbar_msg(ABM_NEW, &mut abd);
                 self.appbar = true;
             }
             if !want {
                 if self.appbar {
-                    SHAppBarMessage(ABM_REMOVE, &mut abd);
+                    crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
                     self.appbar = false;
                 }
                 return;
@@ -261,10 +322,36 @@ impl TopBar {
             let h = (BAR_H * self.scale).round() as i32;
             abd.uEdge = ABE_TOP;
             abd.rc = RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h };
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            crate::tray::appbar_msg(ABM_QUERYPOS, &mut abd);
             abd.rc.bottom = abd.rc.top + h;
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
+            crate::tray::appbar_msg(ABM_SETPOS, &mut abd);
         }
+    }
+
+    /// Confere se o Windows ainda guarda o espaço da barra; se esqueceu, pede de novo
+    /// (senão as janelas maximizadas ficam por baixo da barra).
+    pub fn check_reserved(&mut self) {
+        if self.fullscreen || self.in_appbar {
+            return;
+        }
+        if self.last_reserve_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        let mi = sys::monitor_info(self.hmon);
+        let h = (BAR_H * self.scale).round() as i32;
+        if mi.rcWork.top >= mi.rcMonitor.top + h {
+            return;
+        }
+        log::warn!("o Windows perdeu o espaço reservado da barra superior: pedindo de novo");
+        self.last_reserve_fix = Some(Instant::now());
+        if self.appbar {
+            {
+                let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+                crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
+            }
+            self.appbar = false;
+        }
+        self.update_appbar();
     }
 
     /// O Explorer reiniciou: o lugar reservado precisa ser pedido de novo.
@@ -378,13 +465,27 @@ impl TopBar {
     }
 
     /// Quando acordar para redesenhar (None = só quando chegar mensagem).
-    pub fn next_wake(&mut self, now: Instant, capture_min: Duration, live: bool) -> Option<Instant> {
+    pub fn next_wake(&mut self, now: Instant, capture_min: Duration, live: bool, prod: Option<&Prod>) -> Option<Instant> {
         if self.fullscreen {
             return None;
         }
         let t = now_local();
         if t.wMinute != self.minute {
             self.dirty = true;
+        }
+        // Pomodoro: a barra mostra os minutos; o painel aberto, os segundos.
+        let pomo_left = prod.and_then(|p| if p.pomo.is_running() { p.pomo.left(now) } else { None });
+        let shown = prod.and_then(|p| p.pomo.left(now)).map(|l| (l.as_millis() as u64).div_ceil(60_000));
+        if shown != self.pomo_shown {
+            self.dirty = true;
+        }
+        if let (Some(p), Some(l)) = (self.panel.as_mut(), pomo_left) {
+            if p.kind == PanelKind::Focus && p.tab == 0 {
+                let secs = (l.as_millis() as u64).div_ceil(1000);
+                if Some(secs) != p.shown_secs {
+                    p.dirty = true;
+                }
+            }
         }
         if let Some((h, since)) = self.hover_since {
             if matches!(h, Hit::Tray(_)) && self.tip.is_none() && now.duration_since(since) >= TIP_DELAY {
@@ -400,6 +501,15 @@ impl TopBar {
         if let Some((Hit::Tray(_), since)) = self.hover_since {
             if self.tip.is_none() {
                 wake = wake.min(since + TIP_DELAY);
+            }
+        }
+        if let Some(l) = pomo_left {
+            let ms = l.as_millis() as u64;
+            let to_min = match ms % 60_000 { 0 => 60_000, r => r };
+            wake = wake.min(now + Duration::from_millis(to_min + 3));
+            if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Focus && p.tab == 0) {
+                let to_sec = match ms % 1000 { 0 => 1000, r => r };
+                wake = wake.min(now + Duration::from_millis(to_sec + 2));
             }
         }
         if live && (self.win.bg_dirty || self.panel.as_ref().is_some_and(|p| p.win.bg_dirty)) {
@@ -419,7 +529,7 @@ impl TopBar {
 
     // ---------- desenho ----------
 
-    pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, mut tray: Option<&mut Tray>) -> windows_core::Result<()> {
+    pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, mut tray: Option<&mut Tray>, prod: Option<&Prod>) -> windows_core::Result<()> {
         let now = Instant::now();
         let t = now_local();
         self.minute = t.wMinute;
@@ -442,6 +552,13 @@ impl TopBar {
         let battery = self.battery;
         let volume = self.volume;
         let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct));
+        let weather = if self.weather_on {
+            prod.and_then(|p| p.shared.lock().unwrap().weather.as_ref().map(|w| (w.temp, w.code, w.is_day)))
+        } else {
+            None
+        };
+        let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
+        self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
         self.win.draw(gpu, capture, quality, shape, cursor, |c| {
             let cy = bh * 0.5;
@@ -543,6 +660,39 @@ impl TopBar {
             }
             hits.push((Hit::Net, r));
             x -= 34.0;
+            // Clima.
+            if let Some((temp, code, day)) = weather {
+                let ww = 58.0;
+                let r = rect(x - ww, 3.0, ww, bh - 6.0);
+                hl(c, r, Hit::Weather);
+                prodpanel::draw_sky(c, r.left + 14.0, cy, 17.0, vitral_productivity::weather::sky(code), day);
+                c.white(0.92);
+                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{temp:.0}°"), sr(c, rect(r.left + 27.0, 0.0, ww - 27.0, bh)));
+                hits.push((Hit::Weather, r));
+                x -= ww + 4.0;
+            }
+            // Foco (Pomodoro, tarefas, notas, lembretes).
+            {
+                let fw = if pomo.is_some() { 64.0 } else { 30.0 };
+                let r = rect(x - fw, 3.0, fw, bh - 6.0);
+                hl(c, r, Hit::Focus);
+                match pomo {
+                    Some((left, phase, running)) => {
+                        let col = if phase == vitral_productivity::pomodoro::Phase::Focus { draw::TIMER_COLOR } else { prodpanel::GREEN };
+                        c.color(col.0, col.1, col.2, if running { 1.0 } else { 0.55 });
+                        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TIMER, sr(c, rect(r.left + 2.0, 0.0, 26.0, bh)));
+                        c.white(if running { 0.95 } else { 0.6 });
+                        let mins = (left.as_millis() as u64).div_ceil(60_000);
+                        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{mins} min"), sr(c, rect(r.left + 28.0, 0.0, fw - 28.0, bh)));
+                    }
+                    None => {
+                        c.white(0.88);
+                        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TASKS, sr(c, r));
+                    }
+                }
+                hits.push((Hit::Focus, r));
+                x -= fw + 4.0;
+            }
             // CPU e memória.
             if let Some((cpu, mem)) = stats {
                 let sw = 118.0;
@@ -598,7 +748,7 @@ impl TopBar {
         self.update_tip(gpu, capture, quality, tray.as_deref(), now)?;
         // Painel aberto.
         if self.panel.as_ref().is_some_and(|p| p.dirty || p.win.bg_dirty) {
-            self.draw_panel(gpu, capture, quality)?;
+            self.draw_panel(gpu, capture, quality, prod)?;
         }
         Ok(())
     }
@@ -649,13 +799,14 @@ impl TopBar {
         let s = self.scale;
         let (pw, ph) = match kind {
             PanelKind::Control => (330.0, 330.0),
-            PanelKind::Calendar => (300.0, 318.0),
+            PanelKind::Calendar => (320.0, 570.0),
+            PanelKind::Focus => (360.0, 476.0),
         };
         let m = sys::monitor_info(self.hmon).rcMonitor;
         let ax = self.win.rect.left as f32 + anchor.right * s;
         let left = (ax - pw * s).clamp(m.left as f32 + 6.0, m.right as f32 - pw * s - 6.0) as i32;
         let top = self.win.rect.bottom + (6.0 * s) as i32;
-        let rc = RECT { left, top, right: left + (pw * s) as i32, bottom: top + (ph * s) as i32 };
+        let rc = RECT { left, top, right: left + (pw * s) as i32, bottom: (top + (ph * s) as i32).min(m.bottom - 6) };
         let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
         win.show(true);
         let data = Arc::new(Mutex::new(PanelData::default()));
@@ -674,42 +825,94 @@ impl TopBar {
                 }
             });
         }
-        self.panel = Some(Panel { kind, win, mouse: None, month: 0, drag: None, hits: Vec::new(), data, opened: Instant::now(), dirty: true });
+        let edits = match kind {
+            PanelKind::Focus => vec![
+                TextEdit::new("Nova tarefa…", false),
+                TextEdit::new("Escreva sua nota…", true),
+                TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
+            ],
+            PanelKind::Calendar => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
+            PanelKind::Control => Vec::new(),
+        };
+        self.panel = Some(Panel {
+            kind,
+            win,
+            mouse: None,
+            month: 0,
+            drag: None,
+            hits: Vec::new(),
+            data,
+            opened: Instant::now(),
+            dirty: true,
+            tab: 0,
+            edits,
+            focus_edit: None,
+            note_open: None,
+            hint: None,
+            scroll: 0.0,
+            content_h: 0.0,
+            day: None,
+            setup: false,
+            surrogate: None,
+            shown_secs: None,
+        });
         Ok(())
     }
 
     /// Demonstração: abre um painel como se tivesse clicado.
-    pub fn demo_panel(&mut self, gpu: &Gpu, kind: PanelKind) {
+    pub fn demo_panel(&mut self, gpu: &Gpu, kind: PanelKind, tab: u8) {
         let w = self.win.size_px().0 / self.scale;
         let _ = self.open_panel(gpu, kind, rect(w - 160.0, 3.0, 150.0, BAR_H - 6.0));
+        if let Some(p) = &mut self.panel {
+            p.tab = tab;
+        }
     }
 
     pub fn panel_hwnd(&self) -> Option<HWND> {
         self.panel.as_ref().map(|p| p.win.hwnd)
     }
 
-    fn draw_panel(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality) -> windows_core::Result<()> {
+    fn draw_panel(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, prod: Option<&Prod>) -> windows_core::Result<()> {
+        let weather_on = self.weather_on;
+        let dw = self.dwrite.clone();
+        let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
-        let (w, h) = p.win.size_px();
-        let s = p.win.scale;
+        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, .. } = p;
+        let (w, h) = win.size_px();
+        let s = win.scale;
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
-        let cursor = p.mouse.map(|(x, y)| (x * s, y * s));
-        let hover = p.mouse.and_then(|(x, y)| p.hits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
+        let cursor = mouse.map(|(x, y)| (x * s, y * s));
+        let hover = mouse.and_then(|(x, y)| phits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
         let mut hits: Vec<(PHit, D2D_RECT_F)> = Vec::new();
-        let data = p.data.lock().unwrap();
-        let radios = data.radios;
-        let ext = data.ext_brightness;
-        drop(data);
-        let kind = p.kind;
-        let month = p.month;
-        let (net, vol, bat, bright) = (self.net.clone(), self.volume, self.battery, self.brightness.or(ext));
+        let d = data.lock().unwrap();
+        let (radios, ext) = (d.radios, d.ext_brightness);
+        drop(d);
+        let bright = bright_self.or(ext);
         let (pw, ph) = (w / s, h / s);
-        p.win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
+        let now = Instant::now();
+        let kind = *kind;
+        if kind == PanelKind::Focus {
+            *shown_secs = prod.and_then(|pr| pr.pomo.left(now)).map(|l| (l.as_millis() as u64).div_ceil(1000));
+        }
+        let mut ch = 0.0;
+        let today = prod::now_min().div_euclid(1440);
+        win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
             PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright),
-            PanelKind::Calendar => draw_calendar(c, pw, ph, &mut hits, hover, month),
+            PanelKind::Calendar => {
+                let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
+                let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit };
+                prodpanel::draw_cal_extra(c, &dw, pw, y, &mut hits, hover, &v, edits);
+            }
+            PanelKind::Focus => {
+                if let Some(pr) = prod {
+                    let v = FocusView { tab: *tab, prod: pr, note_open: *note_open, hint: hint.as_deref(), scroll: *scroll, now, focus_edit: *focus_edit };
+                    ch = prodpanel::draw_focus(c, &dw, pw, ph, &mut hits, hover, &v, edits);
+                }
+            }
         })?;
-        p.hits = hits;
-        p.dirty = false;
+        *phits = hits;
+        *content_h = ch;
+        *dirty = false;
         Ok(())
     }
 
@@ -775,9 +978,14 @@ impl TopBar {
                                 self.check_desks();
                             }
                         }
-                        Hit::Clock => {
+                        Hit::Clock | Hit::Weather => {
                             if let Some(g) = gpu {
                                 let _ = self.open_panel(g, PanelKind::Calendar, r);
+                            }
+                        }
+                        Hit::Focus => {
+                            if let Some(g) = gpu {
+                                let _ = self.open_panel(g, PanelKind::Focus, r);
                             }
                         }
                         Hit::Net | Hit::Volume | Hit::Battery => {
@@ -875,24 +1083,81 @@ impl TopBar {
     }
 
     /// Mensagens da janela do painel aberto.
-    pub fn handle_panel(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, volume: Option<&vitral_system::volume::VolumeWatcher>) -> Option<LRESULT> {
-        let Some(p) = self.panel.as_mut() else { return None };
+    pub fn handle_panel(
+        &mut self,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        volume: Option<&vitral_system::volume::VolumeWatcher>,
+        mut prod: Option<&mut Prod>,
+        settings: &mut Settings,
+    ) -> (Option<LRESULT>, Request) {
+        let mut req = Request::None;
+        let Some(p) = self.panel.as_mut() else { return (None, req) };
         let s = p.win.scale;
         let pt = ((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s);
         let hit = |p: &Panel, x: f32, y: f32| p.hits.iter().find(|(_, r)| inside(r, x, y)).copied();
+        let done = Some(LRESULT(0));
         match msg {
             WM_ACTIVATE => {
                 // Clicou fora: fecha (menos logo ao abrir, quando o foco ainda está chegando).
                 if (wp.0 & 0xffff) as u32 == WA_INACTIVE && p.opened.elapsed() > Duration::from_millis(150) {
+                    if let Some(pr) = prod.as_deref_mut() {
+                        close_note(p, pr);
+                    }
                     self.panel = None;
                     self.dirty = true;
                 }
-                Some(LRESULT(0))
+                (done, req)
             }
-            WM_KEYDOWN if wp.0 as u16 == 0x1B => {
-                self.panel = None;
-                self.dirty = true;
-                Some(LRESULT(0))
+            WM_KEYDOWN => {
+                let vk = wp.0 as u16;
+                if vk == 0x1B {
+                    if p.setup {
+                        p.setup = false;
+                        p.focus_edit = None;
+                        self.weather_on = settings.get_bool("clima", true);
+                    } else if p.note_open.is_some() {
+                        if let Some(pr) = prod.as_deref_mut() {
+                            close_note(p, pr);
+                        }
+                    } else {
+                        self.panel = None;
+                        self.dirty = true;
+                        return (done, req);
+                    }
+                    p.dirty = true;
+                    return (done, req);
+                }
+                let Some(i) = p.focus_edit else { return (None, req) };
+                match p.edits[i].key(vk, p.win.hwnd) {
+                    KeyResult::Enter => req = submit(p, i, prod.as_deref_mut(), settings, &mut self.weather_on),
+                    KeyResult::Changed => sync_note(p, prod.as_deref_mut()),
+                    KeyResult::Moved => {}
+                    KeyResult::Ignored => return (None, req),
+                }
+                p.dirty = true;
+                (done, req)
+            }
+            WM_CHAR => {
+                let Some(i) = p.focus_edit else { return (None, req) };
+                let u = wp.0 as u16;
+                if (0xD800..0xDC00).contains(&u) {
+                    p.surrogate = Some(u);
+                    return (done, req);
+                }
+                let ch = if (0xDC00..0xE000).contains(&u) {
+                    p.surrogate.take().and_then(|hi| char::decode_utf16([hi, u]).next()).and_then(|r| r.ok())
+                } else {
+                    char::from_u32(u as u32)
+                };
+                if let Some(ch) = ch {
+                    if p.edits[i].char(ch) {
+                        sync_note(p, prod.as_deref_mut());
+                        p.dirty = true;
+                    }
+                }
+                (done, req)
             }
             WM_MOUSEMOVE => {
                 p.mouse = Some(pt);
@@ -904,7 +1169,7 @@ impl TopBar {
                     }
                 }
                 p.dirty = true;
-                Some(LRESULT(0))
+                (done, req)
             }
             WM_LBUTTONDOWN => {
                 if let Some((h @ (PHit::Volume | PHit::Brightness), r)) = hit(p, pt.0, pt.1) {
@@ -916,19 +1181,30 @@ impl TopBar {
                     apply_slider(h, v, volume, self.hmon, &mut self.brightness, p);
                     p.dirty = true;
                 }
-                Some(LRESULT(0))
+                // Caixa de texto: põe o cursor onde clicou.
+                if let Some((PHit::Field(i), _)) = hit(p, pt.0, pt.1) {
+                    let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+                    let i = i as usize;
+                    if let Some(e) = p.edits.get_mut(i) {
+                        e.click(pt.0 * s, pt.1 * s, shift, &self.dwrite, &p.win.fonts.body, s);
+                        p.focus_edit = Some(i);
+                        p.dirty = true;
+                    }
+                }
+                (done, req)
             }
             WM_LBUTTONUP => {
                 if p.drag.take().is_some() {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
-                    return Some(LRESULT(0));
+                    return (done, req);
                 }
                 let mut close = false;
-                match hit(p, pt.0, pt.1).map(|(h, _)| h) {
+                let h = hit(p, pt.0, pt.1).map(|(h, _)| h);
+                match h {
                     Some(PHit::Wifi) | Some(PHit::Bluetooth) => {
-                        let wifi = matches!(hit(p, pt.0, pt.1), Some((PHit::Wifi, _)));
+                        let wifi = h == Some(PHit::Wifi);
                         let data = p.data.clone();
                         let cur = data.lock().unwrap().radios.and_then(|r| if wifi { r.wifi } else { r.bluetooth });
                         if let Some(on) = cur {
@@ -972,8 +1248,45 @@ impl TopBar {
                     }
                     Some(PHit::PrevMonth) => p.month -= 1,
                     Some(PHit::NextMonth) => p.month += 1,
-                    Some(PHit::Today) => p.month = 0,
-                    _ => {}
+                    Some(PHit::Today) => {
+                        p.month = 0;
+                        p.day = None;
+                    }
+                    Some(PHit::Day(d)) => p.day = Some(d),
+                    Some(PHit::AgendaSetup) => {
+                        p.setup = true;
+                        if p.edits.len() >= 2 {
+                            p.edits[prodpanel::F_ICS].set(settings.get("agenda_ics").unwrap_or(""));
+                            p.edits[prodpanel::F_CITY].set(settings.get("clima_cidade").unwrap_or(""));
+                        }
+                        p.focus_edit = Some(prodpanel::F_ICS);
+                    }
+                    Some(PHit::SetupSave) => req = submit(p, prodpanel::F_ICS, prod.as_deref_mut(), settings, &mut self.weather_on),
+                    Some(PHit::SetupCancel) => {
+                        p.setup = false;
+                        p.focus_edit = None;
+                        self.weather_on = settings.get_bool("clima", true);
+                    }
+                    Some(PHit::WeatherToggle) => self.weather_on = !self.weather_on,
+                    Some(PHit::Tab(t)) => {
+                        if let Some(pr) = prod.as_deref_mut() {
+                            close_note(p, pr);
+                        }
+                        p.tab = t;
+                        p.scroll = 0.0;
+                        p.hint = None;
+                        p.focus_edit = match t {
+                            1 => Some(prodpanel::F_TASK),
+                            3 => Some(prodpanel::F_REMINDER),
+                            _ => None,
+                        };
+                    }
+                    Some(h) => {
+                        if let Some(pr) = prod.as_deref_mut() {
+                            req = panel_action(p, h, pr, settings);
+                        }
+                    }
+                    None => {}
                 }
                 if close {
                     self.panel = None;
@@ -981,17 +1294,26 @@ impl TopBar {
                 } else if let Some(p) = self.panel.as_mut() {
                     p.dirty = true;
                 }
-                Some(LRESULT(0))
+                self.dirty = true;
+                (done, req)
             }
             WM_MOUSEWHEEL => {
-                if p.kind == PanelKind::Calendar {
-                    let d = ((wp.0 >> 16) & 0xffff) as i16;
-                    p.month += if d > 0 { -1 } else { 1 };
-                    p.dirty = true;
+                let d = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+                match p.kind {
+                    PanelKind::Calendar if !p.setup => {
+                        p.month += if d > 0.0 { -1 } else { 1 };
+                        p.dirty = true;
+                    }
+                    PanelKind::Focus => {
+                        let max = (p.content_h - 340.0).max(0.0);
+                        p.scroll = (p.scroll - d * 48.0).clamp(0.0, max);
+                        p.dirty = true;
+                    }
+                    _ => {}
                 }
-                Some(LRESULT(0))
+                (done, req)
             }
-            _ => None,
+            _ => (None, req),
         }
     }
 
@@ -1006,8 +1328,180 @@ impl TopBar {
     }
 }
 
+/// Copia o texto da nota aberta para a lista (grava logo depois).
+fn sync_note(p: &mut Panel, prod: Option<&mut Prod>) {
+    let (Some(id), Some(pr)) = (p.note_open, prod) else { return };
+    if p.kind != PanelKind::Focus || p.focus_edit != Some(prodpanel::F_NOTE) {
+        return;
+    }
+    if let Some(n) = pr.store.notes.iter_mut().find(|n| n.id == id) {
+        n.text = p.edits[prodpanel::F_NOTE].text.clone();
+        pr.dirty_store = true;
+    }
+}
+
+/// Fecha a nota aberta (nota vazia some).
+fn close_note(p: &mut Panel, pr: &mut Prod) {
+    let Some(id) = p.note_open.take() else { return };
+    if pr.store.notes.iter().any(|n| n.id == id && n.text.trim().is_empty()) {
+        pr.store.notes.retain(|n| n.id != id);
+    }
+    pr.dirty_store = true;
+    if p.focus_edit == Some(prodpanel::F_NOTE) {
+        p.focus_edit = None;
+    }
+}
+
+/// Enter numa caixa de texto (ou o botão ao lado dela).
+fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Settings, weather_on: &mut bool) -> Request {
+    match p.kind {
+        PanelKind::Calendar => {
+            let ics = p.edits[prodpanel::F_ICS].text.trim().to_string();
+            let city = p.edits[prodpanel::F_CITY].text.trim().to_string();
+            if city != settings.get("clima_cidade").unwrap_or("").trim() {
+                // Outra cidade (ou nenhuma): procura de novo.
+                for k in ["clima_lat", "clima_lon", "clima_lugar"] {
+                    settings.set(k, "");
+                }
+            }
+            settings.set("agenda_ics", &ics);
+            settings.set("clima_cidade", &city);
+            settings.set_bool("clima", *weather_on);
+            let _ = settings.save();
+            if let Some(pr) = prod {
+                pr.reload(settings);
+            }
+            p.setup = false;
+            p.focus_edit = None;
+            log::info!("agenda e clima configurados ({} link(s) de agenda, cidade: {})", ics.split_whitespace().count(), if city.is_empty() { "automática" } else { &city });
+            Request::None
+        }
+        PanelKind::Focus => {
+            let Some(pr) = prod else { return Request::None };
+            match i {
+                prodpanel::F_TASK => {
+                    let t = p.edits[i].take();
+                    if !t.trim().is_empty() {
+                        pr.store.add_task(&t);
+                        pr.dirty_store = true;
+                    }
+                    Request::None
+                }
+                prodpanel::F_REMINDER => {
+                    let t = p.edits[i].text.clone();
+                    match vitral_productivity::store::parse_when(&t, prod::now_min()) {
+                        Some((text, at)) if !text.trim().is_empty() => {
+                            pr.store.add_reminder(&text, at);
+                            pr.dirty_store = true;
+                            p.edits[i].take();
+                            p.hint = Some(format!("Combinado: aviso {}.", vitral_productivity::time::describe(at, prod::now_min())));
+                            Request::Reminders
+                        }
+                        Some(_) => {
+                            p.hint = Some("Escreva do que lembrar antes do horário.".into());
+                            Request::None
+                        }
+                        None if t.trim().is_empty() => Request::None,
+                        None => {
+                            p.hint = Some("Diga quando: 15:30, amanhã 9h, 12/01 14:00 ou em 20 min.".into());
+                            Request::None
+                        }
+                    }
+                }
+                _ => Request::None,
+            }
+        }
+        PanelKind::Control => Request::None,
+    }
+}
+
+/// Botões do painel de Foco.
+fn panel_action(p: &mut Panel, h: PHit, pr: &mut Prod, settings: &mut Settings) -> Request {
+    let now = Instant::now();
+    match h {
+        PHit::PomoStart => {
+            if pr.pomo.is_running() {
+                pr.pomo.pause(now);
+            } else {
+                pr.pomo.start(now);
+            }
+            Request::Pomodoro
+        }
+        PHit::PomoSkip => {
+            if pr.pomo.is_active() {
+                pr.pomo.skip(now);
+            } else {
+                pr.pomo.start(now);
+            }
+            Request::Pomodoro
+        }
+        PHit::PomoStop => {
+            pr.pomo.stop();
+            Request::Pomodoro
+        }
+        PHit::Adj(k, plus) => {
+            let c = &mut pr.pomo.cfg;
+            let (v, step, lo, hi) = match k {
+                0 => (&mut c.focus, 5, 5, 90),
+                1 => (&mut c.short, 1, 1, 30),
+                2 => (&mut c.long, 5, 5, 60),
+                _ => (&mut c.every, 1, 2, 8),
+            };
+            *v = if plus { (*v + step).min(hi) } else { v.saturating_sub(step).max(lo) };
+            pr.save_pomodoro(settings);
+            Request::Pomodoro
+        }
+        PHit::TaskAdd => submit(p, prodpanel::F_TASK, Some(pr), settings, &mut true),
+        PHit::RemAdd => submit(p, prodpanel::F_REMINDER, Some(pr), settings, &mut true),
+        PHit::TaskCycle(id) => {
+            if let Some(t) = pr.store.tasks.iter_mut().find(|t| t.id == id) {
+                t.col = (t.col + 1) % 3;
+                pr.dirty_store = true;
+            }
+            Request::None
+        }
+        PHit::TaskDel(id) => {
+            pr.store.tasks.retain(|t| t.id != id);
+            pr.dirty_store = true;
+            Request::None
+        }
+        PHit::NoteNew => {
+            let id = pr.store.add_note("");
+            p.note_open = Some(id);
+            p.edits[prodpanel::F_NOTE].set("");
+            p.focus_edit = Some(prodpanel::F_NOTE);
+            Request::None
+        }
+        PHit::NoteOpen(id) => {
+            let text = pr.store.notes.iter().find(|n| n.id == id).map(|n| n.text.clone()).unwrap_or_default();
+            p.note_open = Some(id);
+            p.edits[prodpanel::F_NOTE].set(&text);
+            p.focus_edit = Some(prodpanel::F_NOTE);
+            Request::None
+        }
+        PHit::NoteBack => {
+            close_note(p, pr);
+            Request::None
+        }
+        PHit::NoteDel => {
+            if let Some(id) = p.note_open.take() {
+                pr.store.notes.retain(|n| n.id != id);
+                pr.dirty_store = true;
+            }
+            p.focus_edit = None;
+            Request::None
+        }
+        PHit::RemDel(id) => {
+            pr.store.reminders.retain(|r| r.id != id);
+            pr.dirty_store = true;
+            Request::Reminders
+        }
+        _ => Request::None,
+    }
+}
+
 /// Retângulo em DIP → pixels.
-fn sr(c: &Ctx, r: D2D_RECT_F) -> D2D_RECT_F {
+pub(crate) fn sr(c: &Ctx, r: D2D_RECT_F) -> D2D_RECT_F {
     D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) }
 }
 
@@ -1078,7 +1572,7 @@ fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {
     c.fill_round(sr(c, rect(r.left + fw - 8.0, cy - 8.0, 16.0, 16.0)), c.s(8.0));
 }
 
-fn link(c: &Ctx, r: D2D_RECT_F, hover: bool, label: &str) {
+pub(crate) fn link(c: &Ctx, r: D2D_RECT_F, hover: bool, label: &str) {
     c.white(if hover { 0.2 } else { 0.1 });
     c.fill_round(sr(c, r), c.s(8.0));
     c.white(0.9);
@@ -1167,7 +1661,8 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
     }
 }
 
-fn draw_calendar(c: &Ctx, pw: f32, _ph: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, month_off: i32) {
+/// Grade do mês. Devolve onde a parte de baixo (clima e agenda) começa.
+fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, month_off: i32, sel: Option<i64>, prod: Option<&Prod>) -> f32 {
     let t = now_local();
     let total = t.wYear as i32 * 12 + (t.wMonth as i32 - 1) + month_off;
     let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
@@ -1197,25 +1692,39 @@ fn draw_calendar(c: &Ctx, pw: f32, _ph: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>,
     yy += 24.0;
     let first = weekday(y, m, 1);
     let n = days_in_month(y, m);
+    let day0 = vitral_productivity::time::days_from_civil(y, m as u32, 1);
+    let today = prod::now_min().div_euclid(1440);
+    let sel = sel.unwrap_or(today);
+    let busy = prodpanel::busy_days(prod, day0, n as i64);
     for d in 1..=n {
         let cell = first + d - 1;
         let (col, row) = (cell % 7, cell / 7);
         let r = rect(pad + col as f32 * cw, yy + row as f32 * 32.0, cw, 30.0);
-        let today = month_off == 0 && d == t.wDay as i32;
-        if today {
-            let cx = (r.left + r.right) * 0.5;
+        let dn = day0 + d as i64 - 1;
+        let cx = (r.left + r.right) * 0.5;
+        if dn == today {
             c.color(ACCENT.0, ACCENT.1, ACCENT.2, 0.95);
             c.fill_round(sr(c, rect(cx - 14.0, r.top + 1.0, 28.0, 28.0)), c.s(14.0));
-            c.white(1.0);
-        } else {
-            c.white(if col == 0 { 0.55 } else { 0.88 });
+        } else if dn == sel {
+            c.white(0.2);
+            c.fill_round(sr(c, rect(cx - 14.0, r.top + 1.0, 28.0, 28.0)), c.s(14.0));
+        } else if hover == Some(PHit::Day(dn)) {
+            c.white(0.1);
+            c.fill_round(sr(c, rect(cx - 14.0, r.top + 1.0, 28.0, 28.0)), c.s(14.0));
         }
-        text::draw(c.d2d, &c.fonts.body_center, c.brush, &d.to_string(), sr(c, r));
+        c.white(if dn == today { 1.0 } else if col == 0 { 0.55 } else { 0.88 });
+        text::draw(c.d2d, &c.fonts.body_center, c.brush, &d.to_string(), sr(c, rect(r.left, r.top - 2.0, cw, 30.0)));
+        if busy.contains(&dn) {
+            if dn == today {
+                c.white(0.95);
+            } else {
+                c.color(ACCENT.0, ACCENT.1, ACCENT.2, 1.0);
+            }
+            c.fill_round(sr(c, rect(cx - 2.0, r.top + 23.0, 4.0, 4.0)), c.s(2.0));
+        }
+        hits.push((PHit::Day(dn), r));
     }
-    // Rodapé: hoje por extenso.
-    let foot = format!("{}, {} de {}", DIAS_LONGOS[t.wDayOfWeek as usize % 7], t.wDay, MESES[(t.wMonth as usize + 11) % 12]);
-    c.white(0.65);
-    text::draw(c.d2d, &c.fonts.small, c.brush, &foot, sr(c, rect(pad, yy + 6.0 * 32.0 + 6.0, pw - pad * 2.0, 18.0)));
+    yy + 6.0 * 32.0 + 4.0
 }
 
 #[cfg(test)]

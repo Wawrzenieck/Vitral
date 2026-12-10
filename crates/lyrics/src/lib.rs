@@ -4,7 +4,7 @@
 //! e guarda o resultado em `%APPDATA%\Vitral\cache\letras` — inclusive quando não acha,
 //! para não perguntar de novo. Só usa a internet se o usuário deixar as letras ligadas.
 
-mod http;
+use vitral_core::http;
 mod json;
 pub mod lrc;
 
