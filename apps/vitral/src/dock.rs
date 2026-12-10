@@ -596,7 +596,7 @@ impl Dock {
         } else if self.preview.is_some() || self.hover_item.is_some() {
             let t = *self.preview_away.get_or_insert(now);
             if now.duration_since(t) >= PREVIEW_CLOSE {
-                self.preview = None;
+                drop(self.preview.take());
                 self.hover_item = None;
                 self.preview_away = None;
                 self.dirty = true;
@@ -749,7 +749,7 @@ impl Dock {
             Some(i) => {
                 let wins = self.items[i].windows.clone();
                 if !self.preview.as_ref().is_some_and(|p| p.item == i && p.windows == wins) {
-                    self.preview = None;
+                    drop(self.preview.take());
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
@@ -762,7 +762,7 @@ impl Dock {
                     }
                 }
             }
-            None if self.preview.is_some() && self.preview_blocked() => self.preview = None,
+            None if self.preview.is_some() && self.preview_blocked() => drop(self.preview.take()),
             None => {}
         }
         if let Some(p) = &mut self.preview {
@@ -770,7 +770,7 @@ impl Dock {
             if p.dirty || bg {
                 if let Err(e) = p.draw(env.gpu, env.capture, env.quality) {
                     log::warn!("dock: erro nas miniaturas: {e}");
-                    self.preview = None;
+                    drop(self.preview.take());
                 }
             }
         }
@@ -801,7 +801,7 @@ impl Dock {
             preview::Action::Activate(h) => {
                 apps::activate(h);
                 self.suppress_item = self.hover_item.map(|(i, _)| i);
-                self.preview = None;
+                drop(self.preview.take());
             }
             preview::Action::Close(h) => {
                 apps::close(h);
@@ -1102,7 +1102,7 @@ impl Dock {
             WM_LBUTTONDOWN => {
                 let (x, y) = pt();
                 if let Some(i) = self.hit(x, y) {
-                    self.preview = None;
+                    drop(self.preview.take());
                     self.suppress_item = Some(i);
                     self.pressed = Some((i, x, y));
                     unsafe {

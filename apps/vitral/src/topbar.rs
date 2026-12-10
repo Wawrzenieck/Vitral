@@ -278,7 +278,7 @@ impl TopBar {
     }
 
     pub fn destroy(&mut self) {
-        self.panel = None;
+        drop(self.panel.take());
         self.tip = None;
         if self.appbar {
             {
@@ -387,7 +387,7 @@ impl TopBar {
             return;
         }
         self.fullscreen = fs;
-        self.panel = None;
+        drop(self.panel.take());
         self.tip = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
@@ -791,8 +791,12 @@ impl TopBar {
     // ---------- painéis ----------
 
     fn open_panel(&mut self, gpu: &Gpu, kind: PanelKind, anchor: D2D_RECT_F) -> windows_core::Result<()> {
-        if self.panel.as_ref().is_some_and(|p| p.kind == kind) {
-            self.panel = None;
+        // Tira o painel do lugar antes de destruí-lo: ao fechar, a janela ainda recebe
+        // mensagens (perdeu o foco) e não pode achar o painel pela metade.
+        let old = self.panel.take();
+        let same = old.as_ref().is_some_and(|p| p.kind == kind);
+        drop(old);
+        if same {
             return Ok(());
         }
         self.tip = None;
@@ -1105,7 +1109,7 @@ impl TopBar {
                     if let Some(pr) = prod.as_deref_mut() {
                         close_note(p, pr);
                     }
-                    self.panel = None;
+                    drop(self.panel.take());
                     self.dirty = true;
                 }
                 (done, req)
@@ -1122,7 +1126,7 @@ impl TopBar {
                             close_note(p, pr);
                         }
                     } else {
-                        self.panel = None;
+                        drop(self.panel.take());
                         self.dirty = true;
                         return (done, req);
                     }
@@ -1289,7 +1293,7 @@ impl TopBar {
                     None => {}
                 }
                 if close {
-                    self.panel = None;
+                    drop(self.panel.take());
                     self.dirty = true;
                 } else if let Some(p) = self.panel.as_mut() {
                     p.dirty = true;
