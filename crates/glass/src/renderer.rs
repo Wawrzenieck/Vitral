@@ -85,6 +85,8 @@ pub struct GlassRenderer {
     ps_up: ID3D11PixelShader,
     ps_composite: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
+    /// Mistura pré-multiplicada: várias formas de vidro na mesma janela.
+    blend: ID3D11BlendState,
     pass_cb: ID3D11Buffer,
     glass_cb: ID3D11Buffer,
     levels: Vec<RenderTex>,
@@ -159,6 +161,22 @@ impl GlassRenderer {
                 ps_up: ps(PS_UP)?,
                 ps_composite: ps(PS_COMPOSITE)?,
                 sampler: sampler.unwrap(),
+                blend: {
+                    let mut bd = D3D11_BLEND_DESC::default();
+                    bd.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                        BlendEnable: true.into(),
+                        SrcBlend: D3D11_BLEND_ONE,
+                        DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                        BlendOp: D3D11_BLEND_OP_ADD,
+                        SrcBlendAlpha: D3D11_BLEND_ONE,
+                        DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                        BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                        RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+                    };
+                    let mut b = None;
+                    d.CreateBlendState(&bd, Some(&mut b))?;
+                    b.unwrap()
+                },
                 pass_cb: buffer(d, std::mem::size_of::<PassCb>())?,
                 glass_cb: buffer(d, std::mem::size_of::<GlassCb>())?,
                 levels: Vec::new(),
@@ -305,6 +323,47 @@ impl GlassRenderer {
         live: bool,
         scale: f32,
     ) {
+        self.draw_shape(gpu, rtv, view_w, view_h, window_origin, shape, cursor, p, live, scale, false);
+    }
+
+    /// Várias formas de vidro na mesma janela (ex.: os grupos de ícones soltos da barra).
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_many(
+        &self,
+        gpu: &Gpu,
+        rtv: &ID3D11RenderTargetView,
+        view_w: u32,
+        view_h: u32,
+        window_origin: (i32, i32),
+        shapes: &[ShapeRect],
+        cursor: Option<(f32, f32)>,
+        p: &GlassParams,
+        live: bool,
+        scale: f32,
+    ) {
+        unsafe {
+            gpu.context.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
+        }
+        for s in shapes {
+            self.draw_shape(gpu, rtv, view_w, view_h, window_origin, *s, cursor, p, live, scale, true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_shape(
+        &self,
+        gpu: &Gpu,
+        rtv: &ID3D11RenderTargetView,
+        view_w: u32,
+        view_h: u32,
+        window_origin: (i32, i32),
+        shape: ShapeRect,
+        cursor: Option<(f32, f32)>,
+        p: &GlassParams,
+        live: bool,
+        scale: f32,
+        blend: bool,
+    ) {
         let ctx = &gpu.context;
         let live = live && self.has_background();
         let (region_origin, region_size) = match self.bg_region {
@@ -346,6 +405,9 @@ impl GlassRenderer {
         };
         self.common_state(gpu);
         unsafe {
+            if blend {
+                ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
+            }
             ctx.PSSetShaderResources(0, Some(&[None]));
             ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {

@@ -6,7 +6,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, w};
@@ -33,6 +33,7 @@ pub struct GlassWin {
     pub bg_dirty: bool,
     pub last_bg: Instant,
     region: Option<(i32, i32, i32, i32, i32)>,
+    region_many: Option<u64>,
 }
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
@@ -89,6 +90,7 @@ impl GlassWin {
                 bg_dirty: true,
                 last_bg: Instant::now() - std::time::Duration::from_secs(1),
                 region: None,
+                region_many: None,
             })
         }
     }
@@ -132,6 +134,82 @@ impl GlassWin {
         Ok(())
     }
 
+    /// Várias formas: só elas recebem cliques; entre elas o clique passa adiante.
+    fn apply_region_many(&mut self, shapes: &[ShapeRect]) {
+        let r = (self.params.corner_radius * self.scale * 2.0) as i32;
+        let mut key: u64 = 1469598103934665603;
+        for sh in shapes {
+            for v in [sh.x as i32, sh.y as i32, sh.w as i32, sh.h as i32] {
+                key = (key ^ v as u32 as u64).wrapping_mul(1099511628211);
+            }
+        }
+        key ^= r as u64;
+        if self.region_many == Some(key) {
+            return;
+        }
+        self.region_many = Some(key);
+        self.region = None;
+        unsafe {
+            let all = CreateRectRgn(0, 0, 0, 0);
+            for sh in shapes {
+                let (x, y, w, h) = (sh.x as i32, sh.y as i32, sh.w as i32, sh.h as i32);
+                let one = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, r, r);
+                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+                let _ = DeleteObject(one.into());
+            }
+            SetWindowRgn(self.hwnd, Some(all), false);
+        }
+    }
+
+    /// Desenha várias formas de vidro e depois o conteúdo (por cima de tudo).
+    pub fn draw_many(
+        &mut self,
+        gpu: &Gpu,
+        capture: Option<&Capture>,
+        quality: Quality,
+        shapes: &[ShapeRect],
+        cursor: Option<(f32, f32)>,
+        content: impl FnOnce(&draw::Ctx),
+    ) -> windows_core::Result<()> {
+        self.apply_region_many(shapes);
+        let live = capture.is_some();
+        // O fundo desfocado cobre a área de todas as formas juntas.
+        let l = shapes.iter().map(|s| s.x).fold(f32::MAX, f32::min);
+        let t = shapes.iter().map(|s| s.y).fold(f32::MAX, f32::min);
+        let r = shapes.iter().map(|s| s.x + s.w).fold(f32::MIN, f32::max);
+        let b = shapes.iter().map(|s| s.y + s.h).fold(f32::MIN, f32::max);
+        let union = ShapeRect { x: l, y: t, w: r - l, h: b - t };
+        if let (true, Some(cap), false) = (self.bg_dirty, capture, shapes.is_empty()) {
+            if let Some((srv, mapping)) = cap.mirror() {
+                let r = self.shape_screen(union);
+                let mon = mapping.monitor;
+                let region = RECT { left: r.left.max(mon.left), top: r.top.max(mon.top), right: r.right.min(mon.right), bottom: r.bottom.min(mon.bottom) };
+                if region.right > region.left && region.bottom > region.top {
+                    self.glass.update_background(gpu, &srv, &mapping, region, quality)?;
+                }
+                self.bg_dirty = false;
+                self.last_bg = Instant::now();
+            }
+        }
+        let (w, h) = (self.surface.width, self.surface.height);
+        self.glass.composite_many(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shapes, cursor, &self.params, live, self.scale);
+        let d2d = &gpu.d2d;
+        unsafe {
+            d2d.SetTarget(self.surface.d2d_target());
+            d2d.BeginDraw();
+            let ctx = draw::Ctx { d2d, brush: &self.brush, fonts: &self.fonts, scale: self.scale, alpha: 1.0 };
+            content(&ctx);
+            let end = d2d.EndDraw(None, None);
+            d2d.SetTarget(None);
+            end?;
+        }
+        self.surface.present()?;
+        if let Some(c) = capture {
+            c.note_present();
+        }
+        Ok(())
+    }
+
     /// Só a forma recebe cliques (o resto passa para o que está atrás).
     fn apply_region(&mut self, shape: ShapeRect) {
         let r = (self.params.corner_radius * self.scale * 2.0) as i32;
@@ -140,6 +218,7 @@ impl GlassWin {
             return;
         }
         self.region = Some(key);
+        self.region_many = None;
         unsafe {
             let rgn = if r > 0 {
                 CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, r, r)

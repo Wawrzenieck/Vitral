@@ -40,6 +40,8 @@ pub const WM_APP_BAR_APPBAR: u32 = WM_APP + 42;
 pub const WM_APP_PANEL_DATA: u32 = WM_APP + 43;
 
 pub(crate) const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
+/// Raio dos grupos de ícones soltos (meia altura: cápsula).
+const PILL_RADIUS: f32 = 13.0;
 const TIP_DELAY: Duration = Duration::from_millis(550);
 
 const DIAS: [&str; 7] = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."];
@@ -193,6 +195,10 @@ pub struct TopBar {
     dwrite: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     /// Minutos do Pomodoro mostrados na barra.
     pomo_shown: Option<u64>,
+    /// Ícones soltos em grupos de vidro (sem a faixa inteira).
+    floating: bool,
+    /// Grupos desenhados no último quadro (DIP).
+    pills: Vec<D2D_RECT_F>,
 }
 
 fn now_local() -> windows::Win32::Foundation::SYSTEMTIME {
@@ -231,7 +237,8 @@ impl TopBar {
         let scale = sys::monitor_scale(hmon);
         let h = (BAR_H * scale).round() as i32;
         let r = RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h };
-        let mut params = panel_params(0.0);
+        let floating = settings.get_bool("barra_flutuante", true);
+        let mut params = panel_params(if floating { PILL_RADIUS } else { 0.0 });
         params.tint = [0.04, 0.045, 0.06, 0.42];
         params.edge_width = 6.0;
         params.refraction = 6.0;
@@ -267,6 +274,8 @@ impl TopBar {
             notify,
             frames: 0,
             weather_on: settings.get_bool("clima", true),
+            floating,
+            pills: Vec::new(),
             dwrite: gpu.dwrite.clone(),
             pomo_shown: None,
         };
@@ -541,10 +550,31 @@ impl TopBar {
             tray.as_deref().map(|tr| tr.visible().map(|(i, ic)| (i, ic.bmp.clone())).collect()).unwrap_or_default();
         let (w, h) = self.win.size_px();
         let s = self.scale;
-        let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
+        let shapes: Vec<ShapeRect> = if self.floating {
+            self.pills.iter().map(|r| ShapeRect { x: r.left * s, y: r.top * s, w: (r.right - r.left) * s, h: (r.bottom - r.top) * s }).collect()
+        } else {
+            vec![ShapeRect { x: 0.0, y: 0.0, w, h }]
+        };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
+        let dw = self.dwrite.clone();
+        // Largura real de um texto (DIP), para os grupos não sobrarem vazios.
+        let measure = |fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, t: &str| -> f32 {
+            let u: Vec<u16> = t.encode_utf16().collect();
+            unsafe {
+                dw.CreateTextLayout(&u, fmt, 4000.0, 100.0)
+                    .and_then(|l| {
+                        let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                        l.GetMetrics(&mut m).map(|_| m.widthIncludingTrailingWhitespace / s)
+                    })
+                    .unwrap_or(200.0)
+            }
+        };
+        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0);
+        let clock_w = measure(&self.win.fonts.body_right, &format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)) + 18.0;
+        let mut name_rect = rect(0.0, 0.0, 0.0, 0.0);
+        let floating = self.floating;
         let clock = format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute);
         let app_name = self.app_name.clone();
         let desks = self.desks;
@@ -560,7 +590,7 @@ impl TopBar {
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
-        self.win.draw(gpu, capture, quality, shape, cursor, |c| {
+        self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
             let cy = bh * 0.5;
             let hl = |c: &Ctx, r: D2D_RECT_F, id: Hit| {
                 if hover == Some(id) {
@@ -579,7 +609,7 @@ impl TopBar {
             hits.push((Hit::Start, r));
             x += 36.0;
             c.white(0.95);
-            let name_w = 220.0;
+            name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
             unsafe {
                 c.d2d.DrawText(
                     &app_name.encode_utf16().collect::<Vec<u16>>(),
@@ -610,13 +640,15 @@ impl TopBar {
             }
             // --- direita ---
             let right = w / s - 10.0;
-            let cw = 150.0;
+            let cw = clock_w;
             let r = rect(right - cw, 3.0, cw, bh - 6.0);
             hl(c, r, Hit::Clock);
             c.white(0.95);
             text::draw(c.d2d, &c.fonts.body_right, c.brush, &clock, sr(c, rect(r.left, 0.0, cw - 8.0, bh)));
             hits.push((Hit::Clock, r));
-            let mut x = right - cw - 4.0;
+            // Ícones soltos: um respiro entre os grupos (cada um vira uma cápsula).
+            let gap = if floating { 18.0 } else { 0.0 };
+            let mut x = right - cw - 4.0 - gap;
             if let Some((charging, pct)) = battery {
                 let bw = 78.0;
                 let r = rect(x - bw, 3.0, bw, bh - 6.0);
@@ -706,9 +738,13 @@ impl TopBar {
             }
             // Bandeja (da direita para a esquerda, na ordem em que os programas abriram).
             if !icons.is_empty() {
-                c.white(0.18);
-                c.fill_round(sr(c, rect(x - 1.0, 9.0, 1.0, bh - 18.0)), 0.0);
-                x -= 6.0;
+                if floating {
+                    x -= gap;
+                } else {
+                    c.white(0.18);
+                    c.fill_round(sr(c, rect(x - 1.0, 9.0, 1.0, bh - 18.0)), 0.0);
+                    x -= 6.0;
+                }
             }
             for (i, bmp) in icons.iter().rev() {
                 let r = rect(x - 26.0, 3.0, 26.0, bh - 6.0);
@@ -741,9 +777,13 @@ impl TopBar {
                 }
             }
         }
+        // Grupos de vidro para o próximo quadro: esquerda, bandeja, status e relógio.
+        let pills = group_pills(&hits, name_rect, bh);
+        let changed = self.floating && pills != self.pills;
+        self.pills = pills;
         self.hits = hits;
         self.frames += 1;
-        self.dirty = false;
+        self.dirty = changed;
         // Dica do ícone da bandeja.
         self.update_tip(gpu, capture, quality, tray.as_deref(), now)?;
         // Painel aberto.
@@ -1052,9 +1092,11 @@ impl TopBar {
         const C_DATE: usize = 2;
         const C_TASKMGR: usize = 3;
         const C_OFF: usize = 9;
+        const C_FLOAT: usize = 4;
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
+            let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1076,6 +1118,14 @@ impl TopBar {
                 self.cpu.sample();
                 self.cpu_pct = Some(0.0);
                 self.mem_pct = vitral_system::stats::memory_percent();
+            }
+            C_FLOAT => {
+                self.floating = !self.floating;
+                settings.set_bool("barra_flutuante", self.floating);
+                let _ = settings.save();
+                self.win.params.corner_radius = if self.floating { PILL_RADIUS } else { 0.0 };
+                self.pills.clear();
+                self.win.bg_dirty = true;
             }
             C_DATE => open_uri("ms-settings:dateandtime"),
             C_TASKMGR => open_uri("taskmgr.exe"),
@@ -1330,6 +1380,43 @@ impl TopBar {
             }
         }
     }
+}
+
+/// Junta os itens da barra em grupos (cápsulas de vidro soltas).
+fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
+    let group = |h: &Hit| match h {
+        Hit::Start | Hit::Desk(_) => 0,
+        Hit::Tray(_) => 1,
+        Hit::Clock => 3,
+        _ => 2,
+    };
+    let mut boxes: [Option<(f32, f32)>; 4] = [None; 4];
+    let mut add = |g: usize, r: &D2D_RECT_F| {
+        boxes[g] = Some(match boxes[g] {
+            Some((l, rr)) => (l.min(r.left), rr.max(r.right)),
+            None => (r.left, r.right),
+        });
+    };
+    for (h, r) in hits {
+        add(group(h), r);
+    }
+    if name.right > name.left {
+        add(0, &name);
+    }
+    let mut out: Vec<D2D_RECT_F> = Vec::new();
+    for (l, r) in boxes.into_iter().flatten() {
+        let p = rect(l - 5.0, 2.0, r - l + 10.0, bh - 4.0);
+        // Grupos encostados viram um só.
+        match out.iter_mut().find(|q| p.left < q.right && q.left < p.right) {
+            Some(q) => {
+                q.left = q.left.min(p.left);
+                q.right = q.right.max(p.right);
+            }
+            None => out.push(p),
+        }
+    }
+    out.sort_by(|a, b| a.left.total_cmp(&b.left));
+    out
 }
 
 /// Copia o texto da nota aberta para a lista (grava logo depois).
