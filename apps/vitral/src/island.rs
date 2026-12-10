@@ -63,6 +63,8 @@ pub struct Island {
     pub has_media: bool,
     /// A música atual tem letra sincronizada (a ilha aberta ganha uma linha a mais).
     pub has_lyrics: bool,
+    /// Parada e sem nada para mostrar, vira só uma linha fina (não cobre as abas do navegador).
+    pub slim_idle: bool,
     pub media_playing: bool,
     /// Quando a música pausou (a ilha continua compacta por um tempo, sem piscar).
     paused_at: Option<Instant>,
@@ -73,9 +75,10 @@ pub struct Island {
     pub mic: bool,
 }
 
-fn size_of(kind: Kind, has_media: bool, lyrics: bool, indicators: u32) -> (f32, f32) {
+fn size_of(kind: Kind, has_media: bool, lyrics: bool, indicators: u32, slim: bool) -> (f32, f32) {
     let extra = indicators as f32 * 22.0;
     match kind {
+        Kind::Idle if slim && indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
         Kind::Compact if lyrics => (320.0 + extra, 34.0),
         Kind::Compact => (230.0 + extra, 34.0),
@@ -88,7 +91,7 @@ fn size_of(kind: Kind, has_media: bool, lyrics: bool, indicators: u32) -> (f32, 
 
 impl Island {
     pub fn new() -> Self {
-        let (w, h) = size_of(Kind::Idle, false, false, 0);
+        let (w, h) = size_of(Kind::Idle, false, false, 0, false);
         Self {
             w: Spring::new(w, 0.42, 0.78).with_epsilon(0.05),
             h: Spring::new(h, 0.42, 0.82).with_epsilon(0.05),
@@ -99,6 +102,7 @@ impl Island {
             popup: None,
             has_media: false,
             has_lyrics: false,
+            slim_idle: false,
             media_playing: false,
             paused_at: None,
             agent_busy: false,
@@ -187,7 +191,7 @@ impl Island {
             }
         }
         let kind = self.wanted_kind(now);
-        let (tw, th) = size_of(kind, self.has_media, self.has_lyrics, self.indicators());
+        let (tw, th) = size_of(kind, self.has_media, self.has_lyrics, self.indicators(), self.slim_idle);
         let changed = kind != self.kind || tw != self.w.target || th != self.h.target;
         if kind != self.kind {
             self.kind = kind;
@@ -213,8 +217,10 @@ impl Island {
     /// Forma da ilha em pixels, dentro da janela de largura `win_w` px.
     pub fn shape(&self, win_w: f32, scale: f32) -> ShapeRect {
         let w = self.w.value.max(20.0) * scale;
-        let h = self.h.value.max(16.0) * scale;
-        ShapeRect { x: ((win_w - w) * 0.5).round(), y: (TOP * scale).round(), w: w.round(), h: h.round() }
+        let h = self.h.value.max(4.0) * scale;
+        // A linha fina encosta no topo da tela (fácil de achar com o mouse); maior, desce até TOP.
+        let top = TOP * ((self.h.value - 5.0) / 25.0).clamp(0.0, 1.0);
+        ShapeRect { x: ((win_w - w) * 0.5).round(), y: (top * scale).round(), w: w.round(), h: h.round() }
     }
 
     /// Raio dos cantos em DIP: pílula quando baixa, cantos maiores quando alta.

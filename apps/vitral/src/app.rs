@@ -60,6 +60,7 @@ const CMD_PRINT: usize = 110;
 const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
+const CMD_SLIM: usize = 114;
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
@@ -244,6 +245,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         APP.store(Box::into_raw(app), Ordering::Relaxed);
         let app = self::app().unwrap();
 
+        app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
         if let Err(e) = app.init_graphics() {
             log::error!("falha ao iniciar a parte gráfica: {e}");
             return 1;
@@ -802,6 +804,8 @@ impl App {
                 let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &HSTRING::from(q.label()));
             }
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Qualidade do vidro"));
+            let sf = if self.island.slim_idle { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, sf, CMD_SLIM, w!("Discreta quando parada (só uma linha fina)"));
             let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -849,6 +853,11 @@ impl App {
                 self.save_settings();
                 self.lyrics_for = None;
                 self.request_lyrics();
+            }
+            CMD_SLIM => {
+                self.island.slim_idle = !self.island.slim_idle;
+                self.settings.set_bool("ilha_discreta", self.island.slim_idle);
+                self.save_settings();
             }
             CMD_HIDE => self.toggle_hidden(),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
