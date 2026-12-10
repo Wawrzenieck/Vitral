@@ -23,6 +23,7 @@ pub const HOVER_DELAY: Duration = Duration::from_millis(220);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Popup {
     Volume { level: f32, muted: bool },
+    Brightness { level: f32 },
     Device { name: String, battery: Option<u8>, connected: bool },
     Agent { name: String, working: bool, text: String },
 }
@@ -30,7 +31,7 @@ pub enum Popup {
 impl Popup {
     pub fn duration(&self) -> Duration {
         match self {
-            Popup::Volume { .. } => Duration::from_millis(1600),
+            Popup::Volume { .. } | Popup::Brightness { .. } => Duration::from_millis(1600),
             Popup::Device { .. } => Duration::from_millis(3500),
             Popup::Agent { working: true, .. } => Duration::from_millis(2500),
             Popup::Agent { .. } => Duration::from_millis(5000),

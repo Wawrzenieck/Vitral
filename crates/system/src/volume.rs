@@ -113,6 +113,12 @@ impl VolumeWatcher {
         }
     }
 
+    /// Nome e bateria do dispositivo de som padrão.
+    pub fn device(&self) -> Option<crate::device::DeviceInfo> {
+        let dev = unsafe { self.enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()? };
+        crate::device::describe(&dev)
+    }
+
     /// Volume atual (0..1) e se está mudo.
     pub fn get(&self) -> Option<(f32, bool)> {
         let (ep, _) = self.endpoint.as_ref()?;

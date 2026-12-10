@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAUL
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
-use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+use windows::Win32::System::SystemServices::{GUID_POWER_SAVING_STATUS, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -97,6 +97,8 @@ pub struct App {
     media_info: Option<MediaInfo>,
     settings: Settings,
     lyrics_on: bool,
+    /// Último brilho conhecido da tela interna (%).
+    brightness: Option<u32>,
     lyrics: Option<Arc<Lyrics>>,
     lyrics_req: Option<vitral_lyrics::Request>,
     lyrics_seq: usize,
@@ -206,6 +208,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             settings,
             lyrics: None,
             lyrics_req: None,
+            brightness: None,
             lyrics_seq: 0,
             lyrics_for: None,
             opts,
@@ -250,7 +253,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         match VolumeWatcher::start(hwnd) {
             Ok(v) => {
-                log::info!("volume: acompanhando ({:?})", v.get());
+                log::info!("volume: acompanhando {:?}, saída {:?}", v.get(), v.device());
                 app.volume = Some(v)
             }
             Err(e) => log::warn!("volume: indisponível ({e})"),
@@ -271,6 +274,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
         let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+        // Brilho da tela do notebook (monitores externos não avisam).
+        let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
         if let Some(d) = app.opts.demo.clone() {
             app.demo(&d);
         }
@@ -775,6 +780,7 @@ impl App {
                 }
             }
             "volume" => self.island.show_popup(Popup::Volume { level: 0.62, muted: false }, now),
+            "brilho" => self.island.show_popup(Popup::Brightness { level: 0.8 }, now),
             "fone" => self.island.show_popup(
                 Popup::Device { name: "Fones de ouvido".into(), battery: Some(80), connected: true },
                 now,
@@ -1016,6 +1022,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             a.update_capture();
                         }
                     }
+                    if s.PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS && s.DataLength >= 4 {
+                        let v = u32::from_le_bytes(std::ptr::read_unaligned(s.Data.as_ptr() as *const [u8; 4]));
+                        // O primeiro aviso chega logo ao registrar: só guarda o valor.
+                        if a.brightness.is_some_and(|old| old != v) {
+                            a.island.show_popup(Popup::Brightness { level: v.min(100) as f32 / 100.0 }, Instant::now());
+                            a.raise();
+                            a.dirty = true;
+                        }
+                        a.brightness = Some(v);
+                    }
                 }
                 LRESULT(1)
             }
@@ -1058,8 +1074,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             m if m == WM_APP_AUDIO_DEVICE => {
                 if let Some(v) = &mut a.volume {
                     v.reattach();
-                    if let Some((level, muted)) = v.get() {
-                        a.island.show_popup(Popup::Volume { level, muted }, Instant::now());
+                    if let Some(d) = v.device() {
+                        log::info!("som saindo por: {} (bateria {:?})", d.name, d.battery);
+                        a.island.show_popup(Popup::Device { name: d.name, battery: d.battery, connected: true }, Instant::now());
+                        a.raise();
                         a.dirty = true;
                     }
                 }

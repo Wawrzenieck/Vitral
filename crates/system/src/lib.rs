@@ -1,5 +1,6 @@
 //! Sinais do sistema que a ilha mostra.
 
+pub mod device;
 pub mod privacy;
 pub mod volume;
 

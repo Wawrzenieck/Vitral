@@ -277,9 +277,13 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
     let icon_w = c.s(26.0);
     let (x0, y0, h) = (shape.x + pad, shape.y, shape.h);
     match p {
-        Popup::Volume { level, muted } => {
+        Popup::Volume { .. } | Popup::Brightness { .. } => {
+            let (level, muted, g) = match p {
+                Popup::Volume { level, muted } => (level, muted, if *muted { glyph::MUTE } else { glyph::VOLUME }),
+                Popup::Brightness { level } => (level, &false, glyph::BRIGHTNESS),
+                _ => unreachable!(),
+            };
             c.white(0.95);
-            let g = if *muted { glyph::MUTE } else { glyph::VOLUME };
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, rect(x0, y0, icon_w, h));
             let pct_w = c.s(40.0);
             let bar_x = x0 + icon_w + c.s(10.0);

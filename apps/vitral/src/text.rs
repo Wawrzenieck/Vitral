@@ -89,4 +89,5 @@ pub mod glyph {
     pub const ROBOT: &str = "\u{E99A}";
     pub const CHECK: &str = "\u{E73E}";
     pub const MUSIC: &str = "\u{E8D6}";
+    pub const BRIGHTNESS: &str = "\u{E706}";
 }
