@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1, ID2D1SolidColorBrush};
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, HMONITOR, SetWindowRgn};
+use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1SolidColorBrush};
+use windows_numerics::Vector2;
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HMONITOR, RGN_OR, SetWindowRgn};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA};
@@ -54,6 +55,13 @@ const REMOVE_ABOVE: f32 = 70.0;
 
 /// Folga antes de esconder quando o mouse sai (modo ocultar).
 const HIDE_GRACE: Duration = Duration::from_millis(600);
+/// Quanto tempo o mouse precisa ficar encostado na borda para o dock escondido aparecer.
+/// Evita o dock subir toda vez que o mouse passa perto da borda.
+const EDGE_DWELL: Duration = Duration::from_millis(170);
+/// Mini dock (tela cheia): ícones pequenininhos no topo da tela.
+const MINI_ICON: f32 = 22.0;
+const MINI_WIN_H: f32 = 96.0;
+const MINI_TOP: f32 = 4.0;
 
 pub const WM_APP_DOCK_APPBAR: u32 = WM_APP + 40;
 
@@ -175,7 +183,7 @@ pub struct Dock {
     last_bg: Instant,
     last_frame: Instant,
     windows_dirty: Option<Instant>,
-    region: Option<(i32, i32, i32, i32, i32)>,
+    region: Option<(i32, i32, i32, i32, i32, i32, i32)>,
     shell_msg: u32,
     foreground: HWND,
     /// A swapchain precisa mudar de tamanho (janela mudou).
@@ -193,6 +201,25 @@ pub struct Dock {
     preview_away: Option<Instant>,
     prints: bool,
     pub frames: u64,
+    /// Monitor "de casa" do dock (o configurado). `hmon` é onde ele está agora.
+    home: HMONITOR,
+    hinst: HINSTANCE,
+    /// Tela cheia no monitor de casa: vira o mini dock no topo.
+    mini: bool,
+    /// Mini dock sempre à mostra (senão aparece ao encostar no topo).
+    mini_always: bool,
+    /// Jogo em tela cheia exclusiva: dock escondido de vez.
+    game: bool,
+    /// O dock está visitando outro monitor (apareceu porque o mouse encostou embaixo dele).
+    visiting: bool,
+    /// Apareceu pela borda: a faixa inteira de baixo mantém o dock aberto.
+    edge_reveal: bool,
+    /// Mouse encostado na borda desde quando, e em qual monitor.
+    edge_since: Option<(Instant, HMONITOR)>,
+    /// Faixas de 1 pixel na borda de baixo de cada monitor (aparecem nos que não têm o dock).
+    edges: Vec<(HWND, HMONITOR)>,
+    /// Dentro do SetWindowPos de `place` (o WM_DPICHANGED que chega no meio é tratado depois).
+    placing: bool,
 }
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(550);
@@ -276,6 +303,16 @@ impl Dock {
                 preview_away: None,
                 prints,
                 frames: 0,
+                home: hmon,
+                hinst,
+                mini: false,
+                mini_always: settings.get_bool("dock_mini_sempre", false),
+                game: false,
+                visiting: false,
+                edge_reveal: false,
+                edge_since: None,
+                edges: Vec::new(),
+                placing: false,
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -292,6 +329,7 @@ impl Dock {
                 it.appear.snap(1.0);
             }
             d.place();
+            d.refresh_edges();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             log::info!("dock pronto: {} apps ({} fixados)", d.items.len(), d.items.iter().filter(|i| i.pinned).count());
             Ok(d)
@@ -330,23 +368,202 @@ impl Dock {
 
     /// Onde a janela fica: embaixo do monitor (ou em cima da barra do Windows, se ela estiver lá).
     pub fn place(&mut self) {
-        let info = sys::monitor_info(self.hmon);
-        let m = info.rcMonitor;
-        let bottom = if self.taskbar_hidden { m.bottom } else { info.rcWork.bottom.min(m.bottom) };
-        let h = (WIN_H * self.scale).round() as i32;
-        let r = RECT { left: m.left, top: bottom - h, right: m.right, bottom };
-        if r != self.win_rect {
+        for _ in 0..2 {
+            let info = sys::monitor_info(self.hmon);
+            let m = info.rcMonitor;
+            let r = if self.mini_now() {
+                let h = (MINI_WIN_H * self.scale).round() as i32;
+                RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h }
+            } else {
+                let bottom = if self.taskbar_hidden { m.bottom } else { info.rcWork.bottom.min(m.bottom) };
+                let h = (WIN_H * self.scale).round() as i32;
+                RECT { left: m.left, top: bottom - h, right: m.right, bottom }
+            };
+            if r == self.win_rect {
+                break;
+            }
             self.win_rect = r;
+            self.placing = true;
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
             }
+            self.placing = false;
             self.need_resize = true;
             self.region = None;
             self.bg_dirty = true;
             self.dirty = true;
+            // Outro monitor com outra escala: refaz a conta com a escala nova.
+            let sc = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
+            if (sc - self.scale).abs() < 0.01 {
+                break;
+            }
+            self.scale = sc;
+            self.need_fonts = true;
+            for it in &mut self.items {
+                it.icon_tried = false;
+            }
+            self.win_rect = RECT::default();
         }
         self.update_appbar();
     }
+
+    /// Tamanho atual dos ícones (pequenininho no mini dock).
+    fn ic(&self) -> f32 {
+        if self.mini_now() { MINI_ICON } else { self.icon }
+    }
+
+    /// Está como mini dock agora (tela cheia no monitor de casa)?
+    fn mini_now(&self) -> bool {
+        self.mini && !self.visiting
+    }
+
+    /// Espaço entre a base dos ícones e a base do corpo.
+    fn icon_pad(&self) -> f32 {
+        if self.mini_now() { 5.0 } else { 8.0 }
+    }
+
+    // ---------- bordas dos outros monitores ----------
+
+    /// Recria as faixinhas de 1 pixel na borda de baixo de cada monitor.
+    pub fn refresh_edges(&mut self) {
+        unsafe {
+            for (h, _) in self.edges.drain(..) {
+                let _ = DestroyWindow(h);
+            }
+            let mons = sys::monitors();
+            if !mons.contains(&self.home) {
+                // O monitor de casa saiu: o dock vai para o principal.
+                self.home = sys::primary_monitor();
+                self.hmon = self.home;
+                self.visiting = false;
+            } else if !mons.contains(&self.hmon) {
+                self.hmon = self.home;
+                self.visiting = false;
+            }
+            for mon in mons {
+                let m = sys::monitor_info(mon).rcMonitor;
+                let Ok(h) = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                    CLASS_NAME,
+                    w!("Vitral Dock (borda)"),
+                    WS_POPUP,
+                    m.left,
+                    m.bottom - 1,
+                    m.right - m.left,
+                    1,
+                    None,
+                    None,
+                    Some(self.hinst),
+                    None,
+                ) else {
+                    continue;
+                };
+                // Quase invisível, mas recebe o mouse.
+                let _ = SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA);
+                if !self.prints {
+                    let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                }
+                self.edges.push((h, mon));
+            }
+        }
+        self.show_edges();
+    }
+
+    /// Só aparecem as bordas dos monitores onde o dock não está.
+    fn show_edges(&self) {
+        for (h, mon) in &self.edges {
+            unsafe {
+                if *mon == self.hmon {
+                    let _ = ShowWindow(*h, SW_HIDE);
+                } else {
+                    let _ = SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                }
+            }
+        }
+    }
+
+    pub fn is_edge(&self, hwnd: HWND) -> bool {
+        self.edges.iter().any(|e| e.0 == hwnd)
+    }
+
+    /// Mensagens das faixinhas da borda.
+    pub fn handle_edge(&mut self, hwnd: HWND, msg: u32) -> Option<LRESULT> {
+        let mon = self.edges.iter().find(|e| e.0 == hwnd)?.1;
+        match msg {
+            WM_MOUSEMOVE => {
+                if self.edge_since.map(|e| e.1) != Some(mon) {
+                    self.edge_since = Some((Instant::now(), mon));
+                }
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                Some(LRESULT(0))
+            }
+            0x02A3 /* WM_MOUSELEAVE */ => {
+                if self.edge_since.is_some_and(|e| e.1 == mon) {
+                    self.edge_since = None;
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_PAINT => {
+                // Pinta (nada) de verdade: só validar não basta numa janela em camadas.
+                unsafe {
+                    use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(hwnd, &mut ps);
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                Some(LRESULT(0))
+            }
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            _ => None,
+        }
+    }
+
+    /// O mouse ainda está encostado na borda (de baixo, ou de cima no mini dock) do monitor?
+    fn cursor_on_edge(&self, mon: HMONITOR) -> Option<POINT> {
+        let m = sys::monitor_info(mon).rcMonitor;
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p).ok()? };
+        let top = mon == self.hmon && self.mini_now();
+        let on = p.x >= m.left && p.x < m.right && if top { p.y <= m.top } else { p.y >= m.bottom - 1 && p.y < m.bottom };
+        on.then_some(p)
+    }
+
+    /// Mostra o dock pela borda, levando-o para aquele monitor se preciso.
+    fn reveal(&mut self, mon: HMONITOR, p: POINT) {
+        if mon != self.hmon {
+            self.move_to(mon);
+        }
+        self.edge_reveal = true;
+        self.left_at = None;
+        self.mouse = Some(((p.x - self.win_rect.left) as f32 / self.scale, (p.y - self.win_rect.top) as f32 / self.scale));
+        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+        self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+        self.force_raise();
+        self.dirty = true;
+    }
+
+    /// Leva o dock (escondido) para outro monitor.
+    fn move_to(&mut self, mon: HMONITOR) {
+        log::info!("dock: indo para outro monitor{}", if mon == self.home { " (de volta para casa)" } else { "" });
+        drop(self.preview.take());
+        self.hover_item = None;
+        self.mouse = None;
+        self.hmon = mon;
+        self.visiting = mon != self.home;
+        let ic = self.ic();
+        for it in &mut self.items {
+            it.size.snap(ic);
+        }
+        self.hide.snap(1.0);
+        self.win_rect = RECT::default();
+        self.place();
+        self.show_edges();
+    }
+
 
     /// Reserva o espaço do dock na tela (janelas maximizadas param em cima dele) quando
     /// a barra do Windows está escondida e o dock não se esconde sozinho.
@@ -366,8 +583,8 @@ impl Dock {
                 return;
             }
             if want {
-                let m = sys::monitor_info(self.hmon).rcMonitor;
-                let h = ((self.icon + 16.0 + BOTTOM) * self.scale).round() as i32;
+                let m = sys::monitor_info(self.home).rcMonitor;
+                let h = ((self.icon + 16.0 + BOTTOM) * sys::monitor_scale(self.home)).round() as i32;
                 abd.uEdge = ABE_BOTTOM;
                 abd.rc = RECT { left: m.left, top: m.bottom - h, right: m.right, bottom: m.bottom };
                 crate::tray::appbar_msg(ABM_QUERYPOS, &mut abd);
@@ -386,6 +603,9 @@ impl Dock {
             self.appbar = false;
         }
         unsafe {
+            for (h, _) in self.edges.drain(..) {
+                let _ = DestroyWindow(h);
+            }
             let _ = DeregisterShellHookWindow(self.hwnd);
             let _ = DestroyWindow(self.hwnd);
         }
@@ -426,7 +646,7 @@ impl Dock {
             match self.items.iter_mut().find(|i| i.app.owns(&w)) {
                 Some(it) => it.windows.push(h),
                 None => {
-                    let mut it = Item::new(AppRef::from_window(&w), false, self.icon, false);
+                    let mut it = Item::new(AppRef::from_window(&w), false, self.ic(), false);
                     it.windows.push(h);
                     log::info!("dock: app aberto {}", it.app.name);
                     log::debug!("dock:   exe={:?} id={:?}", w.exe, w.aumid);
@@ -461,11 +681,15 @@ impl Dock {
     // ---------- geometria (DIP, relativo à janela) ----------
 
     fn body_h(&self) -> f32 {
-        self.icon + 16.0
+        if self.mini_now() { MINI_ICON + 10.0 } else { self.icon + 16.0 }
     }
 
-    /// Parte de baixo do corpo, já com o deslize de esconder.
+    /// Parte de baixo do corpo, já com o deslize de esconder (no mini dock, desliza para cima).
     fn body_bottom(&self) -> f32 {
+        if self.mini_now() {
+            let top = MINI_TOP - self.hide.value * (self.body_h() + MINI_TOP + 6.0);
+            return top + self.body_h();
+        }
         let (_, h) = self.win_dip();
         h - BOTTOM + self.hide.value * (self.body_h() + BOTTOM + 6.0)
     }
@@ -483,7 +707,7 @@ impl Dock {
         let sep = self.separator_after();
         let mut total = PAD * 2.0 - GAP;
         for (i, it) in self.items.iter().enumerate() {
-            total += (self.icon + GAP) * it.appear.value;
+            total += (self.ic() + GAP) * it.appear.value;
             if sep == Some(i) {
                 total += SEP_W;
             }
@@ -491,8 +715,8 @@ impl Dock {
         let mut x = (w - total) * 0.5 + PAD;
         let mut out = Vec::with_capacity(self.items.len());
         for (i, it) in self.items.iter().enumerate() {
-            let slot = (self.icon + GAP) * it.appear.value;
-            out.push(x + self.icon * 0.5 * it.appear.value);
+            let slot = (self.ic() + GAP) * it.appear.value;
+            out.push(x + self.ic() * 0.5 * it.appear.value);
             x += slot;
             if sep == Some(i) {
                 x += SEP_W;
@@ -513,7 +737,7 @@ impl Dock {
                 total += SEP_W;
             }
         }
-        let total = total.max(self.icon + PAD * 2.0);
+        let total = total.max(self.ic() + PAD * 2.0);
         let left = (w - total) * 0.5;
         let mut x = left + PAD;
         let mut out = Vec::with_capacity(sizes.len());
@@ -538,8 +762,9 @@ impl Dock {
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (pos, _, _) = self.layout();
         let bottom = self.body_bottom();
+        let pad = self.icon_pad();
         for (i, (cx, s)) in pos.iter().enumerate() {
-            let top = bottom - 8.0 - s - 6.0;
+            let top = bottom - pad - s - 6.0;
             if x >= cx - s * 0.5 - GAP * 0.5 && x <= cx + s * 0.5 + GAP * 0.5 && y >= top && y <= bottom {
                 return Some(i);
             }
@@ -552,20 +777,27 @@ impl Dock {
     }
 
     fn update_targets(&mut self) {
+        self.params.corner_radius = if self.mini_now() { 12.0 } else { 20.0 };
         let base = self.base_centers();
-        let mx = if self.magnify && self.dragging.is_none() { self.mouse.map(|m| m.0) } else { None };
-        let icon = self.icon;
+        let mx = if self.magnify && self.dragging.is_none() && !self.mini_now() { self.mouse.map(|m| m.0) } else { None };
+        let icon = self.ic();
         for (it, c) in self.items.iter_mut().zip(base) {
             let k = mx.map(|x| ease_wave((x - c) / (icon + GAP))).unwrap_or(0.0);
             it.size.target = icon * (1.0 + (MAG - 1.0) * k);
         }
         // Esconder: em tela cheia sempre; senão conforme o modo.
-        let want_hidden = self.fullscreen
-            || match self.autohide {
+        // Em outro monitor e no mini dock: só aparece pela borda.
+        let want_hidden = if self.visiting {
+            true
+        } else if self.mini {
+            !self.mini_always
+        } else {
+            match self.autohide {
                 AutoHide::Never => false,
                 AutoHide::Smart => self.overlap,
                 AutoHide::Always => true,
-            };
+            }
+        };
         let grace = self.left_at.is_some_and(|t| t.elapsed() < HIDE_GRACE);
         let show = self.hovered() || grace || self.dragging.is_some() || self.preview.is_some();
         self.hide.target = if want_hidden && !show { 1.0 } else { 0.0 };
@@ -589,6 +821,28 @@ impl Dock {
             self.dirty = true;
         }
         let mut wake: Option<Instant> = self.windows_dirty;
+        // Mouse encostado na borda: depois de um instante, o dock aparece (até em outro monitor).
+        if let Some((t, mon)) = self.edge_since {
+            let due = t + EDGE_DWELL;
+            if now >= due {
+                self.edge_since = None;
+                if let Some(p) = self.cursor_on_edge(mon) {
+                    self.reveal(mon, p);
+                }
+            } else {
+                wake = Some(wake.map_or(due, |w| w.min(due)));
+            }
+        }
+        if self.hide.value > 0.98 && self.mouse.is_none() && self.dragging.is_none() {
+            if self.edge_reveal {
+                self.edge_reveal = false;
+                self.region = None;
+            }
+            // A visita a outro monitor acabou (o dock escondeu): volta para casa.
+            if self.visiting && self.hide.target == 1.0 && self.edge_since.is_none() {
+                self.move_to(self.home);
+            }
+        }
         // Miniaturas: fecham pouco depois de o mouse sair do dock e delas.
         let inside = self.hovered() || self.preview.as_ref().is_some_and(|p| p.mouse.is_some());
         if inside {
@@ -647,28 +901,44 @@ impl Dock {
     fn apply_region(&mut self) {
         let s = self.scale;
         let (wpx, hpx) = self.win_px();
+        let mini = self.mini_now();
+        // Faixa inteira da borda (quando apareceu pela borda): dá para deslizar até o dock.
+        let mut band = (0, 0);
         let key = if self.hide.value > 0.98 && !self.hovered() {
-            // Escondido: só uma linha fina embaixo para o mouse fazer o dock voltar.
-            (0, hpx - 2, wpx, 2, 0)
+            // Escondido: só uma linha de 1 pixel na borda para o mouse fazer o dock voltar.
+            if mini { (0, 0, wpx, 1, 0) } else { (0, hpx - 1, wpx, 1, 0) }
         } else if self.hovered() || self.dragging.is_some() {
             // Com o mouse em cima: corpo + ícones ampliados + nome.
             let b = self.body_shape();
-            let top = (b.y - (self.icon * (MAG - 1.0) + 46.0) * s).max(0.0);
-            (b.x as i32 - (SIDE * s * 0.5) as i32, top as i32, (b.w + SIDE * s) as i32, (b.y + b.h - top) as i32 + 1, 0)
+            let (top, bottom) = if mini {
+                (b.y.max(0.0), b.y + b.h + 40.0 * s)
+            } else {
+                ((b.y - (self.ic() * (MAG - 1.0) + 46.0) * s).max(0.0), b.y + b.h)
+            };
+            if self.edge_reveal {
+                band = if mini { (0, (b.y + b.h) as i32 + 1) } else { (b.y as i32, hpx - b.y as i32) };
+            }
+            (b.x as i32 - (SIDE * s * 0.5) as i32, top as i32, (b.w + SIDE * s) as i32, (bottom - top) as i32 + 1, 0)
         } else {
             let b = self.body_shape();
             (b.x as i32, b.y as i32, b.w as i32, b.h as i32, (self.params.corner_radius * s * 2.0) as i32)
         };
-        if self.region == Some(key) {
+        let full = (key.0, key.1, key.2, key.3, key.4, band.0, band.1);
+        if self.region == Some(full) {
             return;
         }
-        self.region = Some(key);
+        self.region = Some(full);
         unsafe {
             let rgn = if key.4 > 0 {
                 CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, key.4, key.4)
             } else {
                 CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
             };
+            if band.1 > 0 {
+                let extra = CreateRectRgn(0, band.0, wpx, band.0 + band.1);
+                CombineRgn(Some(rgn), Some(rgn), Some(extra), RGN_OR);
+                let _ = DeleteObject(extra.into());
+            }
             SetWindowRgn(self.hwnd, Some(rgn), false);
         }
     }
@@ -716,7 +986,7 @@ impl Dock {
 
     /// O ícone cujas miniaturas devem aparecer agora.
     fn preview_target(&self, now: Instant) -> Option<usize> {
-        if self.dragging.is_some() || self.pressed.is_some() || self.menu_open || self.hide.value > 0.5 || self.fullscreen {
+        if self.dragging.is_some() || self.pressed.is_some() || self.menu_open || self.hide.value > 0.5 || self.mini_now() {
             return None;
         }
         let (i, since) = self.hover_item?;
@@ -740,7 +1010,7 @@ impl Dock {
             || self.pressed.is_some()
             || self.menu_open
             || self.hide.value > 0.5
-            || self.fullscreen
+            || self.mini_now()
             || self.hover_item.is_some_and(|(i, _)| Some(i) == self.suppress_item || self.items.get(i).is_none_or(|it| it.windows.is_empty()))
     }
 
@@ -753,7 +1023,7 @@ impl Dock {
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
-                    let lift = if self.magnify { self.icon * (MAG - 1.0) + 34.0 } else { 10.0 };
+                    let lift = if self.magnify { self.ic() * (MAG - 1.0) + 34.0 } else { 10.0 };
                     let anchor = self.win_rect.left + (pos.get(i).map_or(0.0, |p| p.0) * s) as i32;
                     let bottom = self.win_rect.top + ((self.body_bottom() - self.body_h() - lift) * s) as i32;
                     match Preview::new(env.gpu, i, &wins, anchor, bottom, self.hmon, s, self.prints) {
@@ -821,7 +1091,14 @@ impl Dock {
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
         let fg = self.foreground;
         let body_h = self.body_h();
-        let live = env.live && self.hide.value < 0.99;
+        // Fora do monitor de casa (sem captura de lá) e em tela cheia: vidro sem captura.
+        let live = env.live && self.hide.value < 0.99 && !self.visiting && !self.mini;
+        let mini = self.mini_now();
+        let pad = self.icon_pad();
+        let magnify = self.magnify;
+        let pressed = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
+        let fade = (1.0 - self.hide.value * 0.5).clamp(0.0, 1.0);
+        let win_w = self.win_dip().0;
 
         // Ícones que ainda não foram carregados.
         let need_resize = std::mem::take(&mut self.need_resize);
@@ -897,64 +1174,117 @@ impl Dock {
             if let Some(i) = sep {
                 if let (Some(a), Some(b)) = (pos.get(i), pos.get(i + 1)) {
                     let x = ((a.0 + a.1 * 0.5) + (b.0 - b.1 * 0.5)) * 0.5;
-                    ctx.white(0.22);
-                    ctx.fill_round(rect(x * s - 0.5 * s, (body_bottom - body_h + 14.0) * s, 1.0 * s, (body_h - 28.0) * s), 0.0);
+                    let inset = if mini { 8.0 } else { 14.0 };
+                    ctx.white(0.22 * fade);
+                    ctx.fill_round(rect(x * s - 0.5 * s, (body_bottom - body_h + inset) * s, 1.0 * s, (body_h - inset * 2.0) * s), 0.0);
                 }
             }
             for (i, (it, (cx, size))) in self.items.iter().zip(&pos).enumerate() {
                 if *size < 1.0 {
                     continue;
                 }
-                let mut bottom = body_bottom - 8.0;
-                if let Some(until) = it.bounce_until {
+                let mut bottom = body_bottom - pad;
+                if let (Some(until), false) = (it.bounce_until, mini) {
                     let t = now.duration_since(it.bounce_start).as_secs_f32();
                     let left = until.saturating_duration_since(now).as_secs_f32();
                     bottom -= (t * std::f32::consts::PI * 2.4).sin().abs() * 16.0 * (left / 4.0).min(1.0);
                 }
                 let mut x = *cx;
-                if self.dragging == Some(i) {
+                let dragged = self.dragging == Some(i);
+                if dragged {
                     if let Some((mx, my)) = self.mouse {
                         x = mx;
                         bottom = bottom.min(my + size * 0.5);
                     }
                 }
-                let r = rect((x - size * 0.5) * s, (bottom - size) * s, size * s, size * s);
-                let alpha = it.appear.value.clamp(0.0, 1.0) * if self.dragging == Some(i) { 0.85 } else { 1.0 };
+                // Apertado: o ícone encolhe um pouquinho (resposta ao clique).
+                let down = pressed == Some(i);
+                let sz = size * if down { 0.86 } else { 1.0 };
+                let cy = bottom - size * 0.5;
+                let r = rect((x - sz * 0.5) * s, (cy - sz * 0.5) * s, sz * s, sz * s);
+                let alpha = it.appear.value.clamp(0.0, 1.0) * if dragged { 0.85 } else { 1.0 } * fade;
+                // Sombra macia embaixo do ícone (três elipses sobrepostas fazem o desfoque).
+                if !mini && sz > 12.0 {
+                    for (f, a) in [(1.0f32, 0.06f32), (0.78, 0.08), (0.56, 0.10)] {
+                        ctx.color(0.0, 0.0, 0.0, a * alpha);
+                        d2d.FillEllipse(
+                            &D2D1_ELLIPSE { point: Vector2 { x: x * s, y: (bottom - 0.5) * s }, radiusX: sz * 0.44 * f * s, radiusY: (sz * 0.09 * f + 1.0) * s },
+                            &g.brush,
+                        );
+                    }
+                }
+                // Sem ampliação: um brilho discreto atrás do ícone sob o mouse.
+                if (!magnify || mini) && hover == Some(i) && !dragged {
+                    let e = if mini { 3.0 } else { 5.0 };
+                    ctx.white(0.13 * fade);
+                    ctx.fill_round(rect((x - sz * 0.5 - e) * s, (cy - sz * 0.5 - e) * s, (sz + e * 2.0) * s, (sz + e * 2.0) * s), (sz * 0.24 + e) * s);
+                }
+                let bmp_alpha = alpha * if down { 0.82 } else { 1.0 };
                 match &it.icon {
                     Some(bmp) => {
-                        d2d.DrawBitmap(bmp, Some(&r), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                        d2d.DrawBitmap(bmp, Some(&r), bmp_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                     }
                     None => {
-                        ctx.color(0.35, 0.38, 0.45, 0.9 * alpha);
-                        ctx.fill_round(r, size * 0.22 * s);
-                        ctx.white(0.9 * alpha);
+                        ctx.color(0.35, 0.38, 0.45, 0.9 * bmp_alpha);
+                        ctx.fill_round(r, sz * 0.22 * s);
+                        ctx.white(0.9 * bmp_alpha);
                         let letter: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        text::draw(d2d, &g.fonts.title, &g.brush, &letter, r);
+                        text::draw(d2d, if mini { &g.fonts.small } else { &g.fonts.title }, &g.brush, &letter, r);
                     }
                 }
-                // Indicador de aberto (mais largo no app em foco; laranja pedindo atenção).
-                if !it.windows.is_empty() && self.dragging != Some(i) {
+                // Indicador de aberto: pontinhos (um por janela, até 3); o app em foco ganha um traço
+                // mais longo e claro; laranja quando pede atenção.
+                if !it.windows.is_empty() && !dragged {
                     let focused = it.windows.contains(&fg);
-                    let w = if focused { 12.0 } else { 4.0 };
+                    let n = it.windows.len().min(3) as f32;
+                    let dot = if mini { 3.0 } else { 4.0 };
+                    let step = dot + if mini { 2.5 } else { 3.0 };
+                    let y = body_bottom - if mini { 3.5 } else { 5.5 };
+                    let a = if it.attention || focused { 0.95 } else { 0.55 } * fade;
                     if it.attention {
-                        ctx.color(1.0, 0.62, 0.25, 1.0);
+                        ctx.color(1.0, 0.62, 0.25, a);
                     } else {
-                        ctx.white(if focused { 0.95 } else { 0.6 });
+                        ctx.white(a);
                     }
-                    ctx.fill_round(rect((cx - w * 0.5) * s, (body_bottom - 5.0) * s, w * s, 3.0 * s), 1.5 * s);
+                    if focused && !it.attention {
+                        let w = dot * 3.0 + (n - 1.0) * step;
+                        ctx.fill_round(rect((cx - w * 0.5) * s, y * s, w * s, dot * 0.75 * s), dot * 0.4 * s);
+                    } else {
+                        let w = dot + (n - 1.0) * step;
+                        for k in 0..n as usize {
+                            let dx = cx - w * 0.5 + k as f32 * step;
+                            ctx.fill_round(rect(dx * s, y * s, dot * s, dot * 0.75 * s), dot * 0.4 * s);
+                        }
+                    }
                 }
             }
-            // Nome do app sob o mouse.
-            if let (Some(i), None) = (hover, self.dragging) {
+            // Nome do app sob o mouse (embaixo no mini dock), com a largura real do texto.
+            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
                 if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
-                    let tw = (label.chars().count() as f32 * 7.2 + 24.0).clamp(44.0, 320.0);
-                    let top = body_bottom - 8.0 - size - 36.0;
-                    let r = rect((cx - tw * 0.5) * s, top * s, tw * s, 26.0 * s);
-                    ctx.color(0.08, 0.09, 0.11, 0.88);
-                    ctx.fill_round(r, 8.0 * s);
-                    ctx.white(0.95);
-                    text::draw(d2d, &g.fonts.button, &g.brush, &label, r);
+                    let u: Vec<u16> = label.encode_utf16().collect();
+                    let text_w = env
+                        .gpu
+                        .dwrite
+                        .CreateTextLayout(&u, &g.fonts.button, 4000.0, 100.0)
+                        .and_then(|l| {
+                            let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                            l.GetMetrics(&mut m).map(|_| m.width / s)
+                        })
+                        .unwrap_or(label.chars().count() as f32 * 7.2);
+                    let tw = (text_w + 26.0).clamp(44.0, 360.0);
+                    let th = 26.0;
+                    let top = if mini { body_bottom + 6.0 } else { body_bottom - pad - size - 36.0 };
+                    let lx = (cx - tw * 0.5).clamp(4.0, (win_w - tw - 4.0).max(4.0));
+                    ctx.color(0.0, 0.0, 0.0, 0.20 * fade);
+                    ctx.fill_round(rect((lx - 1.0) * s, (top + 1.5) * s, (tw + 2.0) * s, th * s), 10.0 * s);
+                    ctx.color(0.07, 0.08, 0.10, 0.90 * fade);
+                    let lr = rect(lx * s, top * s, tw * s, th * s);
+                    ctx.fill_round(lr, 9.0 * s);
+                    ctx.white(0.12 * fade);
+                    d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: lr, radiusX: 9.0 * s, radiusY: 9.0 * s }, &g.brush, 1.0, None);
+                    ctx.white(0.96 * fade);
+                    text::draw(d2d, &g.fonts.button, &g.brush, &label, lr);
                 }
             }
             let end = d2d.EndDraw(None, None);
@@ -971,15 +1301,42 @@ impl Dock {
 
     // ---------- eventos ----------
 
-    pub fn set_fullscreen(&mut self, fs: bool) {
-        if fs != self.fullscreen {
-            self.fullscreen = fs;
-            unsafe {
-                let _ = ShowWindow(self.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
-            }
-            self.update_appbar();
-            self.dirty = true;
+    /// Tela cheia no monitor de casa: vira o mini dock no topo (aparece ao encostar no topo).
+    /// Jogo em tela cheia exclusiva: some de vez (nada desenha por cima dele).
+    pub fn set_fullscreen(&mut self, fs: bool, game: bool) {
+        let game = fs && game;
+        if fs == self.fullscreen && game == self.game {
+            return;
         }
+        self.fullscreen = fs;
+        self.game = game;
+        let mini = fs && !game;
+        if mini != self.mini {
+            self.mini = mini;
+            log::info!("dock: {}", if mini { "tela cheia, mini dock no topo" } else { "de volta embaixo" });
+            drop(self.preview.take());
+            self.hover_item = None;
+            self.mouse = None;
+            self.edge_reveal = false;
+            self.edge_since = None;
+            if self.visiting {
+                self.hmon = self.home;
+                self.visiting = false;
+            }
+            let ic = self.ic();
+            for it in &mut self.items {
+                it.size.snap(ic);
+            }
+            self.hide.snap(1.0);
+            self.win_rect = RECT::default();
+            self.place();
+            self.show_edges();
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if game { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+        self.update_appbar();
+        self.dirty = true;
     }
 
     /// Alguma janela (maximizada ou não) encosta no dock? (para o modo inteligente)
@@ -1008,9 +1365,13 @@ impl Dock {
     }
 
     pub fn raise(&self) {
-        if self.menu_open || self.fullscreen {
+        if self.menu_open || self.game {
             return;
         }
+        self.force_raise();
+    }
+
+    fn force_raise(&self) {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
         }
@@ -1051,6 +1412,15 @@ impl Dock {
         let r = match msg {
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_MOUSEMOVE => {
+                if self.hide.value > 0.98 && self.mouse.is_none() && self.dragging.is_none() {
+                    // Escondido: só aparece se o mouse ficar encostado na borda um instante.
+                    if self.edge_since.map(|e| e.1) != Some(self.hmon) {
+                        self.edge_since = Some((Instant::now(), self.hmon));
+                    }
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                    self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+                    return (Some(LRESULT(0)), Request::None);
+                }
                 let (x, y) = pt();
                 self.mouse = Some((x, y));
                 self.left_at = None;
@@ -1092,6 +1462,9 @@ impl Dock {
             }
             0x02A3 /* WM_MOUSELEAVE */ => {
                 self.tracking = false;
+                if self.edge_since.is_some_and(|e| e.1 == self.hmon) {
+                    self.edge_since = None;
+                }
                 if self.dragging.is_none() {
                     self.mouse = None;
                     self.left_at = Some(Instant::now());
@@ -1205,9 +1578,13 @@ impl Dock {
                 Some(LRESULT(0))
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                if msg == WM_DISPLAYCHANGE {
+                    self.refresh_edges();
+                }
                 self.place();
                 Some(LRESULT(0))
             }
+            WM_DPICHANGED if self.placing => Some(LRESULT(0)),
             WM_DPICHANGED => {
                 self.scale = (wp.0 & 0xffff) as f32 / 96.0;
                 self.win_rect = RECT::default();
@@ -1251,6 +1628,7 @@ impl Dock {
         const C_HIDE_SMART: usize = 11;
         const C_HIDE_ALWAYS: usize = 12;
         const C_MAG: usize = 13;
+        const C_MINI: usize = 14;
         const C_SIZE: usize = 20;
         const C_TASKBAR: usize = 30;
         const C_OFF: usize = 31;
@@ -1293,16 +1671,20 @@ impl Dock {
                 let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, w!("Tamanho dos ícones"));
             }
             let _ = AppendMenuW(menu, check(self.magnify), C_MAG, w!("Ampliar ao passar o mouse"));
+            let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, w!("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, w!("Esconder a barra de tarefas do Windows"));
             let _ = AppendMenuW(menu, MF_STRING, C_OFF, w!("Desligar o dock"));
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             // O menu abre acima do dock, sem cobrir os ícones.
             let top = self.win_rect.top + ((self.body_bottom() - self.body_h() - 4.0) * self.scale) as i32;
+            let below = self.win_rect.top + ((self.body_bottom() + 4.0) * self.scale) as i32;
             let _ = SetForegroundWindow(self.hwnd);
             self.menu_open = true;
             crate::watchdog::busy(crate::watchdog::Ui::Menu);
-            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_BOTTOMALIGN, p.x, p.y.min(top), None, self.hwnd, None);
+            // No mini dock (topo da tela), o menu abre embaixo dele.
+            let (flags, y) = if self.mini_now() { (TPM_TOPALIGN, p.y.max(below)) } else { (TPM_BOTTOMALIGN, p.y.min(top)) };
+            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | flags, p.x, y, None, self.hwnd, None);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             self.menu_open = false;
@@ -1358,6 +1740,11 @@ impl Dock {
                 self.overlap = false;
                 self.check_overlap();
                 self.update_appbar();
+            }
+            C_MINI => {
+                self.mini_always = !self.mini_always;
+                settings.set_bool("dock_mini_sempre", self.mini_always);
+                let _ = settings.save();
             }
             C_MAG => {
                 self.magnify = !self.magnify;

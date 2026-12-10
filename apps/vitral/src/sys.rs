@@ -43,14 +43,47 @@ pub fn monitor_info(h: HMONITOR) -> MONITORINFO {
     mi
 }
 
+/// Um jogo em tela cheia exclusiva (Direct3D) está rodando?
+pub fn is_game_fullscreen() -> bool {
+    notification_state() == QUNS_RUNNING_D3D_FULL_SCREEN.0
+}
+
+/// Último estado de "não perturbe" do Windows (jogo/apresentação), lido numa thread à parte.
+///
+/// `SHQueryUserNotificationState` conversa com o Explorer e pode ficar presa por vários
+/// segundos (principalmente com a barra do Windows escondida e a nossa bandeja no lugar),
+/// então a interface nunca chama ela direto: pede uma leitura nova e usa a última que chegou.
+fn notification_state() -> i32 {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock};
+    static STATE: AtomicI32 = AtomicI32::new(0);
+    static ASK: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
+    let tx = ASK.get_or_init(|| {
+        let (tx, rx) = channel::<()>();
+        let _ = std::thread::Builder::new().name("estado-tela-cheia".into()).stack_size(64 * 1024).spawn(move || {
+            while rx.recv().is_ok() {
+                // Junta pedidos acumulados numa leitura só.
+                while rx.try_recv().is_ok() {}
+                let v = unsafe { SHQueryUserNotificationState() }.map(|s| s.0).unwrap_or(0);
+                STATE.store(v, Ordering::Relaxed);
+            }
+        });
+        Mutex::new(tx)
+    });
+    if let Ok(t) = tx.lock() {
+        let _ = t.send(());
+    }
+    STATE.load(Ordering::Relaxed)
+}
+
 /// Há um jogo, vídeo ou apresentação em tela cheia no monitor `hmon`?
 /// Janelas apenas maximizadas (com barra de título) não contam.
 pub fn is_fullscreen_on(hmon: HMONITOR, ours: HWND) -> bool {
     unsafe {
-        if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
-                return true;
-            }
+        let state = notification_state();
+        if state == QUNS_RUNNING_D3D_FULL_SCREEN.0 || state == QUNS_PRESENTATION_MODE.0 {
+            return true;
         }
         let fg = GetForegroundWindow();
         if fg.is_invalid() || fg == ours {

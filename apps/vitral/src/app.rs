@@ -958,12 +958,12 @@ impl App {
     fn check_fullscreen(&mut self) {
         watchdog::busy(watchdog::Ui::Fullscreen);
         let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
+        if let Some(d) = &mut self.dock {
+            d.set_fullscreen(fs, fs && sys::is_game_fullscreen());
+        }
         if fs != self.hidden_fullscreen {
             log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
             self.hidden_fullscreen = fs;
-            if let Some(d) = &mut self.dock {
-                d.set_fullscreen(fs);
-            }
             if let Some(b) = &mut self.topbar {
                 b.set_fullscreen(fs);
             }
@@ -2051,7 +2051,11 @@ fn started_ok() {
 unsafe extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
-        let Some(d) = a.dock.as_mut().filter(|d| d.hwnd == hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        let Some(d) = a.dock.as_mut().filter(|d| d.hwnd == hwnd || d.is_edge(hwnd)) else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        if d.hwnd != hwnd {
+            // Faixinha da borda de outro monitor.
+            return d.handle_edge(hwnd, msg).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
         if msg == WM_PAINT {
             let _ = ValidateRect(Some(hwnd), None);
             d.dirty = true;
