@@ -269,7 +269,7 @@ fn shell_display_name(path: &str) -> Option<String> {
 }
 
 /// "Descrição do arquivo" do executável (ex.: "Google Chrome").
-fn file_description(exe: &str) -> Option<String> {
+pub fn file_description(exe: &str) -> Option<String> {
     unsafe {
         let path = HSTRING::from(exe);
         let size = GetFileVersionInfoSizeW(&path, None);

@@ -146,6 +146,14 @@ pub(crate) enum PHit {
     DevOpen(u16),
     DevCopy(u16),
     DevStop(u32),
+    /// Saída de som (índice na lista).
+    Output(u8),
+    /// Volume de um programa.
+    AppVol(u8),
+    /// Mudo de um programa.
+    AppMute(u8),
+    SoundSettings,
+    Mixer,
 }
 
 struct Panel {
@@ -174,6 +182,49 @@ struct Panel {
     surrogate: Option<u16>,
     /// Segundos do Pomodoro mostrados no painel.
     shown_secs: Option<u64>,
+    /// Saídas de som e volume por programa (painel de controle).
+    audio: AudioView,
+}
+
+/// O que o painel de controle mostra do som: saídas e programas.
+#[derive(Default)]
+struct AudioView {
+    outputs: Vec<vitral_system::audio::Output>,
+    apps: Vec<(vitral_system::audio::AppVolume, String)>,
+    loaded: Option<Instant>,
+}
+
+/// Máximo de programas mostrados no volume por app.
+const MAX_APPS: usize = 6;
+
+impl AudioView {
+    fn load() -> Self {
+        let outputs = vitral_system::audio::outputs();
+        let apps = vitral_system::audio::app_volumes()
+            .into_iter()
+            .take(MAX_APPS)
+            .map(|a| {
+                let name = if a.key.is_empty() {
+                    "Sons do sistema".to_string()
+                } else {
+                    crate::apps::file_description(&a.exe).unwrap_or_else(|| {
+                        let f = a.exe.rsplit(['\\', '/']).next().unwrap_or(&a.exe);
+                        f.strip_suffix(".exe").or_else(|| f.strip_suffix(".EXE")).unwrap_or(f).to_string()
+                    })
+                };
+                (a, name)
+            })
+            .collect();
+        Self { outputs, apps, loaded: Some(Instant::now()) }
+    }
+
+    /// Altura extra que o som ocupa no painel de controle.
+    fn extra_h(&self) -> f32 {
+        let o = if self.outputs.is_empty() { 0.0 } else { 18.0 + 28.0 * self.outputs.len() as f32 + 6.0 };
+        let a = if self.apps.is_empty() { 0.0 } else { 18.0 + 30.0 * self.apps.len() as f32 + 4.0 };
+        // Os atalhos (40) cabem na sobra que o painel já tinha.
+        o + a + 4.0
+    }
 }
 
 struct Tip {
@@ -537,6 +588,14 @@ impl TopBar {
                 p.dirty = true;
             }
         }
+    }
+
+    /// A saída de som mudou: o painel relê saídas e programas.
+    pub fn audio_changed(&mut self) {
+        if let Some(p) = &mut self.panel {
+            p.audio.loaded = None;
+        }
+        self.on_panel_data();
     }
 
     pub fn on_panel_data(&mut self) {
@@ -1058,8 +1117,9 @@ impl TopBar {
         }
         self.tip = None;
         let s = self.scale;
+        let audio = if kind == PanelKind::Control { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
-            PanelKind::Control => (330.0, 330.0),
+            PanelKind::Control => (330.0, 330.0 + audio.extra_h()),
             PanelKind::Ai => (360.0, 360.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (320.0, 570.0),
@@ -1118,6 +1178,7 @@ impl TopBar {
             setup: false,
             surrogate: None,
             shown_secs: None,
+            audio,
         });
         Ok(())
     }
@@ -1142,7 +1203,17 @@ impl TopBar {
         let dw = self.dwrite.clone();
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
-        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, .. } = p;
+        if p.kind == PanelKind::Control && p.drag.is_none() && p.audio.loaded.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            let old_h = p.audio.extra_h();
+            p.audio = AudioView::load();
+            let dh = ((p.audio.extra_h() - old_h) * p.win.scale) as i32;
+            if dh != 0 {
+                let mut rc = p.win.rect;
+                rc.bottom += dh;
+                let _ = p.win.move_to(gpu, rc);
+            }
+        }
+        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, .. } = p;
         let (w, h) = win.size_px();
         let s = win.scale;
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
@@ -1162,7 +1233,7 @@ impl TopBar {
         let mut ch = 0.0;
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
-            PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright),
+            PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright, audio),
             PanelKind::Ai => draw_ai(c, pw, &ai),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
@@ -1571,7 +1642,7 @@ impl TopBar {
                 (done, req)
             }
             WM_LBUTTONDOWN => {
-                if let Some((h @ (PHit::Volume | PHit::Brightness), r)) = hit(p, pt.0, pt.1) {
+                if let Some((h @ (PHit::Volume | PHit::Brightness | PHit::AppVol(_)), r)) = hit(p, pt.0, pt.1) {
                     p.drag = Some(h);
                     unsafe {
                         SetCapture(p.win.hwnd);
@@ -1628,6 +1699,29 @@ impl TopBar {
                                 v.set_mute(!m);
                             }
                         }
+                    }
+                    Some(PHit::Output(i)) => {
+                        if let Some(o) = p.audio.outputs.get(i as usize) {
+                            if !o.default {
+                                let ok = vitral_system::audio::set_default(&o.id);
+                                log::info!("som: saída trocada para {} ({})", o.name, if ok { "ok" } else { "falhou" });
+                            }
+                        }
+                        p.audio.loaded = None;
+                    }
+                    Some(PHit::AppMute(i)) => {
+                        if let Some((a, _)) = p.audio.apps.get_mut(i as usize) {
+                            a.muted = !a.muted;
+                            vitral_system::audio::set_app(&a.key, None, Some(a.muted));
+                        }
+                    }
+                    Some(PHit::SoundSettings) => {
+                        open_uri("ms-settings:sound");
+                        close = true;
+                    }
+                    Some(PHit::Mixer) => {
+                        open_uri("ms-settings:apps-volume");
+                        close = true;
                     }
                     Some(PHit::Networks) => {
                         open_uri("ms-availablenetworks:");
@@ -1955,8 +2049,17 @@ pub(crate) fn sr(c: &Ctx, r: D2D_RECT_F) -> D2D_RECT_F {
     D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) }
 }
 
-fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWatcher>, hmon: HMONITOR, bright: &mut Option<u32>, p: &Panel) {
+fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWatcher>, hmon: HMONITOR, bright: &mut Option<u32>, p: &mut Panel) {
     match h {
+        PHit::AppVol(i) => {
+            if let Some((a, _)) = p.audio.apps.get_mut(i as usize) {
+                a.volume = v;
+                if v > 0.0 {
+                    a.muted = false;
+                }
+                vitral_system::audio::set_app(&a.key, Some(v), None);
+            }
+        }
         PHit::Volume => {
             if let Some(vw) = volume {
                 vw.set(v);
@@ -2181,8 +2284,76 @@ pub(crate) fn link(c: &Ctx, r: D2D_RECT_F, hover: bool, label: &str) {
     text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
 }
 
+/// Saídas de som (clique para trocar), volume por programa e atalhos do Windows.
+fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, a: &AudioView) -> f32 {
+    let w = pw - pad * 2.0;
+    if !a.outputs.is_empty() {
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Saída", sr(c, rect(pad, y, 100.0, 14.0)));
+        y += 18.0;
+        for (i, o) in a.outputs.iter().enumerate() {
+            let r = rect(pad - 4.0, y, w + 8.0, 26.0);
+            let id = PHit::Output(i as u8);
+            if o.default {
+                c.white(0.14);
+                c.fill_round(sr(c, r), c.s(8.0));
+            } else if hover == Some(id) {
+                c.white(0.08);
+                c.fill_round(sr(c, r), c.s(8.0));
+            }
+            let g = if o.full.to_lowercase().contains("fone") || o.full.to_lowercase().contains("headphone") || o.full.to_lowercase().contains("headset") {
+                glyph::HEADPHONE
+            } else {
+                glyph::VOLUME
+            };
+            c.white(if o.default { 0.95 } else { 0.6 });
+            text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, rect(pad, y, 24.0, 26.0)));
+            text::draw(c.d2d, &c.fonts.body, c.brush, &o.full, sr(c, rect(pad + 30.0, y + 2.0, w - 56.0, 22.0)));
+            if o.default {
+                c.color(0.35, 0.85, 0.45, 1.0);
+                text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CHECK, sr(c, rect(pad + w - 24.0, y, 24.0, 26.0)));
+            }
+            hits.push((id, r));
+            y += 28.0;
+        }
+        y += 6.0;
+    }
+    if !a.apps.is_empty() {
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Volume por app", sr(c, rect(pad, y, 160.0, 14.0)));
+        y += 18.0;
+        let nw = 104.0;
+        for (i, (app, name)) in a.apps.iter().enumerate() {
+            let mr = rect(pad - 4.0, y, nw, 26.0);
+            let mid = PHit::AppMute(i as u8);
+            if hover == Some(mid) {
+                c.white(0.1);
+                c.fill_round(sr(c, mr), c.s(8.0));
+            }
+            c.white(if app.muted { 0.4 } else { 0.9 });
+            text::draw(c.d2d, &c.fonts.icon, c.brush, if app.muted { glyph::MUTE } else { glyph::VOLUME }, sr(c, rect(pad, y, 18.0, 26.0)));
+            text::draw(c.d2d, &c.fonts.small, c.brush, name, sr(c, rect(pad + 22.0, y + 5.0, nw - 28.0, 16.0)));
+            hits.push((mid, mr));
+            let r = rect(pad + nw + 6.0, y, w - nw - 6.0 - 40.0, 26.0);
+            slider(c, r, if app.muted { 0.0 } else { app.volume });
+            hits.push((PHit::AppVol(i as u8), r));
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}%", app.volume * 100.0), sr(c, rect(pw - pad - 40.0, y, 40.0, 26.0)));
+            y += 30.0;
+        }
+        y += 4.0;
+    }
+    let lw = (w - 8.0) * 0.5;
+    for (k, (id, label)) in [(PHit::Mixer, "Mixer do Windows"), (PHit::SoundSettings, "Configurações de som")].into_iter().enumerate() {
+        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
+        link(c, r, hover == Some(id), label);
+        hits.push((id, r));
+    }
+    y + 40.0
+}
+
 #[allow(clippy::too_many_arguments)]
-fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState, vol: Option<(f32, bool)>, bat: Option<(bool, u8)>, bright: Option<u32>) {
+fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState, vol: Option<(f32, bool)>, bat: Option<(bool, u8)>, bright: Option<u32>, audio: &AudioView) {
     let pad = 14.0;
     let tw = (pw - pad * 3.0) * 0.5;
     let mut y = pad;
@@ -2228,6 +2399,7 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
     c.white(0.8);
     text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}%", v * 100.0), sr(c, rect(pw - pad - 40.0, y, 40.0, 28.0)));
     y += 28.0 + 12.0;
+    y = draw_audio(c, pw, pad, y, hits, hover, audio);
     // Brilho.
     if let Some(b) = bright {
         c.white(0.6);

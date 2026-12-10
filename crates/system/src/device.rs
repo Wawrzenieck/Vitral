@@ -30,6 +30,21 @@ pub struct DeviceInfo {
     pub wireless: bool,
 }
 
+/// Nome completo do dispositivo como o Windows mostra.
+pub fn full_name(dev: &IMMDevice) -> Option<String> {
+    unsafe {
+        let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+        let mut pv = store.GetValue(&PKEY_FRIENDLY_NAME).ok()?;
+        let name = PropVariantToStringAlloc(&pv).ok().map(|p| {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        });
+        let _ = PropVariantClear(&mut pv);
+        name
+    }
+}
+
 pub fn describe(dev: &IMMDevice) -> Option<DeviceInfo> {
     unsafe {
         let store = dev.OpenPropertyStore(STGM_READ).ok()?;

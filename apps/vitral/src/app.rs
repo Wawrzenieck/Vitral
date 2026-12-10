@@ -201,6 +201,8 @@ pub struct App {
     rules: crate::rules::Rules,
     rules_hook: Option<HWINEVENTHOOK>,
     rule_pending: Vec<isize>,
+    /// Última saída de som avisada (para não repetir o aviso).
+    last_audio_device: Option<(String, Instant)>,
     switch_icons: HashMap<isize, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
     /// Atalho que abriu a busca (o primeiro livre).
     search_key: &'static str,
@@ -378,6 +380,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             rules: crate::rules::Rules::load(),
             rules_hook: None,
             rule_pending: Vec::new(),
+            last_audio_device: None,
             switch_icons: HashMap::new(),
             search: None,
             search_key: "",
@@ -2827,6 +2830,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(v) = &mut a.volume {
                     v.reattach();
                     if let Some(d) = v.device() {
+                        // O Windows avisa a mesma troca mais de uma vez: mostra só uma.
+                        let now = Instant::now();
+                        if a.last_audio_device.as_ref().is_some_and(|(n, t)| *n == d.name && now.duration_since(*t) < Duration::from_secs(2)) {
+                            return LRESULT(0);
+                        }
+                        a.last_audio_device = Some((d.name.clone(), now));
+                        if let Some(b) = &mut a.topbar {
+                            b.audio_changed();
+                        }
                         log::info!("som saindo por: {} (bateria {:?})", d.name, d.battery);
                         a.island.show_popup(Popup::Device { name: d.name, battery: d.battery, connected: true }, Instant::now());
                         a.raise();

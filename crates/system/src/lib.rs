@@ -1,5 +1,6 @@
 //! Sinais do sistema que a ilha mostra.
 
+pub mod audio;
 pub mod devports;
 pub mod brightness;
 pub mod device;
