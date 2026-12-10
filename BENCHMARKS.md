@@ -152,3 +152,19 @@ Medido no PC em uso (navegador e vídeo abertos), `medir.ps1`, 1,5 min cada, mes
   Se o Vitral travado estiver segurando a conversa com o Explorer (a bandeja passa por ele), o vigia espera no
   máximo 3 s e, se preciso, fecha o Vitral para devolver a barra.
 
+
+## 10/12/2026 — Dock refinado, barra do Windows sempre escondida, funções para vibe coders (Win 10, release)
+
+`scripts\medir.ps1 -Processo vitral -Minutos 3`, tudo ligado (dock, barra com bandeja, ilha, produtividade,
+uso das IAs, servidores abertos), parado:
+
+| Cenário | RAM privada (média / pico) | CPU média | CPU pico |
+|---|---|---|---|
+| Tudo ligado, parado | 20,9 / 21,5 MB | 0,03% | 0,33% |
+
+- Dentro das metas (núcleo ≤ 40 MB; tudo ≤ 80 MB). A leitura de 86 MB vista antes era "bytes privados"
+  (inclui memória reservada do driver de vídeo), não a "memória privada em uso" que é a medida oficial.
+- Uso das IAs: leitura de arquivos num thread curto a cada 1 min; servidores abertos: tabela de portas
+  do Windows a cada 10 s, também num thread curto. Nada fica rodando entre as leituras.
+- A pergunta ao Windows sobre tela cheia/jogo agora é feita num thread à parte: ela chegava a prender a
+  interface por 7–9 s.
