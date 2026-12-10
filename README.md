@@ -51,6 +51,7 @@ Abrir:
 
 O que ela faz:
 - **Música** de qualquer player que fale com o Windows (Spotify, YouTube no navegador, Media Player…): capa, nome, progresso, botões anterior/tocar/próxima. Pausas curtas não fecham a ilha.
+- **Abre com o Windows** (ligado por padrão). Para desligar: botão direito na ilha → "Abrir com o Windows". Se você desativar o Vitral na aba "Inicializar" do Gerenciador de Tarefas, a ilha respeita.
 - **Letras sincronizadas** (LRCLIB): a linha cantada aparece na ilha. É a única função que usa a internet; desligue no menu do botão direito. As letras ficam guardadas em `%APPDATA%\Vitral\cache\letras`.
 - **Avisos** de volume, brilho (tela do notebook), saída de som/fone (com bateria, se o Bluetooth informar).
 - **Câmera e microfone em uso**: bolinhas na pílula enquanto algum app usa.

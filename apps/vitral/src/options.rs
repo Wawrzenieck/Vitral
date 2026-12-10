@@ -23,6 +23,8 @@ pub struct Options {
     pub agent: Option<(String, String, String)>,
     /// Quantas vezes a ilha já se reiniciou sozinha nesta sessão (`--reinicio N`).
     pub restart: u32,
+    /// Aberto pelo Windows ao entrar na conta (`--inicio`).
+    pub at_login: bool,
 }
 
 impl Options {
@@ -56,6 +58,7 @@ impl Options {
                 "--quit-after" => o.quit_after = next(&mut i).and_then(|s| s.parse().ok()),
                 "--prints" => o.prints = true,
                 "--demo" => o.demo = next(&mut i),
+                "--inicio" => o.at_login = true,
                 "--reinicio" => o.restart = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(1),
                 "--agente" => {
                     let name = next(&mut i).unwrap_or_else(|| "Agente".into());

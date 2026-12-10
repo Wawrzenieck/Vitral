@@ -4,6 +4,7 @@
 //! sem reservar espaço na tela e sem roubar o foco. A região da janela
 //! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
 
+use crate::autostart;
 use crate::watchdog;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,6 +63,7 @@ const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
 const CMD_SLIM: usize = 114;
+const CMD_AUTOSTART: usize = 115;
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
@@ -248,6 +250,17 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let app = self::app().unwrap();
 
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
+        // Abrir com o Windows: ligado por padrão. Testes e medições não mexem no registro.
+        if app.opts.demo.is_none() && app.opts.quit_after.is_none() {
+            let mut on = app.settings.get_bool("abrir_com_windows", true);
+            if on && autostart::blocked_by_task_manager() {
+                log::info!("abrir com o Windows foi desativado no Gerenciador de Tarefas; respeitando");
+                on = false;
+            }
+            app.settings.set_bool("abrir_com_windows", on);
+            app.save_settings();
+            autostart::sync(on);
+        }
         if let Err(e) = app.init_graphics() {
             log::error!("falha ao iniciar a parte gráfica: {e}");
             return 1;
@@ -819,6 +832,8 @@ impl App {
             let _ = AppendMenuW(menu, sf, CMD_SLIM, w!("Discreta quando parada (só uma linha fina)"));
             let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
+            let af = if self.settings.get_bool("abrir_com_windows", true) { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, af, CMD_AUTOSTART, w!("Abrir com o Windows"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -869,6 +884,15 @@ impl App {
                 self.island.slim_idle = !self.island.slim_idle;
                 self.settings.set_bool("ilha_discreta", self.island.slim_idle);
                 self.save_settings();
+            }
+            CMD_AUTOSTART => {
+                let on = !self.settings.get_bool("abrir_com_windows", true);
+                self.settings.set_bool("abrir_com_windows", on);
+                self.save_settings();
+                match autostart::set(on) {
+                    Ok(()) => log::info!("abrir com o Windows: {}", if on { "ligado" } else { "desligado" }),
+                    Err(e) => log::warn!("não deu para mudar \"abrir com o Windows\": {e}"),
+                }
             }
             CMD_HIDE => self.toggle_hidden(),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
