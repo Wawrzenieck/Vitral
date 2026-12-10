@@ -9,6 +9,7 @@ mod app;
 mod apps;
 mod autostart;
 mod dock;
+mod minfx;
 mod draw;
 mod glasswin;
 mod island;

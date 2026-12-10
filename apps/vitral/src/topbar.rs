@@ -1471,6 +1471,7 @@ impl TopBar {
         const C_RULE: usize = 29;
         const C_RULES_CLEAR: usize = 30;
         const C_TASKVIEW: usize = 31;
+        const C_MINDOCK: usize = 32;
         const C_AI_N: usize = 40; // 40 + quantidade (1..=5)
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
@@ -1515,6 +1516,8 @@ impl TopBar {
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_ALTTAB, w!("Alt+Tab do Vitral (miniaturas ao vivo)"));
                 let on = settings.get_bool("janelas_teclado", true);
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, w!("Atalhos Win+Alt: organizar janelas e F1–F9 para ir às áreas"));
+                let on = settings.get_bool("minimizar_no_dock", true);
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MINDOCK, w!("Minimizar voando para o ícone do dock"));
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 if let Some((key, name)) = &fg_app {
                     let on = self.rule_keys.contains(key);
@@ -1609,8 +1612,12 @@ impl TopBar {
             C_RULE => return Request::RuleToggle(fg),
             C_RULES_CLEAR => return Request::ClearRules,
             C_TASKVIEW => vitral_shell::vdesk::open_task_view(),
-            C_ALTTAB | C_TILE => {
-                let key = if cmd == C_ALTTAB { "alt_tab_vitral" } else { "janelas_teclado" };
+            C_ALTTAB | C_TILE | C_MINDOCK => {
+                let key = match cmd {
+                    C_ALTTAB => "alt_tab_vitral",
+                    C_TILE => "janelas_teclado",
+                    _ => "minimizar_no_dock",
+                };
                 let on = !settings.get_bool(key, true);
                 settings.set_bool(key, on);
                 let _ = settings.save();

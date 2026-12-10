@@ -1457,6 +1457,9 @@ impl App {
     /// Liga ou desliga o Alt+Tab do Vitral e os atalhos de organizar janelas, conforme o menu.
     fn apply_window_keys(&mut self) {
         let h = self.hwnd;
+        if let Some(d) = &mut self.dock {
+            d.minimize_to_icon = self.settings.get_bool("minimizar_no_dock", true);
+        }
         if self.settings.get_bool("alt_tab_vitral", true) {
             crate::keyhook::start(h);
         } else {

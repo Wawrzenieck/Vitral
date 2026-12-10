@@ -175,6 +175,8 @@ pub struct Dock {
     pressed: Option<(usize, f32, f32)>,
     dragging: Option<usize>,
     pub taskbar_hidden: bool,
+    /// Minimizar e restaurar voando para o ícone do dock (animação do próprio Windows).
+    pub minimize_to_icon: bool,
     fullscreen: bool,
     overlap: bool,
     appbar: bool,
@@ -283,6 +285,7 @@ impl Dock {
                 pressed: None,
                 dragging: None,
                 taskbar_hidden,
+                minimize_to_icon: settings.get_bool("minimizar_no_dock", true),
                 fullscreen: false,
                 overlap: false,
                 appbar: false,
@@ -749,6 +752,27 @@ impl Dock {
             }
         }
         (out, left, total)
+    }
+
+    /// Onde está (na tela) o ícone do app desta janela; sem ícone, o meio do dock.
+    pub fn icon_rect_for(&self, h: HWND) -> Option<RECT> {
+        if self.win_rect.right <= self.win_rect.left {
+            return None;
+        }
+        let (pos, left, total) = self.layout();
+        let s = self.scale;
+        let (cx, size) = match self.items.iter().position(|i| i.windows.contains(&h)) {
+            Some(i) => *pos.get(i)?,
+            None => (left + total * 0.5, self.ic()),
+        };
+        let cy = self.body_bottom() - self.body_h() * 0.5;
+        let half = size * 0.5;
+        Some(RECT {
+            left: self.win_rect.left + ((cx - half) * s) as i32,
+            top: self.win_rect.top + ((cy - half) * s) as i32,
+            right: self.win_rect.left + ((cx + half) * s) as i32,
+            bottom: self.win_rect.top + ((cy + half) * s) as i32,
+        })
     }
 
     fn body_shape(&self) -> ShapeRect {
@@ -1539,6 +1563,31 @@ impl Dock {
             }
             m if m == self.shell_msg && self.shell_msg != 0 => {
                 let code = wp.0 as u32;
+                // "Para onde esta janela minimiza?" (HSHELL_GETMINRECT): o ícone dela no dock.
+                // Assim a própria animação do Windows voa até o dock e volta dele.
+                if code == 5 && lp.0 != 0 && self.minimize_to_icon {
+                    #[repr(C)]
+                    struct ShellHookInfo {
+                        hwnd: HWND,
+                        rc: RECT,
+                    }
+                    let info = unsafe { &mut *(lp.0 as *mut ShellHookInfo) };
+                    if let Some(rc) = self.icon_rect_for(info.hwnd) {
+                        let h = info.hwnd;
+                        info.rc = rc;
+                        // Pedido feito antes de minimizar (a janela ainda não está minimizada): voa até o ícone.
+                        unsafe {
+                            if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
+                                let mut from = RECT::default();
+                                if GetWindowRect(h, &mut from).is_ok() {
+                                    crate::minfx::play(h, from, rc);
+                                }
+                            }
+                        }
+                        return (Some(LRESULT(1)), Request::None);
+                    }
+                    return (Some(LRESULT(0)), Request::None);
+                }
                 let h = HWND(lp.0 as *mut _);
                 match code {
                     // Janela nova, fechada, título mudou.
