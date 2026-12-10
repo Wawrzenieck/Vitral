@@ -80,6 +80,8 @@ pub enum Request {
     SearchKey,
     /// Esvaziar a prateleira de arquivos.
     ClearShelf,
+    /// Alt+Tab do Vitral ou atalhos de janelas ligados/desligados.
+    WindowKeys,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1288,6 +1290,8 @@ impl TopBar {
         const C_START: usize = 24;
         const C_IMAGES: usize = 25;
         const C_SHELF: usize = 26;
+        const C_ALTTAB: usize = 27;
+        const C_TILE: usize = 28;
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
@@ -1314,6 +1318,13 @@ impl TopBar {
                     let _ = AppendMenuW(sub, MF_STRING, C_SHELF, w!("Esvaziar a prateleira de arquivos"));
                     let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Busca rápida"));
                 }
+            }
+            if let Ok(sub) = CreatePopupMenu() {
+                let on = settings.get_bool("alt_tab_vitral", true);
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_ALTTAB, w!("Alt+Tab do Vitral (miniaturas ao vivo)"));
+                let on = settings.get_bool("janelas_teclado", true);
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, w!("Organizar janelas com Win+Alt (setas, U I J K, Enter, C, O, N)"));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Janelas"));
             }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
@@ -1389,6 +1400,13 @@ impl TopBar {
                 let _ = settings.save();
             }
             C_SHELF => return Request::ClearShelf,
+            C_ALTTAB | C_TILE => {
+                let key = if cmd == C_ALTTAB { "alt_tab_vitral" } else { "janelas_teclado" };
+                let on = !settings.get_bool(key, true);
+                settings.set_bool(key, on);
+                let _ = settings.save();
+                return Request::WindowKeys;
+            }
             C_DATE => open_uri("ms-settings:dateandtime"),
             C_TASKMGR => open_uri("taskmgr.exe"),
             C_OFF => return Request::TurnOff,

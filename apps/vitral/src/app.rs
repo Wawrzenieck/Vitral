@@ -6,7 +6,7 @@
 
 use crate::autostart;
 use crate::watchdog;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
@@ -70,6 +70,8 @@ const TIMER_PROD: usize = 7;
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_SEARCH: i32 = 3;
+/// Win+Alt+teclas para organizar janelas (10, 11, ...).
+const HK_TILE: i32 = 10;
 
 /// Atalhos possíveis da busca rápida (todos com Espaço), na ordem de preferência.
 pub const SEARCH_KEYS: [(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, &str); 4] = [
@@ -186,6 +188,11 @@ pub struct App {
     launcher: Option<crate::launcher::Launcher>,
     /// Histórico de cópias, prompts e listas da busca (None = busca desligada).
     search: Option<crate::launcher::SearchData>,
+    /// Alt+Tab do Vitral (só existe enquanto o Alt está apertado) e ícones das janelas.
+    switcher: Option<crate::switcher::Switcher>,
+    tiler: crate::tiling::Tiler,
+    tile_keys: bool,
+    switch_icons: HashMap<isize, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
     /// Atalho que abriu a busca (o primeiro livre).
     search_key: &'static str,
     /// Colar nesta janela assim que ela estiver na frente (tentativas restantes).
@@ -356,6 +363,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             dock: None,
             topbar: None,
             launcher: None,
+            switcher: None,
+            tiler: Default::default(),
+            tile_keys: false,
+            switch_icons: HashMap::new(),
             search: None,
             search_key: "",
             paste_to: None,
@@ -450,6 +461,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             }
             crate::shelf::accept_drops(hwnd);
         }
+        if !tests {
+            app.apply_window_keys();
+        }
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         if let Some(s) = app.opts.quit_after {
             let _ = SetTimer(Some(hwnd), TIMER_QUIT, (s * 1000.0) as u32, None);
@@ -507,6 +521,7 @@ enum Owner {
     Dock,
     Bar,
     Launcher,
+    Switcher,
 }
 
 enum Action {
@@ -528,6 +543,7 @@ fn main_loop() -> i32 {
                 DispatchMessageW(&msg);
             }
             let Some(app) = app() else { return 1 };
+            crate::keyhook::beat();
             match app.next_action(Instant::now()) {
                 Action::Render => {
                     watchdog::busy(watchdog::Ui::Drawing);
@@ -551,6 +567,9 @@ fn main_loop() -> i32 {
                     }
                     if app.launcher.as_ref().is_some_and(|l| l.dirty) {
                         app.launcher_frame();
+                    }
+                    if app.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= Instant::now())) {
+                        app.switcher_frame();
                     }
                 }
                 Action::WaitMs(ms) => {
@@ -672,13 +691,18 @@ impl App {
         self.want_island = matches!(island, Action::Render);
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) {
+        let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now {
             return Action::Render;
         }
         let mut ms = match island {
             Action::WaitMs(ms) => Some(ms),
             _ => None,
         };
+        if let Some(t) = self.switcher.as_ref().and_then(|s| s.show_at()) {
+            let d = t.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32;
+            ms = Some(ms.map_or(d, |m| m.min(d)));
+        }
         for t in [dock, bar].into_iter().flatten() {
             let d = (t - now).as_millis().clamp(1, u32::MAX as u128) as u32;
             ms = Some(ms.map_or(d, |m| m.min(d)));
@@ -995,8 +1019,10 @@ impl App {
     fn check_fullscreen(&mut self) {
         watchdog::busy(watchdog::Ui::Fullscreen);
         let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
+        let game = fs && sys::is_game_fullscreen();
+        crate::keyhook::set_paused(game);
         if let Some(d) = &mut self.dock {
-            d.set_fullscreen(fs, fs && sys::is_game_fullscreen());
+            d.set_fullscreen(fs, game);
         }
         if fs != self.hidden_fullscreen {
             log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
@@ -1091,6 +1117,10 @@ impl App {
             r.push(l.win.rect);
         }
         owner.resize(r.len(), Owner::Launcher);
+        if let Some(rc) = self.switcher.as_ref().and_then(|s| s.screen_rect()) {
+            r.push(rc);
+        }
+        owner.resize(r.len(), Owner::Switcher);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -1362,6 +1392,108 @@ impl App {
         r
     }
 
+    // ---------- Alt+Tab ----------
+
+    /// Liga ou desliga o Alt+Tab do Vitral e os atalhos de organizar janelas, conforme o menu.
+    fn apply_window_keys(&mut self) {
+        let h = self.hwnd;
+        if self.settings.get_bool("alt_tab_vitral", true) {
+            crate::keyhook::start(h);
+        } else {
+            crate::keyhook::stop();
+        }
+        let want = self.settings.get_bool("janelas_teclado", true);
+        if want == self.tile_keys {
+            return;
+        }
+        self.tile_keys = want;
+        unsafe {
+            if !want {
+                for i in 0..crate::tiling::KEYS.len() as i32 {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(h), HK_TILE + i);
+                }
+                log::info!("organizar janelas: desligado");
+                return;
+            }
+            let mut taken = Vec::new();
+            for (i, (vk, _)) in crate::tiling::KEYS.iter().enumerate() {
+                if RegisterHotKey(Some(h), HK_TILE + i as i32, windows::Win32::UI::Input::KeyboardAndMouse::MOD_WIN | MOD_ALT | MOD_NOREPEAT, *vk).is_err() {
+                    taken.push(*vk);
+                }
+            }
+            if taken.is_empty() {
+                log::info!("organizar janelas: Win+Alt+setas, U/I/J/K, Enter, C, O, N");
+            } else {
+                log::warn!("organizar janelas: teclas já usadas por outro programa: {taken:x?}");
+            }
+        }
+    }
+
+    fn on_switch(&mut self, cmd: usize) {
+        use crate::keyhook::*;
+        match cmd {
+            CMD_NEXT | CMD_PREV if self.switcher.is_none() => {
+                // Fecha a busca, se estiver aberta: o Alt+Tab manda.
+                if self.launcher.is_some() {
+                    self.toggle_launcher(false);
+                }
+                self.switcher = crate::switcher::Switcher::new(self.hmon, self.opts.prints, cmd == CMD_PREV);
+                if self.switcher.is_none() {
+                    end_switching();
+                }
+                // Ícones só das janelas abertas agora (o resto sai da memória).
+                let alive: std::collections::HashSet<isize> = crate::switcher::windows_now().iter().map(|h| h.0 as isize).collect();
+                self.switch_icons.retain(|k, _| alive.contains(k));
+            }
+            CMD_COMMIT => {
+                let h = self.switcher.as_ref().and_then(|s| s.selected());
+                self.end_switch(h);
+                return;
+            }
+            CMD_CANCEL => {
+                self.end_switch(None);
+                return;
+            }
+            CMD_CLOSE => {
+                if let Some(s) = &mut self.switcher {
+                    s.close_selected();
+                    if s.is_empty() {
+                        self.end_switch(None);
+                        return;
+                    }
+                }
+            }
+            c => {
+                if let Some(s) = &mut self.switcher {
+                    s.step(c);
+                }
+            }
+        }
+        self.sync_regions();
+    }
+
+    fn end_switch(&mut self, to: Option<HWND>) {
+        crate::keyhook::end_switching();
+        drop(self.switcher.take());
+        self.sync_regions();
+        if let Some(h) = to {
+            switch_to(h);
+        }
+    }
+
+    fn switcher_frame(&mut self) {
+        let (Some(s), Some(g)) = (&mut self.switcher, &self.gfx) else { return };
+        let had = s.hwnd().is_some();
+        if let Err(e) = s.frame(&g.gpu, self.capture.as_ref(), self.quality, &mut self.switch_icons) {
+            log::warn!("Alt+Tab: erro ao desenhar ({e})");
+            self.end_switch(None);
+            return;
+        }
+        if !had && s.hwnd().is_some() {
+            self.sync_regions();
+        }
+    }
+
     fn launcher_frame(&mut self) {
         let (Some(l), Some(g), Some(d)) = (&mut self.launcher, &self.gfx, &self.search) else { return };
         if let Err(e) = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d) {
@@ -1410,6 +1542,7 @@ impl App {
                     }
                 }
             }
+            topbar::Request::WindowKeys => self.apply_window_keys(),
             topbar::Request::ClearShelf => {
                 if let Some(d) = &mut self.search {
                     d.shelf.clear();
@@ -2087,6 +2220,7 @@ impl App {
     }
 
     fn finish(&mut self) -> i32 {
+        crate::keyhook::stop();
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
@@ -2259,6 +2393,16 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 l.dirty = true;
             }
             return LRESULT(0);
+        }
+        if a.switcher.as_ref().is_some_and(|s| s.hwnd() == Some(hwnd)) {
+            let Some(s) = a.switcher.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
+            let (r, pick, empty) = s.handle(msg, lp);
+            if let Some(h) = pick {
+                a.end_switch(Some(h));
+            } else if empty {
+                a.end_switch(None);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if a.launcher.as_ref().is_some_and(|l| l.hwnd() == hwnd) {
             if let Some(r) = a.handle_launcher(msg, wp, lp) {
@@ -2435,6 +2579,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(false),
+                    id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
+                        a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -2606,12 +2753,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     l.win.bg_dirty = true;
                     l.dirty = true;
                 }
+                if let (true, Some(s)) = (hit(Owner::Switcher), &mut a.switcher) {
+                    if let Some(w) = s.win_mut() {
+                        w.bg_dirty = true;
+                    }
+                    s.dirty = true;
+                }
                 LRESULT(0)
             }
             m if m == traymod::WM_APP_TRAY => {
                 if let Some(b) = &mut a.topbar {
                     b.dirty = true;
                 }
+                LRESULT(0)
+            }
+            m if m == crate::keyhook::WM_APP_SWITCH => {
+                a.on_switch(wp.0);
                 LRESULT(0)
             }
             m if m == crate::launcher::WM_APP_SEARCH_DATA => {
@@ -2673,6 +2830,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+/// Traz a janela escolhida no Alt+Tab para a frente. O Windows só deixa quem recebeu a última
+/// tecla trocar a janela da frente; se recusar, um Alt rápido (com uma tecla neutra no meio,
+/// para não abrir menus) libera a troca.
+fn switch_to(h: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if SetForegroundWindow(h).as_bool() {
+            return;
+        }
+        let k = |vk: VIRTUAL_KEY, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, dwExtraInfo: crate::keyhook::MARK, ..Default::default() } },
+        };
+        let seq = [k(VK_MENU, false), k(VIRTUAL_KEY(0xE8), false), k(VIRTUAL_KEY(0xE8), true), k(VK_MENU, true)];
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(h).as_bool() {
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = SetForegroundWindow(h);
         }
     }
 }
