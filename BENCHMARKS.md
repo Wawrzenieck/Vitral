@@ -237,3 +237,21 @@ duas versões. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
 - Teste manual: abra **Ctrl+Alt+Shift+S**, experimente a prévia de tamanho e contraste,
   confira o menu **Mais** em uma tela estreita e passe o mouse sobre um app aberto no
   dock para ver a miniatura.
+
+## 10/12/2026 — Visual anterior e refração do Vidro Líquido (Windows 10, release)
+
+Comparação com `scripts\medir.ps1`, cerca de 24 segundos por versão, com ilha, barra e
+dock ligados. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
+
+| Versão | RAM privada (média / pico) | CPU (média / pico) |
+|---|---|---|
+| Antes do refinamento visual | 18,4 / 18,6 MB | 0,016% / 0,16% |
+| Visual restaurado e refração ajustada | 18,7 / 19,0 MB | 0,030% / 0,16% |
+
+- A refração diminui em direção ao centro das formas finas. A separação de cores fica
+  concentrada no contorno, usando as mesmas três leituras do fundo, sem passe de renderização extra.
+- O build release e 65 testes automatizados passaram. Comparei a ilha de música com a
+  versão anterior e conferi o dock ampliado.
+- O autoteste DDA confirmou alinhamento e exclusão da janela da captura. O monitor
+  lateral passou o teste completo. No principal, o laboratório sinalizou atividade
+  contínua de captura tanto antes quanto depois da mudança (31 e 29 quadros relevantes/s).
