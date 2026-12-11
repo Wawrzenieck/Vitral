@@ -197,6 +197,8 @@ struct Item {
     icon_tried: bool,
     /// Grupo de apps: ícones pequenos dos primeiros apps, desenhados como uma pasta.
     minis: Vec<ID2D1Bitmap1>,
+    /// Grupo de apps ainda sem nenhum app dentro.
+    empty_group: bool,
     size: Spring,
     appear: Spring,
     /// Pulinho ao abrir (até a primeira janela aparecer).
@@ -219,6 +221,7 @@ impl Item {
             icon: None,
             icon_tried: false,
             minis: Vec::new(),
+            empty_group: false,
             size: Spring::new(icon, 0.16, 0.92).with_epsilon(0.05),
             appear,
             bounce_until: None,
@@ -320,6 +323,8 @@ pub struct Dock {
     edge_reveal: bool,
     /// Mouse encostado na borda desde quando, e em qual monitor.
     edge_since: Option<(Instant, HMONITOR)>,
+    /// Um arquivo está sendo arrastado sobre o dock (ou a borda) agora.
+    drag_over: bool,
     /// Faixas de 1 pixel na borda de baixo de cada monitor (aparecem nos que não têm o dock).
     edges: Vec<(HWND, HMONITOR)>,
     /// Dentro do SetWindowPos de `place` (o WM_DPICHANGED que chega no meio é tratado depois).
@@ -416,6 +421,8 @@ impl Dock {
             }
             // Arquivos, atalhos e pastas arrastados do Explorador ou da área de trabalho.
             crate::shelf::accept_drops(hwnd);
+            // E o aviso do Windows durante o arrastar (para aparecer mesmo escondido).
+            crate::droptarget::register(hwnd, hwnd);
             let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
@@ -478,6 +485,7 @@ impl Dock {
                 visiting: false,
                 edge_reveal: false,
                 edge_since: None,
+                drag_over: false,
                 edges: Vec::new(),
                 placing: false,
                 edge: Edge::from_key(settings.get("dock_borda")),
@@ -686,6 +694,7 @@ impl Dock {
     pub fn refresh_edges(&mut self) {
         unsafe {
             for (h, _) in self.edges.drain(..) {
+                crate::droptarget::revoke(h);
                 let _ = DestroyWindow(h);
             }
             let mons = sys::monitors();
@@ -727,6 +736,7 @@ impl Dock {
                 if !self.prints {
                     let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
                 }
+                crate::droptarget::register(h, self.hwnd);
                 self.edges.push((h, mon));
             }
         }
@@ -880,8 +890,10 @@ impl Dock {
         }
         unsafe {
             for (h, _) in self.edges.drain(..) {
+                crate::droptarget::revoke(h);
                 let _ = DestroyWindow(h);
             }
+            crate::droptarget::revoke(self.hwnd);
             let _ = DeregisterShellHookWindow(self.hwnd);
             let _ = DestroyWindow(self.hwnd);
         }
@@ -1535,11 +1547,13 @@ impl Dock {
                 let custom = self.custom_icons.get(&icon_key(&it.app)).cloned();
                 let pack = self.icon_pack.as_deref().and_then(|p| apps::pack_icon(p, &it.app));
                 it.minis.clear();
+                it.empty_group = false;
                 if custom.is_none() && is_group(&it.app.launch) {
                     let mut files = apps::folder_items(&it.app.launch, 40);
                     files.sort_by_key(|f| f.0.to_lowercase());
                     let mini_px = (px / 2).max(24);
                     it.minis = files.iter().filter(|f| !f.2).filter_map(|f| apps::load_custom_icon(env.gpu, &f.1, mini_px)).take(4).collect();
+                    it.empty_group = it.minis.is_empty();
                 }
                 it.icon = custom
                     .and_then(|p| apps::load_custom_icon(env.gpu, &p, px))
@@ -1663,6 +1677,21 @@ impl Dock {
                             let o = (cell - inner) * 0.5;
                             let mr = D2D_RECT_F { left: cx0 + o, top: cy0 + o, right: cx0 + o + inner, bottom: cy0 + o + inner };
                             d2d.DrawBitmap(bmp, Some(&mr), bmp_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                        }
+                    }
+                    // Grupo vazio: o mesmo quadrado, com 4 casinhas esperando apps.
+                    _ if it.empty_group => {
+                        ctx.white(0.22 * bmp_alpha);
+                        ctx.fill_round(r, sz * 0.24 * s);
+                        let (w, h) = (r.right - r.left, r.bottom - r.top);
+                        let pad = w * 0.12;
+                        let cell = (w - pad * 2.0) / 2.0;
+                        let inner = cell * 0.78;
+                        ctx.white(0.16 * bmp_alpha);
+                        for k in 0..4 {
+                            let (cx0, cy0) = (r.left + pad + (k % 2) as f32 * cell, r.top + (h - w) * 0.5 + pad + (k / 2) as f32 * cell);
+                            let o = (cell - inner) * 0.5;
+                            ctx.fill_round(D2D_RECT_F { left: cx0 + o, top: cy0 + o, right: cx0 + o + inner, bottom: cy0 + o + inner }, inner * 0.24);
                         }
                     }
                     Some(bmp) => {
@@ -1886,6 +1915,41 @@ impl Dock {
         let mut req = Request::None;
         let r = match msg {
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            // Arquivo sendo arrastado sobre o dock ou a borda: aparece e acompanha o ponteiro.
+            m if m == crate::droptarget::WM_APP_DOCK_DRAG => {
+                if wp.0 == 1 {
+                    self.drag_over = false;
+                    if self.mouse.is_some() {
+                        self.mouse = None;
+                        self.left_at = Some(Instant::now());
+                        self.dirty = true;
+                    }
+                } else {
+                    let p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
+                    let mon = unsafe { windows::Win32::Graphics::Gdi::MonitorFromPoint(p, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+                    if mon != self.hmon || (!self.drag_over && self.hide.value > 0.02) {
+                        log::info!("dock: arquivo arrastado até a borda; mostrando");
+                        self.drag_over = true;
+                        self.reveal(mon, p);
+                    } else {
+                        self.drag_over = true;
+                        self.mouse = Some(self.to_logical((p.x - self.win_rect.left) as f32 / s, (p.y - self.win_rect.top) as f32 / s));
+                        self.left_at = None;
+                        self.dirty = true;
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            m if m == crate::droptarget::WM_APP_DOCK_DROP => {
+                let d = unsafe { Box::from_raw(wp.0 as *mut crate::droptarget::Dropped) };
+                let (x, y) = self.to_logical((d.x - self.win_rect.left) as f32 / s, (d.y - self.win_rect.top) as f32 / s);
+                self.drop_files(d.files, self.hit(x, y), settings);
+                self.drag_over = false;
+                self.mouse = None;
+                self.left_at = Some(Instant::now());
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
             0x0233 /* WM_DROPFILES */ => {
                 let (files, (px, py)) = crate::shelf::dropped_at(wp.0);
                 let (x, y) = map.to_logical(px as f32 / s, py as f32 / s);

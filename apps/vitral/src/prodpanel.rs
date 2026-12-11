@@ -614,7 +614,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
     let events: Vec<Occurrence> = v.prod.map(|p| p.events(v.day * 1440, (v.day + 1) * 1440)).unwrap_or_default();
     if !has_link {
         let r = rect(pad, y, pw - pad * 2.0, 30.0);
-        link(c, r, hover == Some(PHit::AgendaSetup), "Conectar sua agenda (Google, Outlook…)");
+        link(c, r, hover == Some(PHit::AgendaSetup), "Conectar sua agenda (Todoist, Google, Outlook…)");
         hits.push((PHit::AgendaSetup, r));
         return;
     }

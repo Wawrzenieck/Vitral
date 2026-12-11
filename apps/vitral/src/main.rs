@@ -12,6 +12,7 @@ mod apps;
 mod autostart;
 mod browser;
 mod dock;
+mod droptarget;
 mod minfx;
 mod phone;
 mod draw;

@@ -380,7 +380,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Mostrar o clima", "Show the weather", "Mostrar el clima", "显示天气"),
     ("O Vitral só usa a internet para clima, agenda e letras.", "Vitral only uses the internet for weather, calendar and lyrics.", "Vitral solo usa internet para clima, agenda y letras.", "Vitral 仅在天气、日历和歌词时联网。"),
     ("Clima: buscando…", "Weather: loading…", "Clima: buscando…", "天气：获取中…"),
-    ("Conectar sua agenda (Google, Outlook…)", "Connect your calendar (Google, Outlook…)", "Conectar tu agenda (Google, Outlook…)", "连接你的日历（Google、Outlook…）"),
+    ("Conectar sua agenda (Todoist, Google, Outlook…)", "Connect your calendar (Todoist, Google, Outlook…)", "Conectar tu agenda (Todoist, Google, Outlook…)", "连接你的日历（Todoist、Google、Outlook…）"),
     ("Nada marcado.", "Nothing scheduled.", "Nada programado.", "没有安排。"),
     ("Dia todo", "All day", "Todo el día", "全天"),
     ("+ {n} compromissos", "+ {n} events", "+ {n} eventos", "+ {n} 个日程"),
