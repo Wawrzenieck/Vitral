@@ -50,12 +50,15 @@ pub enum Action {
     AgentBoard,
     KeepAwake,
     AiUsage,
+    Phone,
+    PhonePair,
+    PhoneKey,
 }
 
 struct Row(Action, &'static str, &'static str);
 struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 7] = [
     Page(
         "Aparência",
         "Vidro Líquido, contraste e movimento.",
@@ -201,6 +204,15 @@ const PAGES: [Page; 6] = [
                 "Uso das IAs",
                 "Mantém o painel de limites acessível pela barra superior.",
             ),
+        ],
+    ),
+    Page(
+        "Celular",
+        "Controle remoto e arquivos pelo Wi-Fi, sem instalar nada.",
+        &[
+            Row(Action::Phone, "Conexão com o celular", "Desligada, a porta fica fechada e não gasta memória."),
+            Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado."),
+            Row(Action::PhoneKey, "Trocar a chave", "Desconecta os celulares pareados antes."),
         ],
     ),
 ];

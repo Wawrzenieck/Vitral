@@ -91,6 +91,8 @@ pub enum Request {
     GameKeys,
     /// Abrir o navegador rápido.
     Browser,
+    /// Ligar o celular e mostrar o QR Code.
+    Phone,
     Preferences,
     TrayOverflow(HWND, u32, Option<windows_core::GUID>, tray::Button, POINT),
 }
@@ -1644,12 +1646,14 @@ impl TopBar {
         const C_FPS: usize = 56;
         const C_BROWSER: usize = 57;
         const C_FPS_PERM: usize = 69;
+        const C_PHONE: usize = 68;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, MF_STRING, C_PREFS, w!("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            let _ = AppendMenuW(menu, MF_STRING, C_PHONE, w!("Conectar o celular (QR Code)…"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
@@ -1741,6 +1745,7 @@ impl TopBar {
         };
         match cmd {
             C_PREFS => return Request::Preferences,
+            C_PHONE => return Request::Phone,
             C_STATS => {
                 self.stats_on = !self.stats_on;
                 settings.set_bool("barra_cpu_memoria", self.stats_on);

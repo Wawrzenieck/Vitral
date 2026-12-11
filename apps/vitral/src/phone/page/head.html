@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0c0e13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Vitral</title>
+<style>
+:root { --bg:#0c0e13; --card:rgba(255,255,255,.07); --line:rgba(255,255,255,.10); --text:#eef1f6; --dim:#9aa3b2; --accent:#8cc8ff; --bad:#ff8a8a; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+body { background:radial-gradient(120% 60% at 50% -10%, #1d2a44 0%, var(--bg) 60%); overscroll-behavior:none; }
+header { padding:calc(14px + env(safe-area-inset-top)) 18px 6px; display:flex; align-items:center; gap:10px; }
+header .dot { width:10px; height:10px; border-radius:50%; background:#666; flex:none; }
+header .dot.on { background:#5fd38a; box-shadow:0 0 10px #5fd38a; }
+header h1 { font-size:20px; margin:0; font-weight:650; flex:1; }
+header small { color:var(--dim); }
+main { padding:8px 14px calc(96px + env(safe-area-inset-bottom)); }
+section { display:none; }
+section.on { display:block; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:14px; margin:10px 0; backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); }
+.card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 10px; font-weight:600; }
+.row { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+.row.two { grid-template-columns:1fr 1fr; }
+.row.four { grid-template-columns:repeat(4,1fr); }
+button { font:inherit; color:var(--text); background:rgba(255,255,255,.09); border:1px solid var(--line); border-radius:16px; padding:16px 8px; min-height:56px; touch-action:manipulation; }
+button:active { background:rgba(140,200,255,.28); transform:scale(.97); }
+button.big { font-size:24px; }
+button.accent { background:rgba(140,200,255,.18); border-color:rgba(140,200,255,.4); }
+input[type=text], textarea { width:100%; font:inherit; color:var(--text); background:rgba(0,0,0,.25); border:1px solid var(--line); border-radius:14px; padding:12px; }
+textarea { min-height:110px; resize:vertical; }
+#pad { height:46vh; border-radius:22px; background:rgba(255,255,255,.05); border:1px solid var(--line); touch-action:none; display:flex; align-items:center; justify-content:center; color:var(--dim); text-align:center; padding:20px; user-select:none; -webkit-user-select:none; }
+.file { display:flex; align-items:center; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+.file:first-child { border-top:0; }
+.file .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file .size { color:var(--dim); font-size:13px; }
+.file button { min-height:40px; padding:8px 14px; }
+.bar { height:8px; border-radius:4px; background:rgba(255,255,255,.08); overflow:hidden; margin-top:10px; display:none; }
+.bar i { display:block; height:100%; width:0; background:var(--accent); }
+.msg { color:var(--dim); font-size:14px; margin-top:8px; min-height:1.2em; }
+.msg.bad { color:var(--bad); }
+nav { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:6px; border-radius:24px; background:rgba(20,24,32,.78); border:1px solid var(--line); backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px); }
+nav button { border:0; background:transparent; min-height:52px; padding:6px 2px; font-size:13px; color:var(--dim); border-radius:18px; }
+nav button b { display:block; font-size:20px; font-weight:400; color:var(--text); }
+nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
+#lock { position:fixed; inset:0; display:none; align-items:center; justify-content:center; padding:30px; text-align:center; background:var(--bg); }
+#lock.on { display:flex; }
+</style>
+</head>
+<body>
+<div id="lock"><div><h1 style="font-size:22px">Vitral</h1><p id="lockmsg">Abra esta página pelo QR Code que aparece no Vitral do seu computador.</p></div></div>
+<header><span class="dot" id="dot"></span><h1 id="title">Vitral</h1><small id="state">conectando…</small></header>
+<main>
+<section id="t-ctl" class="on">
+  <div class="card"><h2>Mídia</h2>
+    <div class="row"><button class="big" data-k="prev">⏮</button><button class="big accent" data-k="playpause">⏯</button><button class="big" data-k="next">⏭</button></div>
+  </div>
+  <div class="card"><h2>Volume</h2>
+    <div class="row"><button class="big" data-k="voldown">−</button><button data-k="mute">Mudo</button><button class="big" data-k="volup">+</button></div>
+  </div>
+  <div class="card"><h2>Apresentação</h2>
+    <div class="row"><button class="big" data-k="left">◀</button><button data-k="f5">Começar</button><button class="big" data-k="right">▶</button></div>
+  </div>
+  <div class="card"><h2>Computador</h2>
+    <div class="row"><button data-k="desktop">Área de trabalho</button><button data-k="alttab">Trocar janela</button><button data-k="lock">Bloquear</button></div>
+  </div>
+</section>
+<section id="t-mouse">
+  <div id="pad">Deslize para mover · toque para clicar<br>dois dedos: rolar · toque com dois dedos: botão direito</div>
+  <div class="row" style="margin-top:10px"><button data-c="l">Esquerdo</button><button data-c="d">Duplo</button><button data-c="r">Direito</button></div>
+  <div class="card"><h2>Teclado</h2>
+    <input type="text" id="typed" placeholder="Digite e toque em Enviar" autocomplete="off">
+    <div class="row four" style="margin-top:10px"><button class="accent" id="send-type">Enviar</button><button data-k="enter">Enter</button><button data-k="back">Apagar</button><button data-k="esc">Esc</button></div>
+  </div>
+</section>
+<section id="t-files">
+  <div class="card"><h2>Do computador (prateleira)</h2><div id="list"><div class="msg">Carregando…</div></div>
+    <div class="bar" id="dbar"><i></i></div><div class="msg" id="dmsg"></div>
+    <button style="width:100%;margin-top:10px;min-height:44px" id="refresh">Atualizar lista</button>
+  </div>
+  <div class="card"><h2>Enviar para o computador</h2>
+    <input type="file" id="pick" multiple style="display:none">
+    <button class="accent" style="width:100%" id="send-files">Escolher fotos ou arquivos</button>
+    <div class="bar" id="ubar"><i></i></div><div class="msg" id="umsg">Ficam na pasta Downloads › Vitral (celular).</div>
+  </div>
+</section>
+<section id="t-text">
+  <div class="card"><h2>Área de transferência</h2>
+    <textarea id="clip" placeholder="Escreva ou cole um texto"></textarea>
+    <div class="row two" style="margin-top:10px"><button class="accent" id="to-pc">Copiar no PC</button><button id="from-pc">Pegar do PC</button></div>
+    <div class="msg" id="cmsg"></div>
+  </div>
+</section>
+</main>
+<nav>
+  <button class="on" data-t="t-ctl"><b>⏯</b>Controle</button>
+  <button data-t="t-mouse"><b>☝</b>Mouse</button>
+  <button data-t="t-files"><b>⇅</b>Arquivos</button>
+  <button data-t="t-text"><b>✎</b>Texto</button>
+</nav>
+<script>

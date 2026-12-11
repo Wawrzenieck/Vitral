@@ -186,6 +186,8 @@ pub struct App {
     game_overlay_timer: bool,
     /// Jogo em janela escolhido com Ctrl+Alt+Shift+F: a faixa acompanha essa janela.
     game_overlay_pin: Option<HWND>,
+    /// Celular (servidor na rede local): só existe enquanto o módulo está ligado.
+    phone: Option<crate::phone::Phone>,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -387,6 +389,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             game_overlay: Default::default(),
             game_overlay_timer: false,
             game_overlay_pin: None,
+            phone: None,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -503,6 +506,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if !tests {
             app.register_mic_key();
             app.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
+        }
+        if !tests && app.settings.get_bool("celular", false) {
+            app.start_phone();
         }
         if !tests && app.settings.get_bool("busca_rapida", true) {
             app.search = Some(crate::launcher::SearchData::load());
@@ -1107,6 +1113,92 @@ impl App {
     fn toggle_browser(&self) {
         if let Err(error) = crate::browser::toggle(self.hwnd, self.print_visible) {
             log::warn!("navegador rápido: não deu para abrir a janela: {error}");
+        }
+    }
+
+    /// Liga o servidor do celular (se ainda não estiver ligado). Devolve se está ligado.
+    fn start_phone(&mut self) -> bool {
+        if self.phone.is_some() {
+            return true;
+        }
+        let port = self.settings.get("celular_porta").and_then(|p| p.parse().ok()).unwrap_or(crate::phone::DEFAULT_PORT);
+        match crate::phone::Phone::start(self.hwnd, crate::phone::load_or_create_secret(), port) {
+            Ok(p) => {
+                self.phone = Some(p);
+                true
+            }
+            Err(e) => {
+                log::warn!("celular: não deu para abrir a porta {port}: {e}");
+                let msg = HSTRING::from(format!("Não deu para ligar o celular: a porta {port} está ocupada ou bloqueada.\n\n{e}"));
+                unsafe {
+                    let _ = MessageBoxW(Some(self.hwnd), &msg, w!("Vitral"), MB_OK | MB_ICONWARNING);
+                }
+                false
+            }
+        }
+    }
+
+    fn stop_phone(&mut self) {
+        crate::phone::window::close();
+        self.phone = None;
+        self.trim_memory();
+    }
+
+    /// Liga o celular e mostra o QR Code.
+    fn pair_phone(&mut self) {
+        if !self.start_phone() {
+            return;
+        }
+        self.settings.set_bool("celular", true);
+        self.save_settings();
+        if let Some(p) = &self.phone {
+            crate::phone::window::show(self.hwnd, &p.url, p.public_url(), self.print_visible);
+        }
+        self.sync_preferences();
+    }
+
+    fn set_phone(&mut self, on: bool) {
+        self.settings.set_bool("celular", on);
+        self.save_settings();
+        if on {
+            self.pair_phone();
+        } else {
+            self.stop_phone();
+        }
+        self.sync_preferences();
+    }
+
+    /// Chave nova: o celular pareado antes para de funcionar; mostra o QR Code novo.
+    fn new_phone_key(&mut self) {
+        crate::phone::new_secret();
+        if self.phone.take().is_some() {
+            self.pair_phone();
+        }
+        log::info!("celular: chave trocada");
+    }
+
+    fn phone_message(&mut self, wp: usize) {
+        match wp {
+            crate::phone::window::CMD_NEW_KEY => self.new_phone_key(),
+            crate::phone::window::CMD_TURN_OFF => self.set_phone(false),
+            _ => {}
+        }
+        let events = self.phone.as_ref().map(|p| p.take_events()).unwrap_or_default();
+        for e in events {
+            let text = match e {
+                crate::phone::Event::Connected(ip) => format!("Conectado ({ip})"),
+                crate::phone::Event::Received(path) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if let Some(d) = &mut self.search {
+                        d.shelf.add(vec![path]);
+                    } else {
+                        crate::shelf::Shelf::load(&vitral_core::paths::data_dir()).add(vec![path]);
+                    }
+                    format!("Recebido: {name}")
+                }
+            };
+            self.island.show_popup(Popup::Agent { name: "Celular".into(), working: false, text }, Instant::now());
+            self.dirty = true;
         }
     }
 
@@ -1820,6 +1912,7 @@ impl App {
                 self.check_fullscreen();
             }
             topbar::Request::Browser => self.toggle_browser(),
+            topbar::Request::Phone => self.pair_phone(),
             topbar::Request::Preferences => self.open_preferences(),
             topbar::Request::TrayOverflow(owner, id, guid, button, point) => {
                 if let Some(tray) = &self.tray
@@ -2533,6 +2626,9 @@ impl App {
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
             (Action::Browser, "Abrir"),
+            (Action::Phone, state(self.phone.is_some())),
+            (Action::PhonePair, "Mostrar"),
+            (Action::PhoneKey, "Trocar"),
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
@@ -2680,6 +2776,20 @@ impl App {
                 self.toggle_browser();
                 return;
             }
+            Phone => {
+                let on = self.phone.is_none();
+                self.set_phone(on);
+                return;
+            }
+            PhonePair => {
+                crate::preferences::close();
+                self.pair_phone();
+                return;
+            }
+            PhoneKey => {
+                self.new_phone_key();
+                return;
+            }
             AgentBoard => {
                 crate::preferences::close();
                 self.user_hidden = false;
@@ -2758,6 +2868,8 @@ impl App {
         crate::preferences::close();
         crate::browser::close();
         self.game_overlay.shutdown();
+        crate::phone::window::close();
+        self.phone = None;
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
@@ -3329,6 +3441,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.dirty = true;
                     }
                 }
+                LRESULT(0)
+            }
+            m if m == crate::phone::WM_APP_PHONE => {
+                a.phone_message(wp.0);
                 LRESULT(0)
             }
             m if m == WM_APP_PRIVACY => {

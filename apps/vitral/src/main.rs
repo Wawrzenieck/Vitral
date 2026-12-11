@@ -13,6 +13,7 @@ mod autostart;
 mod browser;
 mod dock;
 mod minfx;
+mod phone;
 mod draw;
 mod glasswin;
 mod game_overlay;
