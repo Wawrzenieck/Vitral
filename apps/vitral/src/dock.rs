@@ -13,13 +13,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1SolidColorBrush};
 use windows_numerics::Vector2;
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HMONITOR, RGN_OR, SetWindowRgn};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA};
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, w};
 
@@ -65,9 +65,100 @@ const MINI_TOP: f32 = 4.0;
 
 pub const WM_APP_DOCK_APPBAR: u32 = WM_APP + 40;
 
-fn on_edge(monitor: RECT, cursor: POINT, top: bool) -> bool {
-    cursor.x >= monitor.left && cursor.x < monitor.right
-        && cursor.y == if top { monitor.top } else { monitor.bottom - 1 }
+/// Borda da tela onde o dock fica.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Bottom, Edge::Left, Edge::Right, Edge::Top];
+    pub fn key(self) -> &'static str {
+        match self {
+            Edge::Bottom => "baixo",
+            Edge::Top => "cima",
+            Edge::Left => "esquerda",
+            Edge::Right => "direita",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Edge::Bottom => "Embaixo",
+            Edge::Top => "Em cima",
+            Edge::Left => "À esquerda",
+            Edge::Right => "À direita",
+        }
+    }
+    pub fn from_key(s: Option<&str>) -> Self {
+        Edge::ALL.into_iter().find(|e| Some(e.key()) == s).unwrap_or(Edge::Bottom)
+    }
+    fn side(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
+/// O mouse está encostado (no último pixel) na borda `edge` do monitor?
+fn on_edge(monitor: RECT, cursor: POINT, edge: Edge) -> bool {
+    let along_x = cursor.x >= monitor.left && cursor.x < monitor.right;
+    let along_y = cursor.y >= monitor.top && cursor.y < monitor.bottom;
+    match edge {
+        Edge::Bottom => along_x && cursor.y == monitor.bottom - 1,
+        Edge::Top => along_x && cursor.y == monitor.top,
+        Edge::Left => along_y && cursor.x == monitor.left,
+        Edge::Right => along_y && cursor.x == monitor.right - 1,
+    }
+}
+
+/// Espaço extra (DIPs) ao lado do dock vertical, para o nome do app sob o mouse.
+const SIDE_LABEL: f32 = 190.0;
+
+/// Converte do sentido do dock (u ao longo da borda, v crescendo em direção à borda)
+/// para a janela. Embaixo é igual; nas outras bordas gira ou espelha (os ícones e textos
+/// continuam em pé: só as posições mudam).
+#[derive(Clone, Copy)]
+struct Mapper {
+    edge: Edge,
+    /// Espessura da janela (DIPs).
+    th: f32,
+    s: f32,
+}
+
+impl Mapper {
+    fn to_phys(&self, u: f32, v: f32) -> (f32, f32) {
+        match self.edge {
+            Edge::Bottom => (u, v),
+            Edge::Top => (u, self.th - v),
+            Edge::Left => (self.th - v, u),
+            Edge::Right => (v, u),
+        }
+    }
+    fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
+        match self.edge {
+            Edge::Bottom => (x, y),
+            Edge::Top => (x, self.th - y),
+            Edge::Left => (y, self.th - x),
+            Edge::Right => (y, x),
+        }
+    }
+    /// Retângulo (DIPs) no sentido do dock → na janela: (x, y, w, h).
+    fn rect(&self, u: f32, v: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let (x0, y0) = self.to_phys(u, v);
+        let (x1, y1) = self.to_phys(u + w, v + h);
+        (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs())
+    }
+    /// Igual a `rect`, já em pixels, pronto para o Direct2D.
+    fn px(&self, u: f32, v: f32, w: f32, h: f32) -> D2D_RECT_F {
+        let (x, y, w, h) = self.rect(u, v, w, h);
+        rect(x * self.s, y * self.s, w * self.s, h * self.s)
+    }
+    /// Ponto (DIPs no sentido do dock) → pixels da janela.
+    fn pt_px(&self, u: f32, v: f32) -> (f32, f32) {
+        let (x, y) = self.to_phys(u, v);
+        (x * self.s, y * self.s)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +321,12 @@ pub struct Dock {
     edges: Vec<(HWND, HMONITOR)>,
     /// Dentro do SetWindowPos de `place` (o WM_DPICHANGED que chega no meio é tratado depois).
     placing: bool,
+    /// Borda da tela onde o dock fica.
+    pub edge: Edge,
+    /// Estilo barra: o corpo ocupa a borda inteira (como a barra de tarefas).
+    full_bar: bool,
+    /// Espaço reservado na tela pelo dock (pixels), para descontar da área útil.
+    reserved: i32,
 }
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(550);
@@ -244,6 +341,11 @@ impl Dock {
         self.magnify = settings.get_bool("dock_ampliacao", true);
         self.mini_always = settings.get_bool("dock_mini_sempre", false);
         let autohide = AutoHide::from_key(settings.get("dock_ocultar"));
+        let edge = Edge::from_key(settings.get("dock_borda"));
+        let full_bar = settings.get("dock_estilo") == Some("barra");
+        if edge != self.edge || full_bar != self.full_bar {
+            self.set_edge(edge, full_bar);
+        }
         let icon = ICON_SIZES.iter().find(|item| Some(item.2) == settings.get("dock_tamanho")).map_or(48.0, |item| item.1);
         if icon != self.icon {
             self.icon = icon;
@@ -349,6 +451,9 @@ impl Dock {
                 edge_since: None,
                 edges: Vec::new(),
                 placing: false,
+                edge: Edge::from_key(settings.get("dock_borda")),
+                full_bar: settings.get("dock_estilo") == Some("barra"),
+                reserved: 0,
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -397,9 +502,56 @@ impl Dock {
         (self.win_rect.right - self.win_rect.left, self.win_rect.bottom - self.win_rect.top)
     }
 
+    /// Tamanho da janela em DIPs, no sentido do dock: (ao longo da borda, espessura).
     fn win_dip(&self) -> (f32, f32) {
         let (w, h) = self.win_px();
-        (w as f32 / self.scale, h as f32 / self.scale)
+        let (w, h) = (w as f32 / self.scale, h as f32 / self.scale);
+        if self.map_edge().side() { (h, w) } else { (w, h) }
+    }
+
+    /// Borda usada para as contas (o mini dock do modo tela cheia é sempre o de cima,
+    /// que já é calculado direto na tela).
+    fn map_edge(&self) -> Edge {
+        if self.mini_now() { Edge::Bottom } else { self.edge }
+    }
+
+    /// Borda física onde o dock encosta agora.
+    fn phys_edge(&self) -> Edge {
+        if self.mini_now() { Edge::Top } else { self.edge }
+    }
+
+    fn mapper(&self) -> Mapper {
+        Mapper { edge: self.map_edge(), th: self.win_dip().1, s: self.scale }
+    }
+
+    fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
+        self.mapper().to_logical(x, y)
+    }
+
+    fn phys_rect(&self, u: f32, v: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        self.mapper().rect(u, v, w, h)
+    }
+
+    /// Troca a borda (ou o estilo) com o dock aberto.
+    pub fn set_edge(&mut self, edge: Edge, full_bar: bool) {
+        log::info!("dock: borda {}, estilo {}", edge.key(), if full_bar { "barra" } else { "dock" });
+        self.edge = edge;
+        self.full_bar = full_bar;
+        drop(self.preview.take());
+        self.mouse = None;
+        self.hover_item = None;
+        if self.appbar {
+            let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+            crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
+            self.appbar = false;
+            self.reserved = 0;
+        }
+        self.win_rect = RECT::default();
+        self.place();
+        self.refresh_edges();
+        self.update_appbar();
+        self.place();
+        self.dirty = true;
     }
 
     /// Onde a janela fica: embaixo do monitor (ou em cima da barra do Windows, se ela estiver lá).
@@ -407,13 +559,33 @@ impl Dock {
         for _ in 0..2 {
             let info = sys::monitor_info(self.hmon);
             let m = info.rcMonitor;
+            let work = info.rcWork;
+            let own = if self.appbar { self.reserved } else { 0 };
             let r = if self.mini_now() {
                 let h = (MINI_WIN_H * self.scale).round() as i32;
                 RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h }
             } else {
-                let bottom = if self.taskbar_hidden { m.bottom } else { info.rcWork.bottom.min(m.bottom) };
                 let h = (WIN_H * self.scale).round() as i32;
-                RECT { left: m.left, top: bottom - h, right: m.right, bottom }
+                let side = ((WIN_H + SIDE_LABEL) * self.scale).round() as i32;
+                match self.edge {
+                    Edge::Bottom => {
+                        let bottom = if self.taskbar_hidden { m.bottom } else { (work.bottom + own).min(m.bottom) };
+                        RECT { left: m.left, top: bottom - h, right: m.right, bottom }
+                    }
+                    // Em cima: logo abaixo da barra superior (que já reserva o topo).
+                    Edge::Top => {
+                        let top = (work.top - own).max(m.top);
+                        RECT { left: m.left, top, right: m.right, bottom: top + h }
+                    }
+                    Edge::Left => {
+                        let left = if self.taskbar_hidden { m.left } else { (work.left - own).max(m.left) };
+                        RECT { left, top: work.top, right: left + side, bottom: work.bottom }
+                    }
+                    Edge::Right => {
+                        let right = if self.taskbar_hidden { m.right } else { (work.right + own).min(m.right) };
+                        RECT { left: right - side, top: work.top, right, bottom: work.bottom }
+                    }
+                }
             };
             if r == self.win_rect {
                 break;
@@ -478,15 +650,21 @@ impl Dock {
             }
             for mon in mons {
                 let m = sys::monitor_info(mon).rcMonitor;
+                let (ex, ey, ew, eh) = match self.edge {
+                    Edge::Bottom => (m.left, m.bottom - 1, m.right - m.left, 1),
+                    Edge::Top => (m.left, m.top, m.right - m.left, 1),
+                    Edge::Left => (m.left, m.top, 1, m.bottom - m.top),
+                    Edge::Right => (m.right - 1, m.top, 1, m.bottom - m.top),
+                };
                 let Ok(h) = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                     CLASS_NAME,
                     w!("Vitral Dock (borda)"),
                     WS_POPUP,
-                    m.left,
-                    m.bottom - 1,
-                    m.right - m.left,
-                    1,
+                    ex,
+                    ey,
+                    ew,
+                    eh,
                     None,
                     None,
                     Some(self.hinst),
@@ -563,8 +741,8 @@ impl Dock {
         let m = sys::monitor_info(mon).rcMonitor;
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p).ok()? };
-        let top = mon == self.hmon && self.mini_now();
-        on_edge(m, p, top).then_some(p)
+        let edge = if mon == self.hmon { self.phys_edge() } else { self.edge };
+        on_edge(m, p, edge).then_some(p)
     }
 
     /// Mostra o dock pela borda, levando-o para aquele monitor se preciso.
@@ -574,7 +752,7 @@ impl Dock {
         }
         self.edge_reveal = true;
         self.left_at = None;
-        self.mouse = Some(((p.x - self.win_rect.left) as f32 / self.scale, (p.y - self.win_rect.top) as f32 / self.scale));
+        self.mouse = Some(self.to_logical((p.x - self.win_rect.left) as f32 / self.scale, (p.y - self.win_rect.top) as f32 / self.scale));
         let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
         self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
         self.force_raise();
@@ -615,16 +793,29 @@ impl Dock {
             if !want && self.appbar {
                 crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
                 self.appbar = false;
+                self.reserved = 0;
                 return;
             }
             if want {
                 let m = sys::monitor_info(self.home).rcMonitor;
                 let h = ((self.icon + 16.0 + BOTTOM) * sys::monitor_scale(self.home)).round() as i32;
-                abd.uEdge = ABE_BOTTOM;
-                abd.rc = RECT { left: m.left, top: m.bottom - h, right: m.right, bottom: m.bottom };
+                let (edge, rc) = match self.edge {
+                    Edge::Bottom => (ABE_BOTTOM, RECT { left: m.left, top: m.bottom - h, right: m.right, bottom: m.bottom }),
+                    Edge::Top => (ABE_TOP, RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h }),
+                    Edge::Left => (ABE_LEFT, RECT { left: m.left, top: m.top, right: m.left + h, bottom: m.bottom }),
+                    Edge::Right => (ABE_RIGHT, RECT { left: m.right - h, top: m.top, right: m.right, bottom: m.bottom }),
+                };
+                abd.uEdge = edge;
+                abd.rc = rc;
                 crate::tray::appbar_msg(ABM_QUERYPOS, &mut abd);
-                abd.rc.top = abd.rc.bottom - h;
+                match self.edge {
+                    Edge::Bottom => abd.rc.top = abd.rc.bottom - h,
+                    Edge::Top => abd.rc.bottom = abd.rc.top + h,
+                    Edge::Left => abd.rc.right = abd.rc.left + h,
+                    Edge::Right => abd.rc.left = abd.rc.right - h,
+                }
                 crate::tray::appbar_msg(ABM_SETPOS, &mut abd);
+                self.reserved = h;
             }
         }
     }
@@ -782,6 +973,8 @@ impl Dock {
         let total = total.max(self.ic() + PAD * 2.0);
         let left = (w - total) * 0.5;
         let mut x = left + PAD;
+        // Estilo barra: os ícones continuam no meio, o vidro ocupa a borda toda.
+        let (left, total) = if self.full_bar && !self.mini_now() { (0.0, w) } else { (left, total) };
         let mut out = Vec::with_capacity(sizes.len());
         for (i, (s, it)) in sizes.iter().zip(&self.items).enumerate() {
             out.push((x + s * 0.5, *s));
@@ -806,19 +999,31 @@ impl Dock {
         };
         let cy = self.body_bottom() - self.body_h() * 0.5;
         let half = size * 0.5;
+        let (x, y, w, h) = self.phys_rect(cx - half, cy - half, size, size);
         Some(RECT {
-            left: self.win_rect.left + ((cx - half) * s) as i32,
-            top: self.win_rect.top + ((cy - half) * s) as i32,
-            right: self.win_rect.left + ((cx + half) * s) as i32,
-            bottom: self.win_rect.top + ((cy + half) * s) as i32,
+            left: self.win_rect.left + (x * s) as i32,
+            top: self.win_rect.top + (y * s) as i32,
+            right: self.win_rect.left + ((x + w) * s) as i32,
+            bottom: self.win_rect.top + ((y + h) * s) as i32,
         })
     }
 
-    fn body_shape(&self) -> ShapeRect {
+    /// Corpo do dock no sentido do dock (DIPs): (u, v, comprimento, espessura).
+    fn body_logical(&self) -> (f32, f32, f32, f32) {
         let (_, left, total) = self.layout();
         let h = self.body_h();
         let bottom = self.body_bottom();
-        ShapeRect { x: left * self.scale, y: (bottom - h) * self.scale, w: total * self.scale, h: h * self.scale }
+        // Estilo barra: encostado na borda, sem a folga de baixo.
+        let bottom = if self.full_bar && !self.mini_now() { bottom + BOTTOM } else { bottom };
+        (left, bottom - h, total, h)
+    }
+
+    /// Corpo do dock na janela (pixels).
+    fn body_shape(&self) -> ShapeRect {
+        let (u, v, w, h) = self.body_logical();
+        let (x, y, w, h) = self.phys_rect(u, v, w, h);
+        let s = self.scale;
+        ShapeRect { x: x * s, y: y * s, w: w * s, h: h * s }
     }
 
     /// Ícone sob o mouse.
@@ -840,7 +1045,13 @@ impl Dock {
     }
 
     fn update_targets(&mut self) {
-        self.params.corner_radius = if self.mini_now() { 12.0 } else { 20.0 };
+        self.params.corner_radius = if self.mini_now() {
+            12.0
+        } else if self.full_bar {
+            0.0
+        } else {
+            20.0
+        };
         let base = self.base_centers();
         let mx = if self.magnify && !crate::appearance::reduced_motion() && self.dragging.is_none() && !self.mini_now() { self.mouse.map(|m| m.0) } else { None };
         let icon = self.ic();
@@ -964,41 +1175,49 @@ impl Dock {
     fn apply_region(&mut self) {
         let s = self.scale;
         let (wpx, hpx) = self.win_px();
+        let (lw, lh) = self.win_dip();
         let mini = self.mini_now();
-        // Faixa inteira da borda (quando apareceu pela borda): dá para deslizar até o dock.
-        let mut band = (0, 0);
-        let key = if self.hide.value > 0.98 && !self.hovered() {
+        let m = self.mapper();
+        let one = 1.0 / s;
+        // Tudo calculado no sentido do dock (u, v, comprimento, espessura) e depois girado.
+        let mut band: Option<(f32, f32, f32, f32)> = None;
+        let (u, v, w, h, radius) = if self.hide.value > 0.98 && !self.hovered() {
             // Escondido: só uma linha de 1 pixel na borda para o mouse fazer o dock voltar.
-            if mini { (0, 0, wpx, 1, 0) } else { (0, hpx - 1, wpx, 1, 0) }
+            if mini { (0.0, 0.0, lw, one, 0) } else { (0.0, lh - one, lw, one, 0) }
         } else if self.hovered() || self.dragging.is_some() {
             // Com o mouse em cima: corpo + ícones ampliados + nome.
-            let b = self.body_shape();
-            let (top, bottom) = if mini {
-                (b.y.max(0.0), b.y + b.h + 40.0 * s)
-            } else {
-                ((b.y - (self.ic() * (MAG - 1.0) + 46.0) * s).max(0.0), b.y + b.h)
-            };
+            let (bu, bv, bw, bh) = self.body_logical();
+            let room = if self.map_edge().side() { SIDE_LABEL } else { 46.0 };
+            let (top, bottom) = if mini { (bv.max(0.0), bv + bh + 40.0) } else { ((bv - (self.ic() * (MAG - 1.0) + room)).max(0.0), bv + bh) };
             if self.edge_reveal {
-                band = if mini { (0, (b.y + b.h) as i32 + 1) } else { (b.y as i32, hpx - b.y as i32) };
+                // Faixa inteira da borda (quando apareceu pela borda): dá para deslizar até o dock.
+                band = Some(if mini { (0.0, 0.0, lw, bv + bh + one) } else { (0.0, bv, lw, lh - bv) });
             }
-            (b.x as i32 - (SIDE * s * 0.5) as i32, top as i32, (b.w + SIDE * s) as i32, (bottom - top) as i32 + 1, 0)
+            (bu - SIDE * 0.5, top, bw + SIDE, bottom - top + one, 0)
         } else {
-            let b = self.body_shape();
-            (b.x as i32, b.y as i32, b.w as i32, b.h as i32, (self.params.corner_radius * s * 2.0) as i32)
+            let (bu, bv, bw, bh) = self.body_logical();
+            (bu, bv, bw, bh, (self.params.corner_radius * s * 2.0) as i32)
         };
-        let full = (key.0, key.1, key.2, key.3, key.4, band.0, band.1);
+        let to_px = |(x, y, w, h): (f32, f32, f32, f32)| -> (i32, i32, i32, i32) {
+            let (l, t) = ((x * s).floor() as i32, (y * s).floor() as i32);
+            let (r, b) = (((x + w) * s).ceil() as i32, ((y + h) * s).ceil() as i32);
+            (l.clamp(0, wpx), t.clamp(0, hpx), (r - l).clamp(1, wpx), (b - t).clamp(1, hpx))
+        };
+        let key = to_px(m.rect(u, v, w, h));
+        let band = band.map(|b| to_px(m.rect(b.0, b.1, b.2, b.3))).unwrap_or((0, 0, 0, 0));
+        let full = (key.0, key.1, key.2, key.3, radius, band.0 ^ (band.1 << 16), band.2 ^ (band.3 << 16));
         if self.region == Some(full) {
             return;
         }
         self.region = Some(full);
         unsafe {
-            let rgn = if key.4 > 0 {
-                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, key.4, key.4)
+            let rgn = if radius > 0 {
+                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, radius, radius)
             } else {
                 CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
             };
-            if band.1 > 0 {
-                let extra = CreateRectRgn(0, band.0, wpx, band.0 + band.1);
+            if band.2 > 0 && band.3 > 0 {
+                let extra = CreateRectRgn(band.0, band.1, band.0 + band.2, band.1 + band.3);
                 CombineRgn(Some(rgn), Some(rgn), Some(extra), RGN_OR);
                 let _ = DeleteObject(extra.into());
             }
@@ -1093,9 +1312,16 @@ impl Dock {
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
                     let lift = if self.magnify { self.ic() * (MAG - 1.0) + 34.0 } else { 10.0 };
-                    let anchor = self.win_rect.left + (pos.get(i).map_or(0.0, |p| p.0) * s) as i32;
-                    let bottom = self.win_rect.top + ((self.body_bottom() - self.body_h() - lift) * s) as i32;
-                    match Preview::new(env.gpu, i, &wins, anchor, bottom, self.hmon, s, self.prints) {
+                    let lift = if self.map_edge().side() && self.magnify { self.ic() * (MAG - 1.0) + 12.0 } else { lift };
+                    let (ax, ay) = self.mapper().to_phys(pos.get(i).map_or(0.0, |p| p.0), self.body_bottom() - self.body_h() - lift);
+                    let anchor = POINT { x: self.win_rect.left + (ax * s) as i32, y: self.win_rect.top + (ay * s) as i32 };
+                    let side = match self.phys_edge() {
+                        Edge::Bottom => crate::preview::Side::Above,
+                        Edge::Top => crate::preview::Side::Below,
+                        Edge::Left => crate::preview::Side::Right,
+                        Edge::Right => crate::preview::Side::Left,
+                    };
+                    match Preview::new(env.gpu, i, &wins, anchor, side, self.hmon, s, self.prints) {
                         Ok(p) => self.preview = Some(p),
                         Err(e) => log::warn!("dock: miniaturas falharam: {e}"),
                     }
@@ -1167,7 +1393,10 @@ impl Dock {
         let magnify = self.magnify && !crate::appearance::reduced_motion();
         let pressed = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
         let fade = (1.0 - self.hide.value * 0.5).clamp(0.0, 1.0);
-        let win_w = self.win_dip().0;
+        let map = self.mapper();
+        let side = map.edge.side();
+        let pedge = self.phys_edge();
+        let (pw, ph) = { let (w, h) = self.win_px(); (w as f32 / s, h as f32 / s) };
 
         // Ícones que ainda não foram carregados.
         let need_resize = std::mem::take(&mut self.need_resize);
@@ -1220,7 +1449,7 @@ impl Dock {
             }
         }
 
-        let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
+        let cursor = self.mouse.map(|(x, y)| map.pt_px(x, y));
         g.glass.composite(
             env.gpu,
             g.surface.rtv(),
@@ -1245,7 +1474,7 @@ impl Dock {
                     let x = ((a.0 + a.1 * 0.5) + (b.0 - b.1 * 0.5)) * 0.5;
                     let inset = if mini { 8.0 } else { 14.0 };
                     ctx.white(0.22 * fade);
-                    ctx.fill_round(rect(x * s - 0.5 * s, (body_bottom - body_h + inset) * s, 1.0 * s, (body_h - inset * 2.0) * s), 0.0);
+                    ctx.fill_round(map.px(x - 0.5, body_bottom - body_h + inset, 1.0, body_h - inset * 2.0), 0.0);
                 }
             }
             for (i, (it, (cx, size))) in self.items.iter().zip(&pos).enumerate() {
@@ -1270,23 +1499,23 @@ impl Dock {
                 let down = pressed == Some(i);
                 let sz = size * if down { 0.86 } else { 1.0 };
                 let cy = bottom - size * 0.5;
-                let r = rect((x - sz * 0.5) * s, (cy - sz * 0.5) * s, sz * s, sz * s);
+                let r = map.px(x - sz * 0.5, cy - sz * 0.5, sz, sz);
                 let alpha = it.appear.value.clamp(0.0, 1.0) * if dragged { 0.85 } else { 1.0 } * fade;
                 // Sombra macia embaixo do ícone (três elipses sobrepostas fazem o desfoque).
                 if !mini && sz > 12.0 {
+                    let (ex, ey) = map.pt_px(x, bottom - 0.5);
                     for (f, a) in [(1.0f32, 0.06f32), (0.78, 0.08), (0.56, 0.10)] {
                         ctx.color(0.0, 0.0, 0.0, a * alpha);
-                        d2d.FillEllipse(
-                            &D2D1_ELLIPSE { point: Vector2 { x: x * s, y: (bottom - 0.5) * s }, radiusX: sz * 0.44 * f * s, radiusY: (sz * 0.09 * f + 1.0) * s },
-                            &g.brush,
-                        );
+                        let (ra, rb) = (sz * 0.44 * f * s, (sz * 0.09 * f + 1.0) * s);
+                        let (radius_x, radius_y) = if side { (rb, ra) } else { (ra, rb) };
+                        d2d.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: ex, y: ey }, radiusX: radius_x, radiusY: radius_y }, &g.brush);
                     }
                 }
                 // Sem ampliação: um brilho discreto atrás do ícone sob o mouse.
                 if (!magnify || mini) && hover == Some(i) && !dragged {
                     let e = if mini { 3.0 } else { 5.0 };
                     ctx.white(0.13 * fade);
-                    ctx.fill_round(rect((x - sz * 0.5 - e) * s, (cy - sz * 0.5 - e) * s, (sz + e * 2.0) * s, (sz + e * 2.0) * s), (sz * 0.24 + e) * s);
+                    ctx.fill_round(map.px(x - sz * 0.5 - e, cy - sz * 0.5 - e, sz + e * 2.0, sz + e * 2.0), (sz * 0.24 + e) * s);
                 }
                 let bmp_alpha = alpha * if down { 0.82 } else { 1.0 };
                 match &it.icon {
@@ -1304,16 +1533,17 @@ impl Dock {
                 // Não lidas: bolinha vermelha com o número no canto do ícone.
                 if it.badge > 0 && !dragged {
                     let label = if it.badge > 99 { "99+".to_string() } else { it.badge.to_string() };
-                    let d = (sz * 0.36).clamp(14.0, 22.0);
+                    // No canto de cima à direita do ícone, já na tela (fica em pé em qualquer borda).
+                    let d = (sz * 0.36).clamp(14.0, 22.0) * s;
                     let w = d + (label.chars().count().saturating_sub(1) as f32) * d * 0.38;
-                    let bx = x + sz * 0.5 - w * 0.62;
-                    let by = cy - sz * 0.5 - d * 0.28;
+                    let bx = r.right - w * 0.62;
+                    let by = r.top - d * 0.28;
                     ctx.color(0.0, 0.0, 0.0, 0.25 * fade);
-                    ctx.fill_round(rect((bx - 1.0) * s, (by - 1.0) * s, (w + 2.0) * s, (d + 2.0) * s), (d * 0.5 + 1.0) * s);
+                    ctx.fill_round(rect(bx - s, by - s, w + 2.0 * s, d + 2.0 * s), d * 0.5 + s);
                     ctx.color(0.93, 0.23, 0.21, fade);
-                    ctx.fill_round(rect(bx * s, by * s, w * s, d * s), d * 0.5 * s);
+                    ctx.fill_round(rect(bx, by, w, d), d * 0.5);
                     ctx.white(fade);
-                    text::draw(d2d, &g.fonts.small, &g.brush, &label, rect(bx * s, by * s, w * s, d * s));
+                    text::draw(d2d, &g.fonts.small, &g.brush, &label, rect(bx, by, w, d));
                 }
                 // Indicador de aberto: pontinhos (um por janela, até 3); o app em foco ganha um traço
                 // mais longo e claro; laranja quando pede atenção.
@@ -1331,12 +1561,12 @@ impl Dock {
                     }
                     if focused && !it.attention {
                         let w = dot * 3.0 + (n - 1.0) * step;
-                        ctx.fill_round(rect((cx - w * 0.5) * s, y * s, w * s, dot * 0.75 * s), dot * 0.4 * s);
+                        ctx.fill_round(map.px(cx - w * 0.5, y, w, dot * 0.75), dot * 0.4 * s);
                     } else {
                         let w = dot + (n - 1.0) * step;
                         for k in 0..n as usize {
                             let dx = cx - w * 0.5 + k as f32 * step;
-                            ctx.fill_round(rect(dx * s, y * s, dot * s, dot * 0.75 * s), dot * 0.4 * s);
+                            ctx.fill_round(map.px(dx, y, dot, dot * 0.75), dot * 0.4 * s);
                         }
                     }
                 }
@@ -1355,10 +1585,19 @@ impl Dock {
                             l.GetMetrics(&mut m).map(|_| m.width / s)
                         })
                         .unwrap_or(label.chars().count() as f32 * 7.2);
-                    let tw = (text_w + 26.0).clamp(44.0, 360.0);
+                    let tw = (text_w + 26.0).clamp(44.0, if side { SIDE_LABEL + 40.0 } else { 360.0 });
                     let th = 26.0;
-                    let top = if mini { body_bottom + 6.0 } else { body_bottom - pad - size - 36.0 };
-                    let lx = (cx - tw * 0.5).clamp(4.0, (win_w - tw - 4.0).max(4.0));
+                    // Ao lado do ícone, do lado de dentro da tela (embaixo dele no mini dock).
+                    let (ax, ay) = map.to_phys(*cx, body_bottom - pad - size - 10.0);
+                    let (lx, top) = match pedge {
+                        _ if mini => (cx - tw * 0.5, body_bottom + 6.0),
+                        Edge::Bottom => (cx - tw * 0.5, body_bottom - pad - size - 36.0),
+                        Edge::Top => (ax - tw * 0.5, ay),
+                        Edge::Left => (ax, ay - th * 0.5),
+                        Edge::Right => (ax - tw, ay - th * 0.5),
+                    };
+                    let lx = lx.clamp(4.0, (pw - tw - 4.0).max(4.0));
+                    let top = top.clamp(2.0, (ph - th - 2.0).max(2.0));
                     ctx.color(0.0, 0.0, 0.0, 0.20 * fade);
                     ctx.fill_round(rect((lx - 1.0) * s, (top + 1.5) * s, (tw + 2.0) * s, th * s), 10.0 * s);
                     ctx.color(0.07, 0.08, 0.10, 0.90 * fade);
@@ -1432,12 +1671,14 @@ impl Dock {
             let mut r = RECT::default();
             let mut ov = false;
             if !fg.is_invalid() && apps::is_app_window(fg, self.own_pid) && !IsIconic(fg).as_bool() && GetWindowRect(fg, &mut r).is_ok() {
-                // Área que o dock ocupa aparecendo (largura máxima atual, altura do corpo).
-                let b = self.body_shape();
-                let top = self.win_rect.bottom - ((self.body_h() + BOTTOM) * self.scale) as i32;
-                let left = self.win_rect.left + b.x as i32;
-                let right = left + b.w as i32;
-                ov = r.bottom > top && r.top < self.win_rect.bottom && r.right > left && r.left < right;
+                // Área que o dock ocupa aparecendo (do corpo até a borda da tela).
+                let (bu, _, bw, bh) = self.body_logical();
+                let (_, lh) = self.win_dip();
+                let (x, y, w, h) = self.phys_rect(bu, lh - bh - BOTTOM, bw, bh + BOTTOM);
+                let sc = self.scale;
+                let (left, top) = (self.win_rect.left + (x * sc) as i32, self.win_rect.top + (y * sc) as i32);
+                let (right, bottom) = (left + (w * sc) as i32, top + (h * sc) as i32);
+                ov = r.bottom > top && r.top < bottom && r.right > left && r.left < right;
             }
             ov
         };
@@ -1490,7 +1731,8 @@ impl Dock {
     /// Mensagens da janela do dock. Devolve o que a ilha precisa fazer.
     pub fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, settings: &mut Settings) -> (Option<LRESULT>, Request) {
         let s = self.scale;
-        let pt = || ((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s);
+        let map = self.mapper();
+        let pt = || map.to_logical((lp.0 & 0xffff) as i16 as f32 / s, ((lp.0 >> 16) & 0xffff) as i16 as f32 / s);
         let mut req = Request::None;
         let r = match msg {
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
@@ -1740,6 +1982,10 @@ impl Dock {
         const C_SIZE: usize = 20;
         const C_TASKBAR: usize = 30;
         const C_OFF: usize = 31;
+        const C_ADMIN: usize = 4;
+        const C_FOLDER: usize = 5;
+        const C_EDGE: usize = 40;
+        const C_BAR: usize = 45;
         let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
@@ -1755,6 +2001,12 @@ impl Dock {
                 let new_label = if it.windows.is_empty() { crate::text::trf("Abrir {}", &it.app.name) } else { "Nova janela".to_string() };
                 let _ = AppendMenuW(menu, MF_STRING, C_NEW, &crate::text::tw(&new_label));
                 crate::menu::set_icon(menu, C_NEW, '\u{E710}');
+                if apps::can_run_as_admin(&it.app.launch) {
+                    let _ = AppendMenuW(menu, MF_STRING, C_ADMIN, &crate::text::tw("Executar como administrador"));
+                    crate::menu::set_icon(menu, C_ADMIN, '\u{E7EF}');
+                    let _ = AppendMenuW(menu, MF_STRING, C_FOLDER, &crate::text::tw("Abrir o local do arquivo"));
+                    crate::menu::set_icon(menu, C_FOLDER, '\u{E838}');
+                }
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 match it.windows.len() {
                     0 => {}
@@ -1781,6 +2033,15 @@ impl Dock {
                 }
                 let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, &crate::text::tw("Tamanho dos ícones"));
             }
+            if let Ok(edge) = CreatePopupMenu() {
+                for (k, e) in Edge::ALL.iter().enumerate() {
+                    let flag = if *e == self.edge { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                    let _ = AppendMenuW(edge, flag, C_EDGE + k, &crate::text::tw(e.label()));
+                }
+                let _ = AppendMenuW(edge, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(edge, check(self.full_bar), C_BAR, &crate::text::tw("Estilo barra (ocupa a borda toda)"));
+                let _ = AppendMenuW(menu, MF_POPUP, edge.0 as usize, &crate::text::tw("Posição na tela"));
+            }
             let _ = AppendMenuW(menu, check(self.magnify), C_MAG, &crate::text::tw("Ampliar ao passar o mouse"));
             let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
@@ -1788,15 +2049,21 @@ impl Dock {
             crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
-            // O menu abre acima do dock, sem cobrir os ícones.
-            let top = self.win_rect.top + ((self.body_bottom() - self.body_h() - 4.0) * self.scale) as i32;
-            let below = self.win_rect.top + ((self.body_bottom() + 4.0) * self.scale) as i32;
+            // O menu abre do lado de dentro do dock, sem cobrir os ícones.
+            let b = self.body_shape();
+            let (bl, bt) = (self.win_rect.left + b.x as i32, self.win_rect.top + b.y as i32);
+            let (br, bb) = (bl + b.w as i32, bt + b.h as i32);
+            let gap = (4.0 * self.scale) as i32;
             let _ = SetForegroundWindow(self.hwnd);
             self.menu_open = true;
             crate::watchdog::busy(crate::watchdog::Ui::Menu);
-            // No mini dock (topo da tela), o menu abre embaixo dele.
-            let (flags, y) = if self.mini_now() { (TPM_TOPALIGN, p.y.max(below)) } else { (TPM_BOTTOMALIGN, p.y.min(top)) };
-            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_CENTERALIGN | flags, p.x, y, self.hwnd);
+            let (flags, x, y) = match self.phys_edge() {
+                Edge::Bottom => (TPM_CENTERALIGN | TPM_BOTTOMALIGN, p.x, p.y.min(bt - gap)),
+                Edge::Top => (TPM_CENTERALIGN | TPM_TOPALIGN, p.x, p.y.max(bb + gap)),
+                Edge::Left => (TPM_LEFTALIGN | TPM_VCENTERALIGN, p.x.max(br + gap), p.y),
+                Edge::Right => (TPM_RIGHTALIGN | TPM_VCENTERALIGN, p.x.min(bl - gap), p.y),
+            };
+            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | flags, x, y, self.hwnd);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             self.menu_open = false;
@@ -1833,6 +2100,28 @@ impl Dock {
                     }
                     self.save_pins(settings);
                 }
+            }
+            C_ADMIN => {
+                if let Some(i) = it {
+                    apps::launch_as_admin(&self.items[i].app.launch);
+                }
+            }
+            C_FOLDER => {
+                if let Some(i) = it {
+                    apps::show_in_folder(&self.items[i].app.launch);
+                }
+            }
+            c if (C_EDGE..C_EDGE + 4).contains(&c) => {
+                let e = Edge::ALL[c - C_EDGE];
+                settings.set("dock_borda", e.key());
+                let _ = settings.save();
+                self.set_edge(e, self.full_bar);
+            }
+            C_BAR => {
+                let bar = !self.full_bar;
+                settings.set("dock_estilo", if bar { "barra" } else { "dock" });
+                let _ = settings.save();
+                self.set_edge(self.edge, bar);
             }
             C_CLOSE => {
                 if let Some(i) = it {
@@ -1916,10 +2205,27 @@ mod tests {
     #[test]
     fn edge_activation_is_one_pixel_even_on_offset_monitors() {
         let r = RECT { left: -1080, top: -320, right: 0, bottom: 1600 };
-        assert!(on_edge(r, POINT { x: -60, y: 1599 }, false));
-        assert!(!on_edge(r, POINT { x: -60, y: 1598 }, false));
-        assert!(!on_edge(r, POINT { x: 0, y: 1599 }, false));
-        assert!(on_edge(r, POINT { x: -60, y: -320 }, true));
-        assert!(!on_edge(r, POINT { x: -60, y: -321 }, true));
+        assert!(on_edge(r, POINT { x: -60, y: 1599 }, Edge::Bottom));
+        assert!(!on_edge(r, POINT { x: -60, y: 1598 }, Edge::Bottom));
+        assert!(!on_edge(r, POINT { x: 0, y: 1599 }, Edge::Bottom));
+        assert!(on_edge(r, POINT { x: -60, y: -320 }, Edge::Top));
+        assert!(!on_edge(r, POINT { x: -60, y: -321 }, Edge::Top));
+        assert!(on_edge(r, POINT { x: -1080, y: 5 }, Edge::Left));
+        assert!(on_edge(r, POINT { x: -1, y: 5 }, Edge::Right));
+        assert!(!on_edge(r, POINT { x: -2, y: 5 }, Edge::Right));
+    }
+
+    #[test]
+    fn mapper_roundtrips_on_every_edge() {
+        for edge in Edge::ALL {
+            let m = Mapper { edge, th: 170.0, s: 1.5 };
+            let (x, y) = m.to_phys(321.0, 77.0);
+            let (u, v) = m.to_logical(x, y);
+            assert!((u - 321.0).abs() < 1e-3 && (v - 77.0).abs() < 1e-3, "{edge:?}");
+            assert_eq!(Edge::from_key(Some(edge.key())), edge);
+        }
+        // Na esquerda, quanto mais perto da borda (v maior), menor o x.
+        let m = Mapper { edge: Edge::Left, th: 170.0, s: 1.0 };
+        assert!(m.to_phys(0.0, 160.0).0 < m.to_phys(0.0, 100.0).0);
     }
 }

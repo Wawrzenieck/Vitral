@@ -494,4 +494,18 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Módulos desligados não carregam nada: 0 MB e nenhum processamento.", "Modules that are off load nothing: 0 MB and no processing.", "Los módulos desactivados no cargan nada: 0 MB y ningún procesamiento.", "关闭的模块不加载任何内容：0 MB，无处理。"),
     ("Configurações importadas. Algumas mudanças aparecem quando o Vitral abrir de novo.", "Settings imported. Some changes appear the next time Vitral starts.", "Configuración importada. Algunos cambios aparecen la próxima vez que se abra Vitral.", "设置已导入。部分更改将在下次启动 Vitral 时生效。"),
 
+    ("Embaixo", "Bottom", "Abajo", "底部"),
+    ("Em cima", "Top", "Arriba", "顶部"),
+    ("À esquerda", "Left", "A la izquierda", "左侧"),
+    ("À direita", "Right", "A la derecha", "右侧"),
+    ("Embaixo (barra)", "Bottom (bar)", "Abajo (barra)", "底部（任务栏）"),
+    ("Em cima (barra)", "Top (bar)", "Arriba (barra)", "顶部（任务栏）"),
+    ("À esquerda (barra)", "Left (bar)", "A la izquierda (barra)", "左侧（任务栏）"),
+    ("À direita (barra)", "Right (bar)", "A la derecha (barra)", "右侧（任务栏）"),
+    ("Posição na tela", "Screen position", "Posición en la pantalla", "屏幕位置"),
+    ("Posição do dock", "Dock position", "Posición del dock", "程序坞位置"),
+    ("Estilo barra (ocupa a borda toda)", "Bar style (fills the whole edge)", "Estilo barra (ocupa todo el borde)", "任务栏样式（占满整条边）"),
+    ("Embaixo, nas laterais ou em cima; como dock ou barra inteira.", "Bottom, sides or top; as a dock or a full bar.", "Abajo, a los lados o arriba; como dock o barra completa.", "底部、两侧或顶部；程序坞或整条任务栏。"),
+    ("Executar como administrador", "Run as administrator", "Ejecutar como administrador", "以管理员身份运行"),
+    ("Abrir o local do arquivo", "Open file location", "Abrir la ubicación del archivo", "打开文件所在位置"),
 ];

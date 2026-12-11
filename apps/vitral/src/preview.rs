@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
@@ -79,21 +79,42 @@ pub struct Preview {
     pub dirty: bool,
 }
 
+/// De que lado do ícone as miniaturas aparecem (depende da borda do dock).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Above,
+    Below,
+    Right,
+    Left,
+}
+
 impl Preview {
-    /// `anchor_x`: centro do ícone na tela; `bottom`: onde a parte de baixo encosta (tela, px).
+    /// `anchor`: ponto (tela, px) do lado de dentro do ícone onde as miniaturas encostam.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(gpu: &Gpu, item: usize, windows: &[HWND], anchor_x: i32, bottom: i32, hmon: HMONITOR, scale: f32, prints: bool) -> windows_core::Result<Self> {
+    pub fn new(gpu: &Gpu, item: usize, windows: &[HWND], anchor: POINT, side: Side, hmon: HMONITOR, scale: f32, prints: bool) -> windows_core::Result<Self> {
         let m = sys::monitor_info(hmon).rcWork;
         let n = windows.len().max(1);
-        let max_w = ((m.right - m.left - 16) as f32 / scale).max(1.0);
-        let max_h = ((bottom - m.top - 8) as f32 / scale).max(1.0);
+        let (room_w, room_h) = match side {
+            Side::Above => (m.right - m.left - 16, anchor.y - m.top - 8),
+            Side::Below => (m.right - m.left - 16, m.bottom - anchor.y - 8),
+            Side::Right => (m.right - anchor.x - 8, m.bottom - m.top - 16),
+            Side::Left => (anchor.x - m.left - 8, m.bottom - m.top - 16),
+        };
+        let max_w = (room_w as f32 / scale).max(1.0);
+        let max_h = (room_h as f32 / scale).max(1.0);
         let (columns, k) = grid(n, max_w, max_h);
         let (cw, tile_h, pad, gap) = (CELL_W * k, (CELL_H + TITLE_H) * k, PAD * k, GAP * k);
         let w = 2.0 * pad + columns as f32 * (cw + gap) - gap;
         let h = 2.0 * pad + n.div_ceil(columns) as f32 * (tile_h + gap) - gap;
         let (wp, hp) = ((w * scale) as i32, (h * scale) as i32);
-        let left = (anchor_x - wp / 2).clamp(m.left + 8, (m.right - wp - 8).max(m.left + 8));
-        let top = (bottom - hp).max(m.top);
+        let (left, top) = match side {
+            Side::Above => (anchor.x - wp / 2, anchor.y - hp),
+            Side::Below => (anchor.x - wp / 2, anchor.y),
+            Side::Right => (anchor.x, anchor.y - hp / 2),
+            Side::Left => (anchor.x - wp, anchor.y - hp / 2),
+        };
+        let left = left.clamp(m.left + 8, (m.right - wp - 8).max(m.left + 8));
+        let top = top.clamp(m.top, (m.bottom - hp).max(m.top));
         let rc = RECT { left, top, right: left + wp, bottom: top + hp };
         let win = GlassWin::new(gpu, rc, scale, false, prints, panel_params(14.0))?;
         let mut thumbs = Vec::new();

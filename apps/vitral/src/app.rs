@@ -2770,6 +2770,20 @@ impl App {
             (Action::Magnify, state(flag("dock_ampliacao", true))),
             (Action::DockSize, dock_size),
             (Action::DockHide, match self.settings.get("dock_ocultar") { Some("nunca") => "Nunca", Some("sempre") => "Sempre", _ => "Quando encostar" }),
+            (Action::DockEdge, {
+                let e = dock::Edge::from_key(self.settings.get("dock_borda"));
+                let bar = self.settings.get("dock_estilo") == Some("barra");
+                match (e, bar) {
+                    (dock::Edge::Bottom, false) => "Embaixo",
+                    (dock::Edge::Bottom, true) => "Embaixo (barra)",
+                    (dock::Edge::Left, false) => "À esquerda",
+                    (dock::Edge::Left, true) => "À esquerda (barra)",
+                    (dock::Edge::Right, false) => "À direita",
+                    (dock::Edge::Right, true) => "À direita (barra)",
+                    (dock::Edge::Top, false) => "Em cima",
+                    (dock::Edge::Top, true) => "Em cima (barra)",
+                }
+            }),
             (Action::Mini, state(flag("dock_mini_sempre", false))),
             (Action::Taskbar, if self.safe_mode || self.dock.is_none() { "Indisponível" } else { state(self.taskbar_hidden) }),
             (Action::Bar, state(self.topbar.is_some())),
@@ -2932,7 +2946,7 @@ impl App {
                 self.toggle_preference(if action == Contrast { "contraste_alto" } else { "movimento_reduzido" }, false);
                 self.refresh_appearance();
             }
-            Magnify | Mini | DockSize | DockHide => {
+            Magnify | Mini | DockSize | DockHide | DockEdge => {
                 match action {
                     Magnify => self.toggle_preference("dock_ampliacao", true),
                     Mini => self.toggle_preference("dock_mini_sempre", false),
@@ -2944,6 +2958,19 @@ impl App {
                     DockHide => {
                         let next = match self.settings.get("dock_ocultar") { Some("nunca") => "inteligente", Some("sempre") => "nunca", _ => "sempre" };
                         self.settings.set("dock_ocultar", next);
+                    }
+                    DockEdge => {
+                        // Embaixo → embaixo (barra) → esquerda → … → em cima (barra) → embaixo.
+                        let e = dock::Edge::from_key(self.settings.get("dock_borda"));
+                        let bar = self.settings.get("dock_estilo") == Some("barra");
+                        let (e, bar) = if !bar {
+                            (e, true)
+                        } else {
+                            let i = dock::Edge::ALL.iter().position(|x| *x == e).unwrap_or(0);
+                            (dock::Edge::ALL[(i + 1) % 4], false)
+                        };
+                        self.settings.set("dock_borda", e.key());
+                        self.settings.set("dock_estilo", if bar { "barra" } else { "dock" });
                     }
                     _ => unreachable!(),
                 }

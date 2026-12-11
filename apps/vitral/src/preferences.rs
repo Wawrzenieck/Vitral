@@ -36,6 +36,7 @@ pub enum Action {
     Magnify,
     DockSize,
     DockHide,
+    DockEdge,
     Mini,
     Taskbar,
     Bar,
@@ -139,6 +140,11 @@ const PAGES: [Page; 9] = [
                 Action::DockHide,
                 "Ocultar o dock",
                 "A última linha da tela revela o dock oculto.",
+            ),
+            Row(
+                Action::DockEdge,
+                "Posição do dock",
+                "Embaixo, nas laterais ou em cima; como dock ou barra inteira.",
             ),
             Row(
                 Action::Mini,

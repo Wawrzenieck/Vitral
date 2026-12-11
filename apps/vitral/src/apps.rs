@@ -526,6 +526,37 @@ pub fn launch(target: &str) {
     }
 }
 
+/// Dá para abrir como administrador? (Apps da loja não aceitam.)
+pub fn can_run_as_admin(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    !t.is_empty() && !t.starts_with("shell:") && (t.ends_with(".exe") || t.ends_with(".lnk") || t.ends_with(".bat") || t.ends_with(".cmd"))
+}
+
+/// Abre como administrador: o próprio Windows pergunta (UAC). O Vitral continua sem admin.
+pub fn launch_as_admin(target: &str) {
+    if !can_run_as_admin(target) {
+        return;
+    }
+    log::info!("dock: abrindo como administrador {target}");
+    unsafe {
+        let r = ShellExecuteW(None, w!("runas"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        if (r.0 as isize) <= 32 {
+            log::info!("dock: não abriu como administrador (cancelado ou recusado, código {})", r.0 as isize);
+        }
+    }
+}
+
+/// Mostra o arquivo do app no Explorador (selecionado).
+pub fn show_in_folder(target: &str) {
+    if target.is_empty() || target.to_ascii_lowercase().starts_with("shell:") {
+        return;
+    }
+    let args = format!("/select,\"{target}\"");
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), w!("explorer.exe"), &HSTRING::from(args), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
 /// Traz a janela para a frente (desminimiza se preciso).
 pub fn activate(h: HWND) {
     unsafe {
