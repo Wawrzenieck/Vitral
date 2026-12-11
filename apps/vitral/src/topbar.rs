@@ -123,7 +123,7 @@ struct PanelData {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PHit {
     /// Conectar o Claude (ligar a consulta ou abrir o Claude Code para renovar o login).
-    AiConnect,
+    AiConnect(u8),
     Wifi,
     Bluetooth,
     Mute,
@@ -305,6 +305,8 @@ pub struct TopBar {
     ai_at: Option<Instant>,
     /// Consultar o uso do Claude no servidor da Anthropic (usa a internet; desligado por padrão).
     ai_claude: bool,
+    /// Consultar o uso do Gemini/Antigravity (pelo Antigravity CLI, usa a internet).
+    ai_gemini: bool,
     /// Avisos já dados: (limite, quando renova, tipo).
     ai_alerted: std::collections::HashSet<(String, i64, u8)>,
     /// A primeira leitura só marca o que já vale (avisa só quando algo muda depois).
@@ -440,12 +442,13 @@ impl TopBar {
             ai_icons: None,
             ai_at: None,
             ai_claude: settings.get_bool("uso_claude_online", false),
+            ai_gemini: settings.get_bool("uso_gemini_online", false),
             search_key: "",
             ai_alerted: std::collections::HashSet::new(),
             ai_primed: false,
             ai_count: settings.get("ias_barra").and_then(|v| v.parse().ok()).unwrap_or(2usize).clamp(1, 5),
-            ai_pinned: list_setting(settings, "ias_fixadas"),
-            ai_hidden: list_setting(settings, "ias_ocultas"),
+            ai_pinned: ai_keys_setting(settings, "ias_fixadas"),
+            ai_hidden: ai_keys_setting(settings, "ias_ocultas"),
             dev: Arc::new(Mutex::new(Vec::new())),
             dev_at: None,
             dev_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -697,14 +700,21 @@ impl TopBar {
     }
 
     /// Os limites que vão para a barra: fixados primeiro, depois os mais urgentes.
-    fn ai_chips(&self) -> Vec<(String, f32, &'static str)> {
+    /// As IAs que vão para a barra (fixadas primeiro, depois as mais urgentes), cada uma com os
+    /// limites dela: (nome curto, [(marca "5h"/"sem", uso %)]).
+    fn ai_chips(&self) -> Vec<(&'static str, Vec<(String, f32)>)> {
         let now = unix_now();
         let list = self.ai.lock().unwrap();
-        let mut m: Vec<_> = vitral_productivity::aiusage::metrics(&list, now).into_iter().filter(|m| !self.ai_hidden.contains(&m.key)).collect();
-        m.sort_by_key(|x| self.ai_pinned.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
-        let pinned = m.iter().filter(|x| self.ai_pinned.contains(&x.key)).count();
-        m.truncate(self.ai_count.max(pinned));
-        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, vitral_core::i18n::tr(&format!("ia:{}", x.tag)).trim_start_matches("ia:"), x.used(now)), x.used(now), x.short)).collect()
+        let mut g: Vec<_> = vitral_productivity::aiusage::groups(&list, now).into_iter().filter(|g| !self.ai_hidden.contains(&g.key)).collect();
+        g.sort_by_key(|x| self.ai_pinned.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
+        let pinned = g.iter().filter(|x| self.ai_pinned.contains(&x.key)).count();
+        g.truncate(self.ai_count.max(pinned));
+        g.iter()
+            .map(|x| {
+                let parts = x.metrics.iter().map(|m| (vitral_core::i18n::tr(&format!("ia:{}", m.tag)).trim_start_matches("ia:").to_string(), m.used(now))).collect();
+                (x.short, parts)
+            })
+            .collect()
     }
 
     /// A saída de som mudou: o painel relê saídas e programas.
@@ -739,7 +749,7 @@ impl TopBar {
             return out;
         }
         for m in metrics {
-            if self.ai_hidden.contains(&m.key) || now >= m.win.resets_at {
+            if self.ai_hidden.iter().any(|h| h == vitral_productivity::aiusage::group_key(&m.key)) || now >= m.win.resets_at {
                 continue;
             }
             let left = m.left(now);
@@ -822,8 +832,9 @@ impl TopBar {
         let ai_apps = self.ai_apps.clone();
         let notify = self.notify.0 as isize;
         let claude = self.ai_claude;
+        let gemini = self.ai_gemini;
         let _ = std::thread::Builder::new().name("uso-ias".into()).stack_size(256 * 1024).spawn(move || {
-            let v = vitral_productivity::aiusage::read_all(claude);
+            let v = vitral_productivity::aiusage::read_all(claude, gemini);
             // Primeira vez: acha o app de cada IA (para o ícone).
             let found_apps = ai_apps.lock().unwrap().is_none() && {
                 let list = find_ai_apps();
@@ -971,13 +982,23 @@ impl TopBar {
         };
         let clock_w = measure(&self.win.fonts.body_right, &clock) + 18.0;
         let mut overflow = Vec::new();
-        let ai_chips: Vec<(String, f32, f32, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>)> = if self.ai_on {
+        // Uma ficha por IA: ícone (ou o nome) e os limites lado a lado: "5h 0%  sem 16%".
+        let ai_chips: Vec<AiChipView> = if self.ai_on {
             self.ai_chips()
                 .into_iter()
-                .map(|(l, u, short)| {
+                .map(|(short, parts)| {
                     let icon = ai_icons.iter().find(|i| i.0 == short).map(|i| i.1.clone());
-                    let w = measure(&self.win.fonts.body, &l) + if icon.is_some() { 31.0 } else { 24.0 };
-                    (l, u, w, icon)
+                    let lead = if icon.is_some() { 26.0 } else { measure(&self.win.fonts.body, short) + 14.0 };
+                    let parts: Vec<(String, String, f32, f32, f32)> = parts
+                        .into_iter()
+                        .map(|(tag, used)| {
+                            let pct = format!("{used:.0}%");
+                            let (tw, pw) = (measure(&self.win.fonts.small, &tag), measure(&self.win.fonts.body, &pct));
+                            (tag, pct, used, tw, pw)
+                        })
+                        .collect();
+                    let w = lead + parts.iter().map(|p| p.3 + 3.0 + p.4).sum::<f32>() + 9.0 * (parts.len().saturating_sub(1)) as f32 + 8.0;
+                    AiChipView { short, icon, lead, parts, w }
                 })
                 .collect()
         } else {
@@ -1068,7 +1089,7 @@ impl TopBar {
                 Info::Focus => if pomo.is_some() { 80.0 } else { 30.0 },
                 Info::Dev => 52.0,
                 Info::AiLabel => 40.0,
-                Info::AiChip(i) => ai_chips[*i].2,
+                Info::AiChip(i) => ai_chips[*i].w,
                 Info::Stats => stats_w,
             }
         };
@@ -1115,25 +1136,31 @@ impl TopBar {
                         text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
                     }
                     Info::AiChip(i) => {
-                        let (label, used, _, icon) = &ai_chips[i];
-                        let col = ai_color(*used);
-                        if let Some(b) = icon {
-                            // Ícone da IA, com uma bolinha na cor do uso (verde, amarelo, vermelho).
-                            let ir = rect(r.left + 6.0, cy - 8.0, 16.0, 16.0);
-                            unsafe {
-                                c.d2d.DrawBitmap(b, Some(&sr(c, ir)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                        let chip = &ai_chips[i];
+                        match &chip.icon {
+                            Some(b) => unsafe {
+                                c.d2d.DrawBitmap(b, Some(&sr(c, rect(r.left + 6.0, cy - 8.0, 16.0, 16.0))), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                            },
+                            None => {
+                                c.white(0.92);
+                                text::draw(c.d2d, &c.fonts.body, c.brush, chip.short, sr(c, rect(r.left + 7.0, 0.0, chip.lead, bh)));
                             }
-                            c.color(0.0, 0.0, 0.0, 0.7);
-                            c.fill_round(sr(c, rect(r.left + 16.0, cy + 2.0, 9.0, 9.0)), c.s(4.5));
+                        }
+                        // Cada limite: a marca apagada e o número na cor do uso.
+                        let mut px = r.left + chip.lead;
+                        for (k, (tag, pct, used, tw, pw)) in chip.parts.iter().enumerate() {
+                            if k > 0 {
+                                c.white(0.25);
+                                c.fill_round(sr(c, rect(px + 3.0, cy - 6.0, 1.0, 12.0)), 0.0);
+                                px += 9.0;
+                            }
+                            c.white(0.6);
+                            text::draw(c.d2d, &c.fonts.small, c.brush, tag, sr(c, rect(px, 0.0, tw + 2.0, bh)));
+                            px += tw + 3.0;
+                            let col = ai_color(*used);
                             c.color(col.0, col.1, col.2, 1.0);
-                            c.fill_round(sr(c, rect(r.left + 17.0, cy + 3.0, 7.0, 7.0)), c.s(3.5));
-                            c.white(0.92);
-                            text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 26.0, 0.0, r.right - r.left - 26.0, bh)));
-                        } else {
-                            c.color(col.0, col.1, col.2, 0.95);
-                            c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
-                            c.white(0.92);
-                            text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, r.right - r.left - 19.0, bh)));
+                            text::draw(c.d2d, &c.fonts.body, c.brush, pct, sr(c, rect(px, 0.0, pw + 2.0, bh)));
+                            px += pw;
                         }
                     }
                     Info::Stats => {
@@ -1947,6 +1974,7 @@ impl TopBar {
         const C_FLOAT: usize = 4;
         const C_AI: usize = 5;
         const C_AI_CLAUDE: usize = 6;
+        const C_AI_GEMINI: usize = 72;
         const C_HOOKS: usize = 7;
         const C_KEY: usize = 20; // 20..=23
         const C_START: usize = 24;
@@ -1984,13 +2012,14 @@ impl TopBar {
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
                 let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, &crate::text::tw("Consultar o uso do Claude na internet (com o login do Claude Code)"));
+                let _ = AppendMenuW(menu, if self.ai_gemini { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_GEMINI, &crate::text::tw("Consultar o uso do Gemini/Antigravity na internet (com o Antigravity CLI)"));
                 if let Ok(sub) = CreatePopupMenu() {
-                    for n in [1usize, 2, 3, 5] {
-                        let f = if n == self.ai_count { MF_STRING | MF_CHECKED } else { MF_STRING };
-                        let t = if n == 1 { "1 limite (o que acaba antes)".to_string() } else { format!("{n} limites") };
+                    for n in [1usize, 2, 3] {
+                        let f = if n == self.ai_count.min(3) { MF_STRING | MF_CHECKED } else { MF_STRING };
+                        let t = if n == 1 { "1 IA (a que acaba antes)".to_string() } else { format!("{n} IAs") };
                         let _ = AppendMenuW(sub, f, C_AI_N + n, &crate::text::tw(&t));
                     }
-                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Limites das IAs na barra"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("IAs na barra"));
                 }
             }
             if vitral_productivity::agenthooks::claude_present() {
@@ -2128,6 +2157,13 @@ impl TopBar {
                 self.ai_count = n - C_AI_N;
                 settings.set("ias_barra", &self.ai_count.to_string());
                 let _ = settings.save();
+            }
+            C_AI_GEMINI => {
+                self.ai_gemini = !self.ai_gemini;
+                settings.set_bool("uso_gemini_online", self.ai_gemini);
+                let _ = settings.save();
+                self.ai_at = None;
+                self.refresh_ai();
             }
             C_AI_CLAUDE => {
                 self.ai_claude = !self.ai_claude;
@@ -2417,24 +2453,43 @@ impl TopBar {
                             save_list(settings, "ias_ocultas", &self.ai_hidden);
                         }
                     }
-                    Some(PHit::AiConnect) => {
-                        use vitral_productivity::aiusage::{self, Status};
-                        let st = self.ai.lock().unwrap().iter().find(|u| u.provider == "Claude").map(|u| u.status);
-                        if st == Some(Status::NeedsPermission) {
-                            // A pessoa pediu: liga a consulta do uso na internet (com o login do Claude Code).
-                            self.ai_claude = true;
-                            settings.set_bool("uso_claude_online", true);
-                            log::info!("ias: consulta do Claude ligada pelo painel");
-                        } else if let Some(cli) = aiusage::claude_cli() {
-                            // O próprio Claude Code renova o login (o Vitral nunca mexe no login).
-                            log::info!("ias: abrindo o Claude Code para renovar o login");
-                            let dir = aiusage::home_dir().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
-                            unsafe {
-                                ShellExecuteW(None, w!("open"), &HSTRING::from(cli.as_os_str()), None, &dir, SW_SHOWNORMAL);
+                    Some(PHit::AiConnect(which)) => {
+                        use vitral_productivity::aiusage::{self, GEMINI, Status};
+                        let provider = if which == 1 { GEMINI } else { "Claude" };
+                        let st = self.ai.lock().unwrap().iter().find(|u| u.provider == provider).map(|u| u.status);
+                        let dir = aiusage::home_dir().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+                        // Abre o programa oficial numa janela, para a pessoa entrar (o Vitral nunca mexe no login).
+                        let open_cli = |cli: &std::path::Path| unsafe {
+                            ShellExecuteW(None, w!("open"), &HSTRING::from(cli.as_os_str()), None, &dir, SW_SHOWNORMAL);
+                        };
+                        match (which, st) {
+                            (0, Some(Status::NeedsPermission)) => {
+                                self.ai_claude = true;
+                                settings.set_bool("uso_claude_online", true);
+                                log::info!("ias: consulta do Claude ligada pelo painel");
                             }
-                        } else {
-                            open_uri("https://claude.com/claude-code");
+                            (1, Some(Status::NeedsPermission)) => {
+                                self.ai_gemini = true;
+                                settings.set_bool("uso_gemini_online", true);
+                                log::info!("ias: consulta do Antigravity ligada pelo painel");
+                            }
+                            (1, Some(Status::Unsupported)) => open_uri("https://antigravity.google/docs/getting-started"),
+                            (1, _) => match aiusage::agy_cli() {
+                                Some(cli) => {
+                                    log::info!("ias: abrindo o Antigravity CLI para entrar");
+                                    open_cli(&cli);
+                                }
+                                None => open_uri("https://antigravity.google/docs/getting-started"),
+                            },
+                            _ => match aiusage::claude_cli() {
+                                Some(cli) => {
+                                    log::info!("ias: abrindo o Claude Code para renovar o login");
+                                    open_cli(&cli);
+                                }
+                                None => open_uri("https://claude.com/claude-code"),
+                            },
                         }
+                        let _ = settings.save();
                         self.ai_at = None;
                     }
                     Some(PHit::AiUnhide) => {
@@ -2892,6 +2947,18 @@ fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &
 
 // ---------- uso das IAs ----------
 
+/// IAs fixadas/ocultas. Versões antigas guardavam cada limite ("codex.semana"): vira a IA ("codex").
+fn ai_keys_setting(settings: &Settings, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in list_setting(settings, key) {
+        let g = vitral_productivity::aiusage::group_key(&k).to_string();
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
 fn list_setting(settings: &Settings, key: &str) -> Vec<String> {
     settings.get(key).unwrap_or("").split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
 }
@@ -3007,42 +3074,27 @@ fn draw_ai(
         text::draw(c.d2d, &c.fonts.lyric, c.brush, &initial, sr(c, rect(x, y + 5.0, 30.0, 20.0)));
     };
     keys.clear();
-    for m in vitral_productivity::aiusage::metrics(v, now).into_iter().filter(|m| !hidden.contains(&m.key)) {
+    for g in vitral_productivity::aiusage::groups(v, now).into_iter().filter(|g| !hidden.contains(&g.key)) {
         let i = keys.len() as u8;
-        keys.push(m.key.clone());
-        let used = m.used(now);
-        let col = ai_color(used);
+        keys.push(g.key.clone());
+        let n = g.metrics.len() as f32;
+        let card_h = 46.0 + n * 66.0;
         c.white(0.06);
-        c.fill_round(sr(c, rect(pad, y, w, 100.0)), c.s(12.0));
+        c.fill_round(sr(c, rect(pad, y, w, card_h)), c.s(12.0));
         let x = pad + 10.0;
         let iw = w - 20.0;
-        badge(x, y + 10.0, m.short);
+        // Cabeçalho: ícone, nome, plano e os botões de fixar e ocultar.
+        badge(x, y + 10.0, g.short);
         c.white(0.95);
-        text::draw(c.d2d, &c.fonts.title, c.brush, m.short, sr(c, rect(x + 40.0, y + 9.0, iw - 120.0, 18.0)));
-        c.white(0.5);
-        text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(m.label), sr(c, rect(x + 40.0, y + 26.0, iw - 120.0, 16.0)));
-        c.color(col.0, col.1, col.2, 1.0);
-        text::draw(c.d2d, &c.fonts.title_right, c.brush, &format!("{used:.0}%"), sr(c, rect(x + iw - 80.0, y + 14.0, 80.0, 20.0)));
-        // Barra de uso.
-        let by = y + 50.0;
-        c.white(0.12);
-        c.fill_round(sr(c, rect(x, by, iw, 8.0)), c.s(4.0));
-        c.color(col.0, col.1, col.2, 0.95);
-        if used > 0.5 {
-            c.fill_round(sr(c, rect(x, by, (iw * used.min(100.0) / 100.0).max(8.0), 8.0)), c.s(4.0));
+        text::draw(c.d2d, &c.fonts.title, c.brush, g.short, sr(c, rect(x + 40.0, y + 9.0, iw - 110.0, 18.0)));
+        let plan = v.iter().find(|u| u.provider == g.provider).and_then(|u| u.plan.clone());
+        if let Some(p) = plan {
+            c.white(0.5);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &crate::text::trf("Plano {}", &p), sr(c, rect(x + 40.0, y + 26.0, iw - 110.0, 16.0)));
         }
-        let when = if now >= m.win.resets_at {
-            vitral_core::i18n::tr("Já renovou").into_owned()
-        } else {
-            let local = prod::utc_to_local(m.win.resets_at.div_euclid(60));
-            format!("{} · {}", crate::text::trf("Renova {}", &vitral_core::i18n::tr(&vitral_productivity::time::describe(local, prod::now_min()))), vitral_core::i18n::tr(&ai_in(m.win.resets_at - now)))
-        };
-        c.white(0.6);
-        text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x, by + 13.0, iw - 64.0, 16.0)));
-        // Fixar na barra e ocultar: ícones à direita.
-        let is_pinned = pinned.contains(&m.key);
-        for (k, (id, g)) in [(PHit::AiPin(i), if is_pinned { "\u{E841}" } else { "\u{E718}" }), (PHit::AiHide(i), "\u{E711}")].into_iter().enumerate() {
-            let r = rect(x + iw - 56.0 + k as f32 * 30.0, by + 12.0, 26.0, 24.0);
+        let is_pinned = pinned.contains(&g.key);
+        for (k, (id, glyph)) in [(PHit::AiPin(i), if is_pinned { "\u{E841}" } else { "\u{E718}" }), (PHit::AiHide(i), "\u{E711}")].into_iter().enumerate() {
+            let r = rect(x + iw - 56.0 + k as f32 * 30.0, y + 12.0, 26.0, 24.0);
             if hover == Some(id) {
                 c.white(0.14);
                 c.fill_round(sr(c, r), c.s(7.0));
@@ -3052,31 +3104,63 @@ fn draw_ai(
             } else {
                 c.white(if hover == Some(id) { 0.95 } else { 0.6 });
             }
-            text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph, sr(c, r));
             hits.push((id, r));
         }
-        // Previsão no ritmo atual.
-        let (txt, warn) = match m.pace(now) {
-            Some(p) => match p.runs_out_at {
-                Some(t) if t <= now => ("Acabou: espere renovar".to_string(), true),
-                Some(t) => (crate::text::trf("No ritmo atual acaba em {}", &vitral_core::i18n::tr(&ai_in(t - now))), true),
-                None => (format!("No ritmo atual: ~{:.0}% ao renovar", p.at_reset.min(100.0)), false),
-            },
-            None if now >= m.win.resets_at => ("Sem uso registrado desde que renovou".to_string(), false),
-            None => ("Pouco uso ainda para prever".to_string(), false),
-        };
-        if warn {
-            c.color(1.0, 0.62, 0.36, 1.0);
-        } else {
-            c.white(0.45);
+        // Os limites da IA, um embaixo do outro, no mesmo cartão.
+        let mut sy = y + 46.0;
+        for (j, m) in g.metrics.iter().enumerate() {
+            if j > 0 {
+                c.white(0.07);
+                c.fill_round(sr(c, rect(x, sy - 6.0, iw, 1.0)), 0.0);
+            }
+            let used = m.used(now);
+            let col = ai_color(used);
+            c.white(0.75);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(m.label), sr(c, rect(x, sy, iw - 70.0, 16.0)));
+            c.color(col.0, col.1, col.2, 1.0);
+            text::draw(c.d2d, &c.fonts.title_right, c.brush, &format!("{used:.0}%"), sr(c, rect(x + iw - 80.0, sy - 2.0, 80.0, 20.0)));
+            let by = sy + 20.0;
+            c.white(0.12);
+            c.fill_round(sr(c, rect(x, by, iw, 8.0)), c.s(4.0));
+            c.color(col.0, col.1, col.2, 0.95);
+            if used > 0.5 {
+                c.fill_round(sr(c, rect(x, by, (iw * used.min(100.0) / 100.0).max(8.0), 8.0)), c.s(4.0));
+            }
+            let when = if now >= m.win.resets_at {
+                vitral_core::i18n::tr("Já renovou").into_owned()
+            } else {
+                let local = prod::utc_to_local(m.win.resets_at.div_euclid(60));
+                format!("{} · {}", crate::text::trf("Renova {}", &vitral_core::i18n::tr(&vitral_productivity::time::describe(local, prod::now_min()))), vitral_core::i18n::tr(&ai_in(m.win.resets_at - now)))
+            };
+            c.white(0.6);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x, by + 12.0, iw, 16.0)));
+            // Previsão no ritmo atual.
+            let (txt, warn) = match m.pace(now) {
+                Some(p) => match p.runs_out_at {
+                    Some(t) if t <= now => ("Acabou: espere renovar".to_string(), true),
+                    Some(t) => (crate::text::trf("No ritmo atual acaba em {}", &vitral_core::i18n::tr(&ai_in(t - now))), true),
+                    None => (format!("No ritmo atual: ~{:.0}% ao renovar", p.at_reset.min(100.0)), false),
+                },
+                None if now >= m.win.resets_at => ("Sem uso registrado desde que renovou".to_string(), false),
+                None => ("Pouco uso ainda para prever".to_string(), false),
+            };
+            if warn {
+                c.color(1.0, 0.62, 0.36, 1.0);
+            } else {
+                c.white(0.45);
+            }
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, if warn { "\u{E7BA}" } else { "\u{E916}" }, sr(c, rect(x, by + 29.0, 12.0, 16.0)));
+            text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(&txt), sr(c, rect(x + 16.0, by + 28.0, iw - 16.0, 16.0)));
+            sy += 66.0;
         }
-        text::draw(c.d2d, &c.fonts.small_icon, c.brush, if warn { "\u{E7BA}" } else { "\u{E916}" }, sr(c, rect(x, by + 31.0, 12.0, 16.0)));
-        text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(&txt), sr(c, rect(x + 16.0, by + 30.0, iw - 80.0, 16.0)));
-        y += 108.0;
+        y += card_h + 8.0;
     }
     for u in v.iter().filter(|u| u.status != Status::Ok) {
         // Claude sem números: botão para conectar.
-        let connect = u.provider == "Claude" && matches!(u.status, Status::Expired | Status::NoData | Status::NeedsPermission);
+        let is_gemini = u.provider == vitral_productivity::aiusage::GEMINI;
+        let connect = (u.provider == "Claude" && matches!(u.status, Status::Expired | Status::NoData | Status::NeedsPermission))
+            || (is_gemini && matches!(u.status, Status::Expired | Status::NeedsPermission | Status::Unsupported));
         let card_h = if connect { 88.0 } else { 52.0 };
         c.white(0.05);
         c.fill_round(sr(c, rect(pad, y, w, card_h)), c.s(12.0));
@@ -3087,17 +3171,26 @@ fn draw_ai(
             Status::NotInstalled => "Não encontrado neste PC.",
             Status::NoData if connect => "Sem login do Claude Code neste PC.",
             Status::NoData => "Use uma vez para aparecerem os números.",
+            Status::NeedsPermission if is_gemini => "Consulta o uso na internet pelo Antigravity CLI.",
             Status::NeedsPermission => "Consulta o uso na internet com o login do Claude Code.",
+            Status::Expired if is_gemini => "Entre no Antigravity CLI uma vez.",
             Status::Expired => "Login do Claude Code vencido.",
             Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
-            _ => "Para ver os números, instale o Antigravity CLI (agy).",
+            _ => "Instale o Antigravity CLI para ver os números.",
         };
         c.white(0.5);
         text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad + 50.0, y + 27.0, w - 60.0, 16.0)));
         if connect {
             let r = rect(pad + 50.0, y + 50.0, 150.0, 28.0);
-            link(c, r, hover == Some(PHit::AiConnect), if u.status == Status::NeedsPermission { "Ligar a consulta" } else { "Conectar o Claude" });
-            hits.push((PHit::AiConnect, r));
+            let label = match u.status {
+                Status::NeedsPermission => "Ligar a consulta",
+                Status::Unsupported => "Como instalar",
+                _ if is_gemini => "Entrar no Antigravity",
+                _ => "Conectar o Claude",
+            };
+            let id = PHit::AiConnect(is_gemini as u8);
+            link(c, r, hover == Some(id), label);
+            hits.push((id, r));
         }
         y += card_h + 8.0;
     }
@@ -3110,6 +3203,17 @@ fn draw_ai(
     y + 2.0
 }
 
+/// Uma ficha de IA na barra (já medida).
+struct AiChipView {
+    short: &'static str,
+    icon: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
+    /// Largura do ícone (ou do nome) antes dos números.
+    lead: f32,
+    /// (marca, número, uso %, largura da marca, largura do número).
+    parts: Vec<(String, String, f32, f32, f32)>,
+    w: f32,
+}
+
 /// Nome curto da IA (o mesmo dos limites): "Codex", "Claude" ou "Gemini".
 fn ai_short(name: &str) -> &'static str {
     let n = name.to_lowercase();
@@ -3117,8 +3221,10 @@ fn ai_short(name: &str) -> &'static str {
         "Claude"
     } else if n.contains("codex") || n.contains("chatgpt") || n.contains("openai") {
         "Codex"
-    } else if n.contains("gemini") || n.contains("antigravity") {
+    } else if n.contains("gemini") {
         "Gemini"
+    } else if n.contains("antigravity") {
+        "Antigravity"
     } else {
         "IA"
     }
@@ -3137,7 +3243,7 @@ fn find_ai_apps() -> Vec<(&'static str, String)> {
         apps.push((stem, p));
     }
     // Em ordem de preferência: o app oficial primeiro.
-    let wants: [(&'static str, &[&str]); 3] = [("Claude", &["claude"]), ("Codex", &["codex", "chatgpt", "openai"]), ("Gemini", &["gemini", "antigravity"])];
+    let wants: [(&'static str, &[&str]); 4] = [("Claude", &["claude"]), ("Codex", &["codex", "chatgpt", "openai"]), ("Gemini", &["gemini", "antigravity"]), ("Antigravity", &["antigravity"])];
     let mut out = Vec::new();
     for (short, names) in wants {
         let hit = names.iter().find_map(|n| apps.iter().find(|(a, _)| a == n).or_else(|| apps.iter().find(|(a, _)| a.starts_with(n))));

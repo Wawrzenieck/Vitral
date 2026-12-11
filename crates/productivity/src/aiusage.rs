@@ -7,7 +7,10 @@
 //! - **Claude**: só se o usuário ligar (usa a internet): pergunta ao servidor da Anthropic com o
 //!   login que o Claude Code já guardou em `%USERPROFILE%\.claude\.credentials.json`. O login
 //!   nunca é gravado em log nem sai do PC para outro lugar. No máximo uma consulta a cada 3 min.
-//! - **Gemini / Antigravity**: ainda sem fonte; o painel diz o porquê.
+//! - **Gemini / Antigravity**: só se o usuário ligar (usa a internet): roda o Antigravity CLI
+//!   oficial (`agy usage --json`, escondido), que pergunta ao Google com o login dele. O Vitral
+//!   não lê o login. No máximo uma consulta a cada 3 min. Dois grupos: modelos Gemini e os
+//!   outros modelos do Antigravity (Claude e GPT), cada um com 5 h e semana.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -76,7 +79,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// Lê tudo o que dá agora (chamar fora da interface: mexe em arquivos e, se ligado, na rede).
-pub fn read_all(claude_online: bool) -> Vec<Usage> {
+pub fn read_all(claude_online: bool, gemini_online: bool) -> Vec<Usage> {
     let h = home();
     let mut v = Vec::new();
     v.push(h.as_deref().map(codex).unwrap_or_else(|| Usage::empty("ChatGPT / Codex", Status::NotInstalled)));
@@ -84,8 +87,14 @@ pub fn read_all(claude_online: bool) -> Vec<Usage> {
         Some(h) if h.join(".claude").is_dir() => claude(h, claude_online),
         _ => Usage::empty("Claude", Status::NotInstalled),
     });
-    let gemini = h.as_deref().is_some_and(|h| h.join(".gemini").is_dir());
-    v.push(Usage::empty("Gemini / Antigravity", if gemini { Status::Unsupported } else { Status::NotInstalled }));
+    let gemini = h.as_deref().is_some_and(|h| h.join(".gemini").is_dir()) || agy_cli().is_some();
+    if !gemini {
+        v.push(Usage::empty(GEMINI, Status::NotInstalled));
+    } else if agy_cli().is_none() {
+        v.push(Usage::empty(GEMINI, Status::Unsupported));
+    } else {
+        v.extend(antigravity(gemini_online));
+    }
     v
 }
 
@@ -117,7 +126,9 @@ pub struct Pace {
 }
 
 fn short_name(provider: &str) -> &'static str {
-    if provider.contains("Codex") {
+    if provider == AG_OTHERS {
+        "Antigravity"
+    } else if provider.contains("Codex") {
         "Codex"
     } else if provider.contains("Claude") {
         "Claude"
@@ -192,6 +203,37 @@ pub fn metrics(v: &[Usage], now: i64) -> Vec<Metric> {
     }
     m.sort_by_key(|x| x.urgency(now));
     m
+}
+
+/// Uma IA com os limites dela juntos (sessão e semana), para um cartão e uma ficha só.
+#[derive(Clone, Debug)]
+pub struct Group {
+    /// Identificador estável ("codex"), para fixar e ocultar.
+    pub key: String,
+    pub provider: &'static str,
+    pub short: &'static str,
+    /// Sessão (5 h) antes da semana.
+    pub metrics: Vec<Metric>,
+}
+
+/// Uma entrada por IA, da que acaba antes para a que acaba depois.
+pub fn groups(v: &[Usage], now: i64) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for m in metrics(v, now) {
+        match out.iter_mut().find(|g| g.provider == m.provider) {
+            Some(g) => g.metrics.push(m),
+            None => out.push(Group { key: m.short.to_lowercase(), provider: m.provider, short: m.short, metrics: vec![m] }),
+        }
+    }
+    for g in &mut out {
+        g.metrics.sort_by_key(|m| if m.tag == "5h" { 0 } else { 1 });
+    }
+    out
+}
+
+/// A IA de um limite: "codex.semana" → "codex" (também aceita "codex").
+pub fn group_key(key: &str) -> &str {
+    key.split('.').next().unwrap_or(key)
 }
 
 fn json_str(s: &str) -> String {
@@ -372,6 +414,128 @@ fn claude(home: &Path, online: bool) -> Usage {
     u
 }
 
+// ---------- Gemini / Antigravity ----------
+
+/// Nome dos modelos Gemini no Antigravity.
+pub const GEMINI: &str = "Gemini / Antigravity";
+/// Os outros modelos do Antigravity (Claude e GPT), que têm o próprio limite.
+pub const AG_OTHERS: &str = "Antigravity (Claude e GPT)";
+
+/// O Antigravity CLI (`agy`), se estiver instalado.
+pub fn agy_cli() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("agy").join("bin").join("agy.exe")).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("agy.exe")).find(|p| p.is_file())
+}
+
+fn antigravity(online: bool) -> Vec<Usage> {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(i64, Vec<Usage>)>> = Mutex::new(None);
+    if !online {
+        *LAST.lock().unwrap() = None;
+        return vec![Usage::empty(GEMINI, Status::NeedsPermission)];
+    }
+    let now = now_unix();
+    if let Some((t, v)) = LAST.lock().unwrap().as_ref() {
+        let ok = v.iter().all(|u| matches!(u.status, Status::Ok | Status::Offline));
+        if now - t < if ok { CLAUDE_EVERY } else { 15 } {
+            return v.clone();
+        }
+    }
+    let previous = LAST.lock().unwrap().as_ref().map(|(_, v)| v.clone());
+    let v = match agy_cli().and_then(|exe| run_hidden(&exe, &["usage", "--json"], 25)) {
+        Some(out) => match parse_agy(&out, now) {
+            Some(v) if !v.is_empty() => v,
+            Some(_) => vec![Usage::empty(GEMINI, Status::NoData)],
+            None => {
+                // Sem login no agy (ou resposta de erro): pede para entrar uma vez.
+                log::info!("uso do Antigravity: o agy não devolveu os limites (login?)");
+                vec![Usage::empty(GEMINI, Status::Expired)]
+            }
+        },
+        None => match previous {
+            Some(mut p) if p.iter().any(|u| u.status == Status::Ok) => {
+                p.retain(|u| u.status == Status::Ok);
+                p
+            }
+            _ => vec![Usage::empty(GEMINI, Status::Offline)],
+        },
+    };
+    *LAST.lock().unwrap() = Some((now, v.clone()));
+    v
+}
+
+/// Roda um programa sem janela e devolve o que ele escreveu (None se falhar ou demorar demais).
+fn run_hidden(exe: &Path, args: &[&str], max_secs: u64) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(exe)
+        .args(args)
+        .current_dir(home().unwrap_or_else(std::env::temp_dir))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let mut s = String::new();
+            let _ = out.by_ref().take(1024 * 1024).read_to_string(&mut s);
+            s
+        })
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed().as_secs() < max_secs => std::thread::sleep(std::time::Duration::from_millis(200)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log::info!("uso do Antigravity: o agy demorou demais");
+                return None;
+            }
+        }
+    }
+    reader.join().ok()
+}
+
+/// Lê a resposta de `agy usage --json`: `command.data.groups[].buckets[]` com `window`,
+/// `remaining_fraction` e `reset_time`. None se não for uma resposta de sucesso.
+pub fn parse_agy(out: &str, now: i64) -> Option<Vec<Usage>> {
+    // Pode haver texto antes do JSON (avisos de atualização): começa na primeira chave.
+    let v = json::parse(&out[out.find('{')?..])?;
+    if v.get("status").and_then(|s| s.str()).is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS")) {
+        return None;
+    }
+    let groups = v.get("command")?.get("data")?.get("groups")?;
+    let mut gem = Usage { sampled_at: now, ..Usage::empty(GEMINI, Status::Ok) };
+    let mut others = Usage { sampled_at: now, ..Usage::empty(AG_OTHERS, Status::Ok) };
+    for g in groups.arr() {
+        let name = g.get("name").and_then(|n| n.str()).unwrap_or("").to_lowercase();
+        let target = if name.contains("gemini") { &mut gem } else { &mut others };
+        for b in g.get("buckets").map(|b| b.arr()).unwrap_or(&[]) {
+            let Some(left) = b.get("remaining_fraction").and_then(|f| f.num()) else { continue };
+            let resets_at = b.get("reset_time").and_then(|t| t.str()).and_then(parse_iso).unwrap_or(0);
+            let window = format!("{} {}", b.get("window").and_then(|w| w.str()).unwrap_or(""), b.get("id").and_then(|w| w.str()).unwrap_or("")).to_lowercase();
+            let week = window.contains("week");
+            let w = Window { used: ((1.0 - left.clamp(0.0, 1.0)) * 100.0) as f32, resets_at, minutes: if week { 10080 } else { 300 } };
+            let slot = if week { &mut target.week } else { &mut target.session };
+            // Mais de um modelo no mesmo grupo: vale o mais gasto.
+            if slot.as_ref().is_none_or(|o| o.used < w.used) {
+                *slot = Some(w);
+            }
+        }
+    }
+    Some([gem, others].into_iter().filter(|u| u.session.is_some() || u.week.is_some()).collect())
+}
+
 /// O Claude Code de terminal (`claude`), se estiver instalado.
 pub fn claude_cli() -> Option<PathBuf> {
     if let Some(p) = home().map(|h| h.join(".local").join("bin").join("claude.exe")).filter(|p| p.is_file()) {
@@ -512,6 +676,41 @@ mod tests {
         assert_eq!(w.unwrap().used, 94.0);
         assert_eq!(parse_iso("1970-01-01T01:00:00+01:00"), Some(0));
         assert_eq!(parse_iso("1970-01-01T00:00:00-03:00"), Some(3 * 3600));
+    }
+
+    #[test]
+    fn groups_join_session_and_week() {
+        let now = 1_000_000;
+        let w = |used: f32, secs: i64, minutes: u32| Some(Window { used, resets_at: now + secs, minutes });
+        let v = vec![
+            Usage { provider: "ChatGPT / Codex", plan: None, session: w(5.0, 3000, 300), week: w(16.0, 86_400 * 6, 10080), sampled_at: now, status: Status::Ok },
+            Usage { provider: "Claude", plan: None, session: w(90.0, 9000, 300), week: w(40.0, 86_400 * 2, 10080), sampled_at: now, status: Status::Ok },
+        ];
+        let g = groups(&v, now);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].key, "claude");
+        assert_eq!(g[0].metrics.iter().map(|m| m.tag).collect::<Vec<_>>(), ["5h", "sem"]);
+        assert_eq!(g[1].metrics.len(), 2);
+        assert_eq!(group_key("codex.semana"), "codex");
+        assert_eq!(group_key("codex"), "codex");
+    }
+
+    #[test]
+    fn antigravity_usage() {
+        let out = r#"Atualização disponível
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+ {"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.92,"reset_time":"2026-12-05T11:36:33Z"},
+   {"id":"gemini-5h","window":"five_hour","remaining_fraction":0.5,"reset_time":"2026-12-01T10:00:00Z"}]},
+ {"name":"Claude and GPT Models","buckets":[{"id":"other-weekly","window":"weekly","remaining_fraction":1.0,"reset_time":"2026-12-05T11:36:33Z"}]}]}}}"#;
+        let v = parse_agy(out, 5).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].provider, GEMINI);
+        assert!((v[0].week.as_ref().unwrap().used - 8.0).abs() < 0.01);
+        assert!((v[0].session.as_ref().unwrap().used - 50.0).abs() < 0.01);
+        assert_eq!(v[1].provider, AG_OTHERS);
+        assert!(v[1].session.is_none());
+        assert_eq!(short_name(AG_OTHERS), "Antigravity");
+        assert!(parse_agy(r#"{"status":"ERROR"}"#, 5).is_none());
     }
 
     #[test]

@@ -45,6 +45,10 @@ Abrir o Vitral:
 - [x] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
       Clique no clima e nas IAs: o painel abre alinhado à esquerda, embaixo do botão.
       Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo. *(Claude conferiu em 11/12)*
+- [ ] Painel das IAs: cada IA é **um bloco só**, com "Sessão (5 h)" e "Semana" dentro dele.
+- [ ] Barra: cada IA é uma ficha só, com o ícone e `5h …% | sem …%`. Botão direito → "IAs na barra" escolhe 1, 2 ou 3.
+- [ ] Gemini/Antigravity: depois de instalar o Antigravity CLI e entrar nele uma vez, o bloco do Gemini mostra os números
+      (botão direito na barra → "Consultar o uso do Gemini/Antigravity na internet" precisa estar marcado).
 - [ ] As IAs na barra e no painel mostram o ícone de cada uma (Codex, Claude, Gemini).
 - [ ] Painel das IAs → "Conectar o Claude": abre o Claude Code numa janela preta. Espere carregar, feche,
       e em até 10 s o Claude aparece com os números. (Se pedir login, entre com a sua conta.)
