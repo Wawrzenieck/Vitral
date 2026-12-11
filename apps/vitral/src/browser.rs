@@ -49,6 +49,10 @@ fn current() -> Option<Rc<Browser>> {
     OPEN.with(|open| open.borrow().clone())
 }
 
+pub fn is_open() -> bool {
+    current().is_some()
+}
+
 pub fn is_foreground() -> bool {
     current().is_some_and(|browser| unsafe { GetForegroundWindow() == browser.hwnd })
 }
@@ -59,7 +63,14 @@ pub fn close() {
         if let Some(controller) = browser.controller.take() {
             unsafe { let _ = controller.Close(); }
         }
-        unsafe { let _ = DestroyWindow(browser.hwnd); }
+        unsafe {
+            let owner = GetWindow(browser.hwnd, GW_OWNER).unwrap_or_default();
+            let _ = DestroyWindow(browser.hwnd);
+            if !owner.is_invalid() {
+                // O WebView2 termina em outros processos; depois disso o app devolve a memória solta.
+                SetTimer(Some(owner), crate::app::TIMER_TRIM, 3000, None);
+            }
+        }
     }
 }
 

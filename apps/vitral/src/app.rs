@@ -98,6 +98,8 @@ const TIMER_RULES: usize = 10;
 /// Copiar da bandeja do Explorer os ícones de quem não respondeu ao aviso.
 const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_GAME_OVERLAY: usize = 12;
+/// Alguns segundos depois de fechar o navegador: devolve ao Windows a memória que ele deixou solta.
+pub(crate) const TIMER_TRIM: usize = 13;
 const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
@@ -1105,6 +1107,17 @@ impl App {
     fn toggle_browser(&self) {
         if let Err(error) = crate::browser::toggle(self.hwnd, self.print_visible) {
             log::warn!("navegador rápido: não deu para abrir a janela: {error}");
+        }
+    }
+
+    /// Junta os pedaços livres da memória e devolve ao Windows o que ficou sem uso.
+    fn trim_memory(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_TRIM);
+            if let Ok(heap) = windows::Win32::System::Memory::GetProcessHeap() {
+                let _ = windows::Win32::System::Memory::HeapCompact(heap, windows::Win32::System::Memory::HEAP_FLAGS(0));
+            }
+            let _ = windows::Win32::System::ProcessStatus::EmptyWorkingSet(windows::Win32::System::Threading::GetCurrentProcess());
         }
     }
 
@@ -3164,6 +3177,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_CLOCK => a.dirty = true,
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
+                    TIMER_TRIM => {
+                        if !crate::browser::is_open() {
+                            a.trim_memory();
+                        }
+                    }
                     TIMER_QUIT => PostQuitMessage(0),
                     TIMER_DOCK => {
                         if let Some(d) = &mut a.dock {
