@@ -101,6 +101,7 @@ features = [
     "Media_Control",
     "ApplicationModel_Appointments",
     "ApplicationModel",
+    "Win32_Globalization",
     "Media",
 ]
 

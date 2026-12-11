@@ -47,6 +47,7 @@ const TIP_DELAY: Duration = Duration::from_millis(550);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Start,
+    Lang,
     Desk(usize),
     Tray(usize),
     Net,
@@ -269,6 +270,9 @@ pub struct TopBar {
     hover_since: Option<(Hit, Instant)>,
     hits: Vec<(Hit, D2D_RECT_F)>,
     app_name: String,
+    /// Idioma do teclado do app em primeiro plano e o próximo layout (só com 2+ layouts).
+    lang: Option<(String, isize)>,
+    lang_hwnd: HWND,
     desks: Option<(usize, usize)>,
     pub net: NetState,
     pub battery: Option<(bool, u8)>,
@@ -393,6 +397,8 @@ impl TopBar {
             hover_since: None,
             hits: Vec::new(),
             app_name: String::new(),
+            lang: None,
+            lang_hwnd: HWND::default(),
             desks: None,
             rule_keys: Vec::new(),
             desk_names: Vec::new(),
@@ -587,7 +593,20 @@ impl TopBar {
             self.app_name = name;
             self.dirty = true;
         }
+        if !fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id()) {
+            self.lang_hwnd = fg;
+        }
+        self.refresh_lang();
         self.check_desks();
+    }
+
+    /// Idioma do teclado do app em primeiro plano (o layout muda sem trocar de janela).
+    fn refresh_lang(&mut self) {
+        let l = crate::sys::keyboard_lang(self.lang_hwnd);
+        if l.as_ref().map(|x| &x.0) != self.lang.as_ref().map(|x| &x.0) {
+            self.dirty = true;
+        }
+        self.lang = l;
     }
 
     pub fn check_desks(&mut self) {
@@ -618,6 +637,9 @@ impl TopBar {
 
     /// A cada 2 s: CPU e memória (se ligados).
     pub fn tick(&mut self) {
+        if !self.fullscreen {
+            self.refresh_lang();
+        }
         if self.stats_on && !self.fullscreen {
             let c = self.cpu.sample();
             let m = vitral_system::stats::memory_percent();
@@ -887,6 +909,7 @@ impl TopBar {
         let mut name_rect = rect(0.0, 0.0, 0.0, 0.0);
         let floating = self.floating;
         let app_name = self.app_name.clone();
+        let lang = self.lang.clone();
         let desks = self.desks;
         // A área atual mostra o nome (se tiver); as outras, só o número.
         let desk_w: Vec<(String, f32)> = match desks {
@@ -982,6 +1005,19 @@ impl TopBar {
             let mut x = right - cw - 4.0 - gap;
             // A faixa lateral deixa espaço para o menu, mesmo com todos os controles ligados.
             let floor = right_edge + 49.0;
+            if let Some((label, _)) = &lang {
+                let lw = if label.len() > 3 { 62.0 } else { 44.0 };
+                if x - lw < floor {
+                    overflow.push(Hit::Lang);
+                } else {
+                    let r = rect(x - lw, 3.0, lw, bh - 6.0);
+                    hl(c, r, Hit::Lang);
+                    c.white(0.9);
+                    text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
+                    hits.push((Hit::Lang, r));
+                    x -= lw + 2.0;
+                }
+            }
             if let Some((charging, pct)) = battery {
                 let bw = 78.0;
                 if x - bw < floor {
@@ -1545,6 +1581,18 @@ impl TopBar {
             }
         }
         Hit::Stats => open_uri("taskmgr.exe"),
+        Hit::Lang => {
+            if let Some((_, next)) = self.lang {
+                log::info!("teclado: trocando para {next:#x}");
+                crate::sys::switch_keyboard(self.lang_hwnd, next);
+                unsafe {
+                    let _ = SetForegroundWindow(self.lang_hwnd);
+                }
+                // O Windows troca o layout logo depois: confere de novo em seguida.
+                self.lang = None;
+                self.dirty = true;
+            }
+        }
         Hit::Tray(_) | Hit::More => {}
         }
         Request::None
@@ -1568,6 +1616,7 @@ impl TopBar {
                     Hit::Net => Some("Rede".into()),
                     Hit::Volume => Some("Volume".into()),
                     Hit::Battery => Some("Bateria".into()),
+                    Hit::Lang => self.lang.as_ref().map(|(l, _)| format!("Teclado: {l}")),
                     Hit::Weather => Some("Clima e calendário".into()),
                     Hit::Focus => Some("Foco e produtividade".into()),
                     Hit::Dev => Some("Servidores de desenvolvimento".into()),

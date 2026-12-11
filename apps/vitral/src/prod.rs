@@ -88,11 +88,12 @@ impl Prod {
             every: get_u32(settings, "pomodoro_ciclos", 4, 12),
         };
         let store = Store::load(vitral_core::paths::data_dir().join("produtividade.txt"));
+        let n = |k: usize, um: &str, varios: &str| format!("{k} {}", if k == 1 { um } else { varios });
         log::info!(
-            "produtividade: {} tarefas, {} notas, {} lembretes",
-            store.tasks.len(),
-            store.notes.len(),
-            store.reminders.iter().filter(|r| !r.done).count()
+            "produtividade: {}, {}, {}",
+            n(store.tasks.len(), "tarefa", "tarefas"),
+            n(store.notes.len(), "nota", "notas"),
+            n(store.reminders.iter().filter(|r| !r.done).count(), "lembrete", "lembretes")
         );
         Self {
             store,

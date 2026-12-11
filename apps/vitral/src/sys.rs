@@ -207,3 +207,109 @@ pub fn choose_video(owner: HWND) -> Option<String> {
         path
     }
 }
+
+/// Idioma do teclado da janela em primeiro plano ("ENG", "POR"…) e o próximo layout da lista.
+/// Se dois layouts têm o mesmo idioma (ex.: inglês com teclado ABNT2 e com teclado US), junta
+/// o país do layout ("ENG BR"). `None` com um layout só (o indicador some, como no Windows).
+pub fn keyboard_lang(fg: HWND) -> Option<(String, isize)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+    unsafe {
+        let n = GetKeyboardLayoutList(None);
+        if n < 2 {
+            return None;
+        }
+        let mut list = vec![HKL::default(); n as usize];
+        let n = GetKeyboardLayoutList(Some(&mut list)) as usize;
+        list.truncate(n);
+        let tid = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let cur = GetKeyboardLayout(tid);
+        let lang = |h: isize| (h as usize & 0xFFFF) as u32;
+        let mut label = locale_info(lang(cur.0 as isize), true);
+        if list.iter().filter(|h| lang(h.0 as isize) == lang(cur.0 as isize)).count() > 1 {
+            label = format!("{label} {}", locale_info(layout_lang(cur.0 as isize), false));
+        }
+        let i = list.iter().position(|h| h.0 == cur.0).unwrap_or(0);
+        Some((label, list[(i + 1) % list.len()].0 as isize))
+    }
+}
+
+/// "ENG" (idioma, 3 letras) ou "BR" (país) de um código de idioma do Windows.
+fn locale_info(lcid: u32, language: bool) -> String {
+    use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SISO639LANGNAME2, LOCALE_SISO3166CTRYNAME};
+    let mut buf = [0u16; 9];
+    let kind = if language { LOCALE_SISO639LANGNAME2 } else { LOCALE_SISO3166CTRYNAME };
+    let len = unsafe { GetLocaleInfoW(lcid, kind, Some(&mut buf)) };
+    if len > 1 { String::from_utf16_lossy(&buf[..len as usize - 1]).to_uppercase() } else { "?".into() }
+}
+
+/// Idioma do *layout* (as teclas) de um HKL. Layouts variantes (ABNT2, Dvorak…) guardam um
+/// "Layout Id" no registro; os outros trazem o idioma direto na parte alta do HKL.
+fn layout_lang(hkl: isize) -> u32 {
+    let hi = ((hkl as usize >> 16) & 0xFFFF) as u32;
+    if hi & 0xF000 != 0xF000 {
+        return hi;
+    }
+    variant_klid(hi & 0x0FFF).map(|k| k & 0xFFFF).unwrap_or(hi)
+}
+
+/// KLID (ex.: 0x00010416) do layout com este "Layout Id", lido uma vez do registro.
+fn variant_klid(id: u32) -> Option<u32> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
+    static CACHE: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
+    let mut cache = CACHE.lock().ok()?;
+    let map = cache.get_or_insert_with(|| {
+        let mut map = HashMap::new();
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows_core::w!("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts"), None, KEY_READ, &mut key).is_err() {
+                return map;
+            }
+            for i in 0.. {
+                let mut name = [0u16; 32];
+                let mut len = name.len() as u32;
+                if RegEnumKeyExW(key, i, Some(windows_core::PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+                    break;
+                }
+                let mut val = [0u16; 16];
+                let mut size = (val.len() * 2) as u32;
+                let ok = RegGetValueW(key, windows_core::PCWSTR(name.as_ptr()), windows_core::w!("Layout Id"), RRF_RT_REG_SZ, None, Some(val.as_mut_ptr().cast()), Some(&mut size));
+                if ok.is_ok() {
+                    let v = String::from_utf16_lossy(&val[..(size as usize / 2).saturating_sub(1)]);
+                    let k = String::from_utf16_lossy(&name[..len as usize]);
+                    if let (Ok(v), Ok(k)) = (u32::from_str_radix(v.trim(), 16), u32::from_str_radix(&k, 16)) {
+                        map.insert(v, k);
+                    }
+                }
+            }
+            let _ = RegCloseKey(key);
+        }
+        map
+    });
+    map.get(&id).copied()
+}
+
+/// Troca o layout do teclado da janela (como Win+Espaço).
+pub fn switch_keyboard(fg: HWND, next: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next));
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_labels() {
+        assert_eq!(locale_info(0x0409, true), "ENG");
+        assert_eq!(locale_info(0x0416, false), "BR");
+        assert_eq!(layout_lang(0x0409_0409), 0x0409);
+        assert_eq!(layout_lang(0x0416_0409), 0x0416);
+        // ABNT2 (00010416) é uma variante: o Layout Id do registro leva ao idioma 0x0416.
+        if let Some(k) = variant_klid(0x0f) {
+            assert!(k & 0xFFFF != 0);
+        }
+    }
+}
