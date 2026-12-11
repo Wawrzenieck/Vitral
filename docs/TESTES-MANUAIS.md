@@ -47,6 +47,8 @@ Abrir o Vitral:
       Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo. *(Claude conferiu em 11/12)*
 - [ ] Painel das IAs: cada IA é **um bloco só**, com "Sessão (5 h)" e "Semana" dentro dele.
 - [ ] Barra: cada IA é uma ficha só, com o ícone e `5h …% | sem …%`. Botão direito → "IAs na barra" escolhe 1, 2 ou 3.
+- [ ] ChatGPT: com o Codex CLI instalado, use o ChatGPT normal (chat com raciocínio) por um tempo; em até 3 min o
+      número do ChatGPT na barra sobe, sem precisar abrir o Codex. Confira com Configurações → Uso no ChatGPT.
 - [ ] Gemini/Antigravity: depois de instalar o Antigravity CLI e entrar nele uma vez, o bloco do Gemini mostra os números
       (botão direito na barra → "Consultar o uso do Gemini/Antigravity na internet" precisa estar marcado).
 - [ ] As IAs na barra e no painel mostram o ícone de cada uma (Codex, Claude, Gemini).

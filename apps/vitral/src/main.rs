@@ -197,7 +197,7 @@ fn print_ai_usage() {
     use std::io::Write;
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
     let settings = vitral_core::settings::Settings::load();
-    let list = vitral_productivity::aiusage::read_all(settings.get_bool("uso_claude_online", false), settings.get_bool("uso_gemini_online", false));
+    let list = vitral_productivity::aiusage::read_all(settings.get_bool("uso_claude_online", false), settings.get_bool("uso_gemini_online", false), settings.get_bool("uso_chatgpt_online", false));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let json = vitral_productivity::aiusage::to_json(&list, now) + "\n";
     // Saída redirecionada (pipe ou arquivo): já existe. Senão, usa o terminal de quem chamou.

@@ -1,7 +1,10 @@
 //! Uso das IAs de programação: quanto da sessão (5 h) e da semana já foi gasto e quando renova.
 //!
 //! Fontes (só leitura, sem internet):
-//! - **ChatGPT / Codex**: o Codex grava os limites do plano nos arquivos da sessão
+//! - **ChatGPT**: desde dez/2026 o ChatGPT e o Codex gastam do mesmo saldo. Com a consulta ligada e o
+//!   Codex CLI oficial instalado, pergunta na hora (`codex app-server` → `account/rateLimits/read`, o
+//!   próprio Codex fala com a OpenAI com o login dele; no máximo a cada 3 min). Senão, lê o que o
+//!   Codex grava nos arquivos da sessão
 //!   (`%USERPROFILE%\.codex\sessions\AAAA\MM\DD\rollout-*.jsonl`), no campo `rate_limits`.
 //!   Os números são os da última vez que o Codex foi usado.
 //! - **Claude**: só se o usuário ligar (usa a internet): pergunta ao servidor da Anthropic com o
@@ -79,7 +82,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// Lê tudo o que dá agora (chamar fora da interface: mexe em arquivos e, se ligado, na rede).
-pub fn read_all(claude_online: bool, gemini_online: bool) -> Vec<Usage> {
+pub fn read_all(claude_online: bool, gemini_online: bool, chatgpt_online: bool) -> Vec<Usage> {
     let h = home();
     // Claude (internet) e Antigravity (programa à parte) demoram alguns segundos cada: rodam ao
     // mesmo tempo, para a primeira leitura não esperar a soma dos dois.
@@ -112,7 +115,17 @@ pub fn read_all(claude_online: bool, gemini_online: bool) -> Vec<Usage> {
             }
             v
         };
-        let codex_u = h.as_deref().map(codex).unwrap_or_else(|| Usage::empty("ChatGPT / Codex", Status::NotInstalled));
+        let codex_u = h.as_deref().map(codex).unwrap_or_else(|| Usage::empty("ChatGPT", Status::NotInstalled));
+        // Ao vivo pelo Codex CLI; o plano e o resto vêm do arquivo quando faltarem.
+        let codex_u = match chatgpt_live(chatgpt_online) {
+            Some(mut live) => {
+                if live.plan.is_none() {
+                    live.plan = codex_u.plan.clone();
+                }
+                live
+            }
+            None => codex_u,
+        };
         let gemini_u = gemini();
         let claude_u = match claude_t {
             Ok(t) => t.join().unwrap_or_else(|_| Usage::empty("Claude", Status::Offline)),
@@ -155,8 +168,8 @@ pub struct Pace {
 fn short_name(provider: &str) -> &'static str {
     if provider == AG_OTHERS {
         "Antigravity"
-    } else if provider.contains("Codex") {
-        "Codex"
+    } else if provider.contains("ChatGPT") || provider.contains("Codex") {
+        "ChatGPT"
     } else if provider.contains("Claude") {
         "Claude"
     } else if provider.contains("Gemini") {
@@ -306,7 +319,7 @@ pub fn to_json(v: &[Usage], now: i64) -> String {
 // ---------- Codex ----------
 
 fn codex(home: &Path) -> Usage {
-    const NAME: &str = "ChatGPT / Codex";
+    const NAME: &str = "ChatGPT";
     let dir = home.join(".codex").join("sessions");
     if !dir.is_dir() {
         return Usage::empty(NAME, Status::NotInstalled);
@@ -366,7 +379,7 @@ pub fn parse_codex_tail(tail: &str) -> Option<Usage> {
             _ => (a, b),
         };
         let plan = rl.get("plan_type").and_then(|p| p.str()).map(capitalize);
-        return Some(Usage { provider: "ChatGPT / Codex", plan, session, week, sampled_at: 0, status: Status::Ok });
+        return Some(Usage { provider: "ChatGPT", plan, session, week, sampled_at: 0, status: Status::Ok });
     }
     None
 }
@@ -585,6 +598,131 @@ fn renew_claude_login(now: i64) {
     log::info!("uso do Claude: login vencido; pedi ao Claude Code para renová-lo ({})", if ok { "respondeu" } else { "não respondeu" });
 }
 
+// ---------- ChatGPT ao vivo (Codex CLI) ----------
+
+/// O Codex CLI oficial (`codex`), se estiver instalado. O `codex.exe` de dentro do app da loja
+/// não pode ser aberto por outros programas.
+pub fn codex_cli() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe"))
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("codex.exe")).find(|p| p.is_file() && !p.to_string_lossy().contains("WindowsApps"))
+}
+
+fn chatgpt_live(online: bool) -> Option<Usage> {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(i64, Option<Usage>)>> = Mutex::new(None);
+    if !online {
+        *LAST.lock().unwrap() = None;
+        return None;
+    }
+    let now = now_unix();
+    if let Some((t, u)) = LAST.lock().unwrap().as_ref() {
+        if now - t < CLAUDE_EVERY {
+            return u.clone();
+        }
+    }
+    let previous = LAST.lock().unwrap().as_ref().and_then(|(_, u)| u.clone());
+    let u = codex_cli().and_then(|exe| app_server_rate_limits(&exe)).and_then(|line| parse_codex_live(&line, now)).or(previous);
+    *LAST.lock().unwrap() = Some((now, u.clone()));
+    u
+}
+
+/// Conversa com `codex app-server` (uma linha JSON por mensagem): `initialize`, `initialized` e
+/// `account/rateLimits/read`. Devolve a linha da resposta. No máximo 20 s.
+fn app_server_rate_limits(exe: &Path) -> Option<String> {
+    use std::io::{BufRead, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(exe)
+        .arg("app-server")
+        .current_dir(home().unwrap_or_else(std::env::temp_dir))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut send = |s: &str| writeln!(stdin, "{s}").and_then(|_| stdin.flush()).is_ok();
+    let mut answer = None;
+    if send(r#"{"method":"initialize","id":0,"params":{"clientInfo":{"name":"vitral","title":"Vitral","version":"0.1.0"}}}"#) {
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok(line) = rx.recv_timeout(left) else { break };
+            let Some(v) = json::parse(&line) else { continue };
+            match v.get("id").and_then(|i| i.num()) {
+                Some(0.0) => {
+                    if v.get("error").is_some() || !send(r#"{"method":"initialized","params":{}}"#) || !send(r#"{"method":"account/rateLimits/read","id":1}"#) {
+                        break;
+                    }
+                }
+                Some(1.0) => {
+                    answer = Some(line);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    if answer.is_none() {
+        log::info!("uso do ChatGPT: o Codex CLI não devolveu os limites (login?)");
+    }
+    answer
+}
+
+/// Resposta de `account/rateLimits/read`: `result.rateLimits.primary/secondary` com `usedPercent`,
+/// `windowDurationMins` e `resetsAt`. A janela de 1 dia ou mais é a da semana.
+pub fn parse_codex_live(line: &str, now: i64) -> Option<Usage> {
+    let v = json::parse(line)?;
+    let result = v.get("result")?;
+    let win = |w: Option<&Value>| -> Option<Window> {
+        let w = w?;
+        Some(Window {
+            used: w.get("usedPercent")?.num()? as f32,
+            resets_at: w.get("resetsAt").and_then(|r| r.num()).map_or(0, |r| r as i64),
+            minutes: w.get("windowDurationMins").and_then(|m| m.num()).map_or(300, |m| m as u32),
+        })
+    };
+    let mut candidates = vec![result.get("rateLimits")];
+    if let Some(Value::Obj(by)) = result.get("rateLimitsByLimitId") {
+        candidates.extend(by.iter().map(|(_, v)| Some(v)));
+    }
+    for rl in candidates.into_iter().flatten() {
+        let ws: Vec<Window> = [win(rl.get("primary")), win(rl.get("secondary"))].into_iter().flatten().collect();
+        if ws.is_empty() {
+            continue;
+        }
+        let mut u = Usage { sampled_at: now, ..Usage::empty("ChatGPT", Status::Ok) };
+        for w in ws {
+            if w.minutes >= 1440 {
+                u.week = Some(w);
+            } else {
+                u.session = Some(w);
+            }
+        }
+        u.plan = rl.get("planType").or_else(|| result.get("planType")).and_then(|p| p.str()).map(capitalize);
+        return Some(u);
+    }
+    None
+}
+
 /// O Claude Code de terminal (`claude`), se estiver instalado.
 pub fn claude_cli() -> Option<PathBuf> {
     if let Some(p) = home().map(|h| h.join(".local").join("bin").join("claude.exe")).filter(|p| p.is_file()) {
@@ -732,7 +870,7 @@ mod tests {
         let now = 1_000_000;
         let w = |used: f32, secs: i64, minutes: u32| Some(Window { used, resets_at: now + secs, minutes });
         let v = vec![
-            Usage { provider: "ChatGPT / Codex", plan: None, session: w(5.0, 3000, 300), week: w(16.0, 86_400 * 6, 10080), sampled_at: now, status: Status::Ok },
+            Usage { provider: "ChatGPT", plan: None, session: w(5.0, 3000, 300), week: w(16.0, 86_400 * 6, 10080), sampled_at: now, status: Status::Ok },
             Usage { provider: "Claude", plan: None, session: w(90.0, 9000, 300), week: w(40.0, 86_400 * 2, 10080), sampled_at: now, status: Status::Ok },
         ];
         let g = groups(&v, now);
@@ -765,6 +903,18 @@ mod tests {
         let s = v[0].session.as_ref().unwrap();
         assert_eq!(s.resets_at, 100 + 300 * 60);
         assert!((s.used - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn chatgpt_live() {
+        let line = r#"{"id":1,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":1730947200},"secondary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1731500000},"rateLimitReachedType":null},"rateLimitsByLimitId":{}}}"#;
+        let u = parse_codex_live(line, 7).unwrap();
+        assert_eq!(u.provider, "ChatGPT");
+        assert_eq!(u.session.as_ref().unwrap().used, 25.0);
+        assert_eq!(u.week.as_ref().unwrap().resets_at, 1731500000);
+        let only_other = r#"{"id":1,"result":{"rateLimits":{"limitId":"premium","primary":null,"secondary":null},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":5}}}}}"#;
+        assert_eq!(parse_codex_live(only_other, 7).unwrap().session.unwrap().used, 10.0);
+        assert!(parse_codex_live(r#"{"id":1,"error":{"code":-32603}}"#, 7).is_none());
     }
 
     #[test]

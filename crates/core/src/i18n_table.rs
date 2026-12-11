@@ -594,4 +594,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Como instalar", "How to install", "Cómo instalar", "如何安装"),
     ("Entrar no Antigravity", "Sign in to Antigravity", "Entrar en Antigravity", "登录 Antigravity"),
     ("Antigravity (Claude e GPT)", "Antigravity (Claude and GPT)", "Antigravity (Claude y GPT)", "Antigravity（Claude 和 GPT）"),
+    ("Consultar o uso do ChatGPT na hora (com o Codex CLI)", "Check ChatGPT usage live (with the Codex CLI)", "Consultar el uso de ChatGPT al momento (con Codex CLI)", "实时查询 ChatGPT 用量（通过 Codex CLI）"),
 ];

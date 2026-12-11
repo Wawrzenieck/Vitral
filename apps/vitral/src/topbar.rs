@@ -307,6 +307,8 @@ pub struct TopBar {
     ai_claude: bool,
     /// Consultar o uso do Gemini/Antigravity (pelo Antigravity CLI, usa a internet).
     ai_gemini: bool,
+    /// Consultar o uso do ChatGPT na hora (pelo Codex CLI, usa a internet).
+    ai_chatgpt: bool,
     /// Avisos já dados: (limite, quando renova, tipo).
     ai_alerted: std::collections::HashSet<(String, i64, u8)>,
     /// A primeira leitura só marca o que já vale (avisa só quando algo muda depois).
@@ -443,6 +445,7 @@ impl TopBar {
             ai_at: None,
             ai_claude: settings.get_bool("uso_claude_online", false),
             ai_gemini: settings.get_bool("uso_gemini_online", false),
+            ai_chatgpt: settings.get_bool("uso_chatgpt_online", false),
             search_key: "",
             ai_alerted: std::collections::HashSet::new(),
             ai_primed: false,
@@ -833,8 +836,9 @@ impl TopBar {
         let notify = self.notify.0 as isize;
         let claude = self.ai_claude;
         let gemini = self.ai_gemini;
+        let chatgpt = self.ai_chatgpt;
         let _ = std::thread::Builder::new().name("uso-ias".into()).stack_size(256 * 1024).spawn(move || {
-            let v = vitral_productivity::aiusage::read_all(claude, gemini);
+            let v = vitral_productivity::aiusage::read_all(claude, gemini, chatgpt);
             // Primeira vez: acha o app de cada IA (para o ícone).
             let found_apps = ai_apps.lock().unwrap().is_none() && {
                 let list = find_ai_apps();
@@ -1975,6 +1979,7 @@ impl TopBar {
         const C_AI: usize = 5;
         const C_AI_CLAUDE: usize = 6;
         const C_AI_GEMINI: usize = 72;
+        const C_AI_CHATGPT: usize = 73;
         const C_HOOKS: usize = 7;
         const C_KEY: usize = 20; // 20..=23
         const C_START: usize = 24;
@@ -2013,6 +2018,7 @@ impl TopBar {
             if self.ai_on {
                 let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, &crate::text::tw("Consultar o uso do Claude na internet (com o login do Claude Code)"));
                 let _ = AppendMenuW(menu, if self.ai_gemini { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_GEMINI, &crate::text::tw("Consultar o uso do Gemini/Antigravity na internet (com o Antigravity CLI)"));
+                let _ = AppendMenuW(menu, if self.ai_chatgpt { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CHATGPT, &crate::text::tw("Consultar o uso do ChatGPT na hora (com o Codex CLI)"));
                 if let Ok(sub) = CreatePopupMenu() {
                     for n in [1usize, 2, 3] {
                         let f = if n == self.ai_count.min(3) { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -2157,6 +2163,13 @@ impl TopBar {
                 self.ai_count = n - C_AI_N;
                 settings.set("ias_barra", &self.ai_count.to_string());
                 let _ = settings.save();
+            }
+            C_AI_CHATGPT => {
+                self.ai_chatgpt = !self.ai_chatgpt;
+                settings.set_bool("uso_chatgpt_online", self.ai_chatgpt);
+                let _ = settings.save();
+                self.ai_at = None;
+                self.refresh_ai();
             }
             C_AI_GEMINI => {
                 self.ai_gemini = !self.ai_gemini;
@@ -2951,7 +2964,11 @@ fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &
 fn ai_keys_setting(settings: &Settings, key: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for k in list_setting(settings, key) {
-        let g = vitral_productivity::aiusage::group_key(&k).to_string();
+        // Antes de dez/2026 a IA se chamava "codex"; agora o saldo é do ChatGPT inteiro.
+        let g = match vitral_productivity::aiusage::group_key(&k) {
+            "codex" => "chatgpt".to_string(),
+            g => g.to_string(),
+        };
         if !out.contains(&g) {
             out.push(g);
         }
@@ -3220,7 +3237,7 @@ fn ai_short(name: &str) -> &'static str {
     if n.contains("claude") {
         "Claude"
     } else if n.contains("codex") || n.contains("chatgpt") || n.contains("openai") {
-        "Codex"
+        "ChatGPT"
     } else if n.contains("gemini") {
         "Gemini"
     } else if n.contains("antigravity") {
@@ -3243,7 +3260,7 @@ fn find_ai_apps() -> Vec<(&'static str, String)> {
         apps.push((stem, p));
     }
     // Em ordem de preferência: o app oficial primeiro.
-    let wants: [(&'static str, &[&str]); 4] = [("Claude", &["claude"]), ("Codex", &["codex", "chatgpt", "openai"]), ("Gemini", &["gemini", "antigravity"]), ("Antigravity", &["antigravity"])];
+    let wants: [(&'static str, &[&str]); 4] = [("Claude", &["claude"]), ("ChatGPT", &["chatgpt", "codex", "openai"]), ("Gemini", &["gemini", "antigravity"]), ("Antigravity", &["antigravity"])];
     let mut out = Vec::new();
     for (short, names) in wants {
         let hit = names.iter().find_map(|n| apps.iter().find(|(a, _)| a == n).or_else(|| apps.iter().find(|(a, _)| a.starts_with(n))));
