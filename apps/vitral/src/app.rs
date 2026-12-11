@@ -1238,7 +1238,12 @@ impl App {
             },
             _ => Mode::Windows,
         };
-        vitral_desktop::Config { mode, widgets: self.settings.get_bool("widgets_mesa", false), card: self.settings.get_bool("vidro_widgets", true) }
+        vitral_desktop::Config {
+            mode,
+            widgets: self.settings.get_bool("widgets_mesa", false),
+            card: self.settings.get_bool("vidro_widgets", true),
+            pause_on_battery: self.settings.get_bool("parede_pausa_bateria", true),
+        }
     }
 
     fn desktop_info(&self) -> vitral_desktop::Info {
@@ -2909,6 +2914,7 @@ impl App {
             (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("aurora") => "Aurora", Some("video") => "Vídeo", _ => "Do Windows" }),
             (Action::WallpaperVideo, video_name.as_str()),
             (Action::Widgets, state(flag("widgets_mesa", false))),
+            (Action::WallpaperBattery, state(flag("parede_pausa_bateria", true))),
             (Action::GlassDock, state(flag("vidro_dock", true))),
             (Action::GlassBar, state(flag("vidro_barra", true))),
             (Action::GlassIsland, state(flag("vidro_ilha", true))),
@@ -3325,6 +3331,13 @@ impl App {
             }
             PrintVisible => {
                 self.on_command(CMD_PRINT);
+                self.sync_preferences();
+                return;
+            }
+            WallpaperBattery => {
+                self.toggle_preference("parede_pausa_bateria", true);
+                self.save_settings();
+                self.sync_desktop();
                 self.sync_preferences();
                 return;
             }

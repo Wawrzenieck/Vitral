@@ -57,6 +57,7 @@ pub enum Action {
     PhoneKey,
     Wallpaper,
     WallpaperVideo,
+    WallpaperBattery,
     Widgets,
     Notifications,
     Language,
@@ -251,6 +252,7 @@ const PAGES: [Page; 10] = [
         &[
             Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
             Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
+            Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria."),
             Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
         ],
     ),

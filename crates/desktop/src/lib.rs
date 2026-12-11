@@ -37,6 +37,8 @@ pub struct Config {
     pub widgets: bool,
     /// Widgets sobre um cartão de vidro translúcido (desligado: só o texto com sombra).
     pub card: bool,
+    /// Fora da tomada, o vídeo e a Aurora param (a imagem fica parada).
+    pub pause_on_battery: bool,
 }
 
 impl Config {
@@ -174,9 +176,14 @@ impl Stats {
     }
 }
 
-fn battery_saver() -> bool {
+/// Economia de bateria ligada, ou (se pedido) o notebook está fora da tomada.
+fn battery_saver(pause_on_battery: bool) -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.SystemStatusFlag == 1 }
+    if unsafe { GetSystemPowerStatus(&mut s).is_err() } {
+        return false;
+    }
+    // ACLineStatus 0 = na bateria; BatteryFlag 128 = sem bateria (PC de mesa).
+    s.SystemStatusFlag == 1 || (pause_on_battery && s.ACLineStatus == 0 && s.BatteryFlag != 128)
 }
 
 /// Caminho do papel de parede atual do Windows e a cor de fundo (para quando não há imagem).
@@ -217,14 +224,14 @@ mod tests {
 
     #[test]
     fn buffers_never_bigger_than_needed() {
-        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, card: true };
+        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, card: true, pause_on_battery: true };
         // Vídeo 1920×1080 numa tela 2560×1080: usa 1920×810 do vídeo.
         assert_eq!(buffer_size(&video, true, (2560, 1080), Some((1920, 1080))), (1920, 810));
         // Tela 1080×1920 em pé: usa 608×1080 do vídeo.
         assert_eq!(buffer_size(&video, false, (1080, 1920), Some((1920, 1080))), (608, 1080));
         // Vídeo maior que a tela: a tela manda.
         assert_eq!(buffer_size(&video, false, (1920, 1080), Some((3840, 2160))), (1920, 1080));
-        let aurora = Config { mode: Mode::Aurora, widgets: true, card: true };
+        let aurora = Config { mode: Mode::Aurora, widgets: true, card: true, pause_on_battery: true };
         assert_eq!(buffer_size(&aurora, true, (2560, 1080), None), (1280, 540));
         assert_eq!(buffer_size(&aurora, false, (1920, 1080), None), (960, 540));
     }
@@ -244,7 +251,7 @@ fn run(shared: Arc<Shared>) {
     };
     let event = HANDLE(shared.event as *mut _);
     let start = Instant::now();
-    let mut config = Config { mode: Mode::Windows, widgets: false, card: true };
+    let mut config = Config { mode: Mode::Windows, widgets: false, card: true, pause_on_battery: true };
     let mut info = Info::default();
     let mut screens: Vec<scene::Screen> = Vec::new();
     let mut parent: Option<HWND> = None;
@@ -344,7 +351,7 @@ fn run(shared: Arc<Shared>) {
         }
         if now.duration_since(last_saver) >= Duration::from_secs(5) {
             last_saver = now;
-            let s = battery_saver();
+            let s = battery_saver(config.pause_on_battery);
             if s != saver {
                 saver = s;
                 screens.iter_mut().for_each(|s| s.dirty = true);
