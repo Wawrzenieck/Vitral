@@ -302,6 +302,9 @@ pub struct TopBar {
     cpu: CpuMeter,
     cpu_pct: Option<f32>,
     mem_pct: Option<u32>,
+    netm: vitral_system::stats::NetMeter,
+    /// Velocidade da rede já escrita ("↓ 1,2 MB/s  ↑ 40 KB/s").
+    net_speed: Option<String>,
     minute: u16,
     panel: Option<Panel>,
     tip: Option<Tip>,
@@ -424,6 +427,8 @@ impl TopBar {
             cpu: CpuMeter::default(),
             cpu_pct: None,
             mem_pct: None,
+            netm: Default::default(),
+            net_speed: None,
             minute: u16::MAX,
             panel: None,
             tip: None,
@@ -647,6 +652,12 @@ impl TopBar {
             if rc != self.cpu_pct.map(|v| v.round()) || m != self.mem_pct {
                 self.cpu_pct = c;
                 self.mem_pct = m;
+                self.dirty = true;
+            }
+            use vitral_system::stats::format_speed;
+            let n = self.netm.sample().map(|(d, u)| format!("↓ {}   ↑ {}", format_speed(d), format_speed(u)));
+            if n.is_some() && n != self.net_speed {
+                self.net_speed = n;
                 self.dirty = true;
             }
         }
@@ -929,7 +940,7 @@ impl TopBar {
         let net = self.net.clone();
         let battery = self.battery;
         let volume = self.volume;
-        let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct));
+        let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct, self.net_speed.clone()));
         let weather = if self.weather_on {
             prod.and_then(|p| p.shared.lock().unwrap().weather.as_ref().map(|w| (w.temp, w.code, w.is_day)))
         } else {
@@ -1161,13 +1172,17 @@ impl TopBar {
                 if hits.iter().any(|(h, _)| *h == Hit::Ai) { overflow.retain(|h| *h != Hit::Ai); }
             }
             // CPU e memória.
-            if let Some((cpu, mem)) = stats {
-                let sw = 118.0;
+            if let Some((cpu, mem, speed)) = stats {
+                let sw = if speed.is_some() { 262.0 } else { 118.0 };
                 if x - sw < floor { overflow.push(Hit::Stats); } else {
                 let r = rect(x - sw, 3.0, sw, bh - 6.0);
                 hl(c, r, Hit::Stats);
                 c.white(0.8);
-                let t = format!("CPU {:>2.0}%   RAM {}%", cpu.unwrap_or(0.0), mem.unwrap_or(0));
+                let mut t = format!("CPU {:>2.0}%   RAM {}%", cpu.unwrap_or(0.0), mem.unwrap_or(0));
+                if let Some(sp) = &speed {
+                    t.push_str("   ");
+                    t.push_str(sp);
+                }
                 text::draw(c.d2d, &c.fonts.small, c.brush, &t, sr(c, rect(r.left + 6.0, 0.0, sw - 6.0, bh)));
                 hits.push((Hit::Stats, r));
                 x -= sw + 4.0;
@@ -1621,7 +1636,7 @@ impl TopBar {
                     Hit::Focus => Some("Foco e produtividade".into()),
                     Hit::Dev => Some("Servidores de desenvolvimento".into()),
                     Hit::Ai => Some("Uso das IAs".into()),
-                    Hit::Stats => Some("CPU e memória".into()),
+                    Hit::Stats => Some(vitral_core::i18n::tr("CPU, memória e rede").into()),
                     Hit::Tray(i) => tray.and_then(|t| t.icons.get(i)).map(|icon| {
                         icon.tip.lines().next().filter(|tip| !tip.is_empty()).map_or_else(|| crate::text::trf("Ícone da bandeja {}", &(i + 1).to_string()), str::to_owned)
                     }),
@@ -1778,7 +1793,7 @@ impl TopBar {
             let _ = AppendMenuW(menu, MF_STRING, C_PHONE, &crate::text::tw("Conectar o celular (QR Code)…"));
             crate::menu::set_icon(menu, C_PHONE, '\u{E8EA}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU e memória"));
+            let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU, memória e rede"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
@@ -1880,6 +1895,9 @@ impl TopBar {
                 self.cpu.sample();
                 self.cpu_pct = Some(0.0);
                 self.mem_pct = vitral_system::stats::memory_percent();
+                self.netm = Default::default();
+                self.netm.sample();
+                self.net_speed = None;
             }
             C_FLOAT => {
                 self.floating = !self.floating;
