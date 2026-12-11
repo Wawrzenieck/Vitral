@@ -99,6 +99,7 @@ const TIMER_RULES: usize = 10;
 const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_GAME_OVERLAY: usize = 12;
 const HK_GAME_OVERLAY: i32 = 5;
+const HK_BROWSER: i32 = 6;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -487,7 +488,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             Err(e) => log::warn!("câmera/microfone: indisponível ({e})"),
         }
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F')] {
+        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F'), (HK_BROWSER, 'B')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
@@ -1062,6 +1063,10 @@ impl App {
 
     fn check_fullscreen(&mut self) {
         watchdog::busy(watchdog::Ui::Fullscreen);
+        if crate::browser::is_foreground() {
+            self.update_game_overlay();
+            return;
+        }
         let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
         let game = fs && sys::is_game_fullscreen();
         crate::keyhook::set_paused(game);
@@ -1081,6 +1086,12 @@ impl App {
             self.set_game_mode(want);
         }
         self.update_game_overlay();
+    }
+
+    fn toggle_browser(&self) {
+        if let Err(error) = crate::browser::toggle(self.hwnd, self.print_visible) {
+            log::warn!("navegador rápido: não deu para abrir a janela: {error}");
+        }
     }
 
     fn update_game_overlay(&mut self) {
@@ -1732,7 +1743,7 @@ impl App {
                 self.register_mic_key();
                 self.check_fullscreen();
             }
-            topbar::Request::Browser => log::info!("navegador rápido: ainda não"),
+            topbar::Request::Browser => self.toggle_browser(),
             topbar::Request::RuleToggle(h) => {
                 if let Some((name, on)) = self.rules.toggle(h) {
                     let text = if on { "Vai abrir sempre neste lugar".to_string() } else { "Regra apagada".to_string() };
@@ -2427,6 +2438,7 @@ impl App {
 
     fn finish(&mut self) -> i32 {
         crate::keyhook::stop();
+        crate::browser::close();
         self.game_overlay.shutdown();
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
@@ -2807,6 +2819,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(false),
                     HK_MIC => a.toggle_mic(),
+                    HK_BROWSER => a.toggle_browser(),
                     HK_GAME_OVERLAY => {
                         let on = !a.settings.get_bool("faixa_fps", false);
                         a.settings.set_bool("faixa_fps", on);

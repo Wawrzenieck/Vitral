@@ -8,6 +8,7 @@
 mod app;
 mod apps;
 mod autostart;
+mod browser;
 mod dock;
 mod minfx;
 mod draw;

@@ -20,3 +20,6 @@ vitral-system.workspace = true
 vitral-lyrics.workspace = true
 vitral-shell.workspace = true
 vitral-productivity.workspace = true
+# A crate do WebView2 usa windows-rs 0.62 nas assinaturas COM.
+webview2-com = "0.39.1"
+webview-windows = { package = "windows", version = "0.62", features = ["Win32_Foundation"] }

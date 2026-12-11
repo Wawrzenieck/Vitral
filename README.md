@@ -116,6 +116,12 @@ igual. Se o Vitral fechar ou travar, os programas voltam a falar só com o Explo
 
 Demonstração: `vitral.exe --prints --demo barra|barra-controles|barra-calendario`.
 
+## Jogos e navegador rápido
+
+- **Ctrl+Alt+Shift+F** liga ou desliga a faixa de FPS, CPU e GPU. Ela aparece no canto superior direito do monitor da janela em tela cheia sem bordas e deixa os cliques passarem. Também dá para ligar pelo menu **Jogos e sistema** da barra superior.
+- **Ctrl+Alt+Shift+B** abre ou fecha o navegador rápido. Digite o endereço e pressione **Enter**. Use **Ctrl+L** na página para voltar à barra de endereço ou **Esc** para fechar. O WebView2 é carregado ao abrir a janela e encerrado ao fechar. O perfil de navegação fica em `%APPDATA%\Vitral\navegador`.
+- Se o Windows restringir o acesso ao contador de FPS, a faixa informa **FPS sem permissão** e ainda mostra CPU e GPU quando os contadores estão disponíveis. Quando o jogo não envia quadros pelo DirectX monitorado, o FPS aparece como **—**. Jogos em tela cheia exclusiva podem ocultar as duas janelas. Para sobrepor, use o modo janela sem bordas do jogo.
+
 ## Medir
 
 ```powershell
