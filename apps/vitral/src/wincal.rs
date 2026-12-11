@@ -22,7 +22,13 @@ fn utc_min(dt: DateTime) -> i64 {
 
 /// Eventos dos próximos `days` dias, em minutos locais. `None` quando o Windows nega o acesso.
 pub fn upcoming(now_utc_min: i64, days: i64, to_local: &dyn Fn(i64) -> i64) -> Option<Vec<Occurrence>> {
-    let store = vitral_media::wait(AppointmentManager::RequestStoreAsync(AppointmentStoreAccessType::AllCalendarsReadOnly).ok()?, WAIT).ok()?;
+    let store = match AppointmentManager::RequestStoreAsync(AppointmentStoreAccessType::AllCalendarsReadOnly).and_then(|op| vitral_media::wait(op, WAIT)) {
+        Ok(s) => s,
+        Err(e) => {
+            log::info!("calendário do Windows: {:#010x} {}", e.code().0, e.message());
+            return None;
+        }
+    };
     let opts = FindAppointmentsOptions::new().ok()?;
     let _ = opts.SetMaxCount(300);
     if let Ok(props) = opts.FetchProperties() {

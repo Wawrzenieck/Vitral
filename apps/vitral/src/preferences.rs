@@ -407,6 +407,8 @@ fn create(owner: HWND, snapshot: Snapshot) -> windows_core::Result<SettingsWindo
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // Ícone 1 do vitral.rc (o mesmo do exe).
+            hIcon: LoadIconW(Some(instance), windows_core::PCWSTR(1 as _)).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         });

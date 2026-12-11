@@ -284,7 +284,7 @@ impl Prod {
                     log::info!("calendário do Windows: {} eventos", v.len());
                     shared.lock().unwrap().system = v;
                 }
-                None => log::info!("calendário do Windows: sem acesso (precisa do Vitral instalado pelo pacote)"),
+                None => log::info!("calendário do Windows: indisponível (fora do pacote MSIX, sem permissão ou serviço de agenda desligado)"),
             }
             busy.store(false, SeqCst);
             unsafe {

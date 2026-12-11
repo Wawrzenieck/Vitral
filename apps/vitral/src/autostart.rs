@@ -34,6 +34,10 @@ fn read_run() -> Option<String> {
 
 /// Desativado na aba "Inicializar" do Gerenciador de Tarefas?
 pub fn blocked_by_task_manager() -> bool {
+    if packaged() {
+        use windows::ApplicationModel::StartupTaskState;
+        return startup_task().and_then(|t| t.State()).is_ok_and(|s| s == StartupTaskState::DisabledByUser);
+    }
     let mut buf = [0u8; 12];
     let mut size = buf.len() as u32;
     let r = unsafe {
@@ -43,8 +47,41 @@ pub fn blocked_by_task_manager() -> bool {
     r == ERROR_SUCCESS && size > 0 && buf[0] & 1 == 1
 }
 
+/// Instalado pelo pacote MSIX? (Aí o registro do usuário fica isolado e o início automático
+/// vem da tarefa de inicialização declarada no manifesto.)
+pub fn packaged() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut len = 0u32;
+    unsafe { GetCurrentPackageFullName(&mut len, None) != APPMODEL_ERROR_NO_PACKAGE }
+}
+
+/// Id da tarefa de inicialização no AppxManifest.xml.
+const TASK_ID: &str = "VitralInicio";
+
+fn startup_task() -> windows_core::Result<windows::ApplicationModel::StartupTask> {
+    use windows::ApplicationModel::StartupTask;
+    vitral_media::wait(StartupTask::GetAsync(&windows_core::HSTRING::from(TASK_ID))?, std::time::Duration::from_secs(5))
+}
+
+fn task_enabled() -> Option<bool> {
+    use windows::ApplicationModel::StartupTaskState;
+    let s = startup_task().ok()?.State().ok()?;
+    Some(s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy)
+}
+
 /// Liga ou desliga. Ao ligar, também tira o bloqueio do Gerenciador de Tarefas.
 pub fn set(on: bool) -> windows_core::Result<()> {
+    if packaged() {
+        let t = startup_task()?;
+        if on {
+            // Se a pessoa desativou no Gerenciador de Tarefas, o Windows mantém desativado.
+            vitral_media::wait(t.RequestEnableAsync()?, std::time::Duration::from_secs(10))?;
+        } else {
+            t.Disable()?;
+        }
+        return Ok(());
+    }
     unsafe {
         if on {
             let cmd = command().ok_or_else(|| windows_core::Error::new(windows::Win32::Foundation::E_FAIL, "caminho do programa desconhecido"))?;
@@ -63,9 +100,15 @@ pub fn set(on: bool) -> windows_core::Result<()> {
 
 /// Deixa o registro igual à configuração. Corrige o caminho se o programa mudou de pasta.
 pub fn sync(on: bool) {
-    let want = if on { command() } else { None };
-    if read_run() == want {
-        return;
+    if packaged() {
+        if task_enabled() == Some(on) {
+            return;
+        }
+    } else {
+        let want = if on { command() } else { None };
+        if read_run() == want {
+            return;
+        }
     }
     match set(on) {
         Ok(()) => log::info!("abrir com o Windows: {}", if on { "ligado" } else { "desligado" }),
