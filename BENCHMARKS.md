@@ -255,3 +255,28 @@ dock ligados. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
 - O autoteste DDA confirmou alinhamento e exclusão da janela da captura. O monitor
   lateral passou o teste completo. No principal, o laboratório sinalizou atividade
   contínua de captura tanto antes quanto depois da mudança (31 e 29 quadros relevantes/s).
+
+## 11/12/2026 — Fim da Fase 7 e Fase 8 (celular), Windows 10, release
+
+`scripts\medir.ps1 -Processo vitral -Minutos 10`, com a configuração do dia a dia do Thiago
+(ilha, barra, dock, bandeja e uso das IAs ligados; faixa de jogos e celular desligados).
+
+| Cenário | RAM privada (média / pico) | CPU (média / pico) |
+|---|---|---|
+| Fase 7 completa, parado 10 min | 24,6 / 24,9 MB | 0,056% / 0,49% |
+
+- A diferença para as amostras de 18–19 MB acima vem da configuração: aquelas mediram
+  com bandeja, clima e uso das IAs desligados.
+- Navegador rápido: antes 22,1 MB → aberto 23,3 MB → fechado 5,9 MB (8,5 MB depois de
+  2 min). Antes do ajuste sobrava +1,6 MB; agora, 3 s depois de fechar, o Vitral compacta
+  a memória e a devolve ao Windows. Os 6 processos do WebView2 terminam todos.
+- Faixa de jogos: agora também em jogos em janela (Ctrl+Alt+Shift+F com o jogo na frente).
+  Com o glass-lab em janela mostrou FPS, CPU e GPU. Sem permissão do Windows a faixa mostra
+  "FPS sem permissão" e o menu oferece pedir a permissão uma vez.
+- Celular ligado: +1 MB e 1 thread (com uma transferência de 2,5 MB feita). Desligado:
+  a thread termina, a porta 47070 fecha e a memória volta.
+- Testes: 12 novos do celular (vetores oficiais de SHA-256, HMAC e ChaCha20; Rust e
+  JavaScript produzindo os mesmos bytes; nomes de arquivo seguros; só rede local).
+  Teste de ponta a ponta com um cliente que usa o mesmo JavaScript da página: arquivo de
+  2,5 MB ida e volta idêntico; pedido repetido, chave errada e relógio fora recusados.
+
