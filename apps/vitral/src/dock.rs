@@ -959,6 +959,18 @@ impl Dock {
         if let Some(it) = on.and_then(|i| self.items.get(i)) {
             let target = std::path::Path::new(&it.app.launch);
             if !it.app.launch.contains('?') && target.is_dir() {
+                if is_group(&it.app.launch) {
+                    // Grupo de apps: atalhos são copiados; programas viram atalhos.
+                    let (links, others): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")));
+                    if !links.is_empty() {
+                        crate::shelf::copy_into(&links, target);
+                    }
+                    for f in &others {
+                        crate::apps::make_shortcut(f, target);
+                    }
+                    log::info!("dock: {} app(s) no grupo {}", files.len(), it.app.name);
+                    return;
+                }
                 log::info!("dock: copiando {} arquivo(s) para a pasta {}", files.len(), it.app.name);
                 crate::shelf::copy_into(&files, target);
                 return;
@@ -2140,19 +2152,26 @@ impl Dock {
         const C_OPEN: usize = 1;
         const C_FILE: usize = 100;
         let Some(dir) = self.items.get(i).map(|it| it.app.launch.clone()) else { return };
-        let files = apps::folder_items(&dir, 40);
+        let group = is_group(&dir);
+        let mut files = apps::folder_items(&dir, 40);
+        if group {
+            files.sort_by_key(|f| f.0.to_lowercase());
+        }
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let _ = AppendMenuW(menu, MF_STRING, C_OPEN, &crate::text::tw("Abrir no Explorador de Arquivos"));
+            let open_label = if group { "Organizar o grupo…" } else { "Abrir no Explorador de Arquivos" };
+            let _ = AppendMenuW(menu, MF_STRING, C_OPEN, &crate::text::tw(open_label));
             crate::menu::set_icon(menu, C_OPEN, '\u{EC50}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             if files.is_empty() {
-                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &crate::text::tw("Pasta vazia"));
+                let empty = if group { "Grupo vazio: solte atalhos de apps aqui no dock" } else { "Pasta vazia" };
+                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &crate::text::tw(empty));
             }
             for (k, (name, _, is_dir)) in files.iter().enumerate() {
                 let label = if name.chars().count() > 48 { format!("{}…", name.chars().take(46).collect::<String>()) } else { name.replace('&', "&&") };
                 let _ = AppendMenuW(menu, MF_STRING, C_FILE + k, &windows_core::HSTRING::from(label));
-                crate::menu::set_icon(menu, C_FILE + k, if *is_dir { '\u{E8B7}' } else { '\u{E8A5}' });
+                let app = group || name.to_lowercase().ends_with(".exe") || files[k].1.to_lowercase().ends_with(".lnk");
+                crate::menu::set_icon(menu, C_FILE + k, if *is_dir { '\u{E8B7}' } else if app { '\u{ECAA}' } else { '\u{E8A5}' });
             }
             self.popup(menu)
         };
@@ -2219,6 +2238,7 @@ impl Dock {
         const C_PACK_FOLDER: usize = 51;
         const C_PACK: usize = 60;
         const C_ADD_FOLDER: usize = 70;
+        const C_ADD_GROUP: usize = 74;
         const C_PROFILE: usize = 71;
         const C_BROWSER_OPEN: usize = 100;
         const C_BROWSER_PIN: usize = 150;
@@ -2293,6 +2313,8 @@ impl Dock {
             }
             let _ = AppendMenuW(menu, MF_STRING, C_ADD_FOLDER, &crate::text::tw("Fixar uma pasta (pilha de arquivos)…"));
             crate::menu::set_icon(menu, C_ADD_FOLDER, '\u{E8F4}');
+            let _ = AppendMenuW(menu, MF_STRING, C_ADD_GROUP, &crate::text::tw("Novo grupo de apps"));
+            crate::menu::set_icon(menu, C_ADD_GROUP, '\u{F0E2}');
             if let Ok(pr) = CreatePopupMenu() {
                 for k in 1..=3usize {
                     let flag = if k == profile { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
@@ -2365,6 +2387,21 @@ impl Dock {
                         self.items.push(x);
                     }
                     self.save_pins(settings);
+                }
+            }
+            C_ADD_GROUP => {
+                let base = vitral_core::paths::data_dir().join("grupos");
+                let dir = (1..100).map(|n| base.join(crate::text::trf("Grupo {}", &n.to_string()))).find(|d| !d.exists());
+                if let Some(dir) = dir {
+                    if std::fs::create_dir_all(&dir).is_ok() {
+                        let launch = dir.to_string_lossy().to_string();
+                        let at = self.pinned_count();
+                        let mut x = Item::new(AppRef::from_launch(&launch), true, self.ic(), false);
+                        x.appear.target = 1.0;
+                        log::info!("dock: grupo de apps criado ({})", x.app.name);
+                        self.items.insert(at, x);
+                        self.save_pins(settings);
+                    }
                 }
             }
             C_ADD_FOLDER => {
@@ -2594,4 +2631,10 @@ mod tests {
         let m = Mapper { edge: Edge::Left, th: 170.0, s: 1.0 };
         assert!(m.to_phys(0.0, 160.0).0 < m.to_phys(0.0, 100.0).0);
     }
+}
+
+/// Pasta de grupo de apps (criada pelo dock em `%APPDATA%\\Vitral\\grupos`).
+fn is_group(dir: &str) -> bool {
+    let base = vitral_core::paths::data_dir().join("grupos");
+    std::path::Path::new(dir).parent().is_some_and(|p| p.eq(&base))
 }

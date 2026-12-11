@@ -547,4 +547,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Atualizado para a versão {}", "Updated to version {}", "Actualizado a la versión {}", "已更新到版本 {}"),
     ("Pausar na bateria", "Pause on battery", "Pausar con batería", "使用电池时暂停"),
     ("Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria.", "When unplugged, the video and Aurora stay still to save battery.", "Sin cargador, el video y la Aurora quedan quietos para ahorrar batería.", "未接电源时，视频和极光保持静止以节省电量。"),
+    ("Novo grupo de apps", "New app group", "Nuevo grupo de apps", "新建应用组"),
+    ("Grupo {}", "Group {}", "Grupo {}", "组 {}"),
+    ("Organizar o grupo…", "Organize the group…", "Organizar el grupo…", "整理该组…"),
+    ("Grupo vazio: solte atalhos de apps aqui no dock", "Empty group: drop app shortcuts on it in the dock", "Grupo vacío: suelta accesos directos de apps sobre él en el dock", "空组：在程序坞中把应用快捷方式拖到这里"),
 ];

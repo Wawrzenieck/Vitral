@@ -311,6 +311,23 @@ pub fn link_target(lnk: &std::path::Path) -> Option<String> {
     resolve_link(&lnk.to_string_lossy()).0
 }
 
+/// Cria um atalho (.lnk) em `dir` apontando para `target`.
+pub fn make_shortcut(target: &std::path::Path, dir: &std::path::Path) -> bool {
+    let name = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Atalho".into());
+    let lnk = dir.join(format!("{name}.lnk"));
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
+        if link.SetPath(&HSTRING::from(target.as_os_str())).is_err() {
+            return false;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()));
+        }
+        let Ok(file) = link.cast::<IPersistFile>() else { return false };
+        file.Save(&HSTRING::from(lnk.as_os_str()), true).is_ok()
+    }
+}
+
 /// Alvo e ID de app de um atalho (.lnk).
 fn resolve_link(lnk: &str) -> (Option<String>, Option<String>) {
     unsafe {
