@@ -102,6 +102,9 @@ const TIMER_GAME_OVERLAY: usize = 12;
 pub(crate) const TIMER_TRIM: usize = 13;
 /// Confere de vez em quando se o processo dos balões do Windows ainda é o mesmo.
 const TIMER_TOASTS: usize = 14;
+/// App do Google: pôr no lugar (logo depois de ele mudar) e procurar o app (a cada 30 s).
+const TIMER_GOOGLE: usize = 15;
+const TIMER_GOOGLE_SCAN: usize = 16;
 const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
@@ -212,6 +215,7 @@ pub struct App {
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
     toasts: Option<crate::toasts::Watcher>,
+    google: Option<crate::googlebar::Watcher>,
     toast_read_at: Option<Instant>,
     toast_last: Option<(String, Instant)>,
     battery_saver: bool,
@@ -430,6 +434,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             phone: None,
             desktop: None,
             toasts: None,
+            google: None,
             toast_read_at: None,
             toast_last: None,
             battery_saver: false,
@@ -561,6 +566,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if !tests {
             app.sync_desktop();
             app.sync_toasts();
+            app.sync_google();
         }
         if !tests && app.settings.get_bool("busca_rapida", true) {
             app.search = Some(crate::launcher::SearchData::load());
@@ -1313,6 +1319,41 @@ impl App {
         }
     }
 
+    /// App do Google fixo: centralizado, na altura que o usuário deixou, e de volta quando o X o esconde.
+    fn sync_google(&mut self) {
+        let on = self.settings.get_bool("google_fixo", false) && !self.safe_mode;
+        unsafe {
+            if on {
+                if self.google.is_none() {
+                    self.google = crate::googlebar::watch(self.hwnd);
+                }
+                let _ = SetTimer(Some(self.hwnd), TIMER_GOOGLE_SCAN, 30_000, None);
+                let _ = SetTimer(Some(self.hwnd), TIMER_GOOGLE, 100, None);
+            } else {
+                self.google = None;
+                let _ = KillTimer(Some(self.hwnd), TIMER_GOOGLE_SCAN);
+                let _ = KillTimer(Some(self.hwnd), TIMER_GOOGLE);
+            }
+        }
+    }
+
+    fn google_check(&mut self) {
+        if self.google.as_ref().is_some_and(|g| !g.alive()) {
+            self.google = None;
+        }
+        if self.google.is_none() {
+            self.google = crate::googlebar::watch(self.hwnd);
+        }
+        let Some(g) = &mut self.google else { return };
+        let saved = self.settings.get("google_topo").and_then(|t| t.trim().parse::<i32>().ok());
+        if let Some(top) = g.check(saved) {
+            if saved.is_none() {
+                self.settings.set("google_topo", &top.to_string());
+                let _ = self.settings.save();
+            }
+        }
+    }
+
     fn on_toast(&mut self, wp: WPARAM, lp: LPARAM) {
         if lp.0 == 0 {
             // Mostrar e "descobrir" chegam juntos: lê uma vez só.
@@ -1947,6 +1988,7 @@ impl App {
 
     /// Liga ou desliga o Alt+Tab do Vitral e os atalhos de organizar janelas, conforme o menu.
     fn apply_window_keys(&mut self) {
+        self.sync_google();
         let h = self.hwnd;
         if let Some(d) = &mut self.dock {
             d.minimize_to_icon = self.settings.get_bool("minimizar_no_dock", true);
@@ -3891,6 +3933,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_CLOCK => a.dirty = true,
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
+                    TIMER_GOOGLE => {
+                        let _ = KillTimer(Some(hwnd), TIMER_GOOGLE);
+                        a.google_check();
+                    }
+                    TIMER_GOOGLE_SCAN => {
+                        if a.google.as_ref().is_none_or(|g| !g.alive()) {
+                            a.google_check();
+                        }
+                    }
                     TIMER_TOASTS => {
                         if a.toasts.as_ref().is_some_and(|t| !crate::toasts::host_alive(t.pid)) {
                             log::info!("notificações: o processo dos balões mudou; observando de novo");
@@ -4125,6 +4176,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_CLIPBOARDUPDATE => {
                 a.on_clipboard();
+                LRESULT(0)
+            }
+            m if m == crate::googlebar::WM_APP_GOOGLE => {
+                // Escondida pelo X: espera um instante (se o app estiver saindo, não reabre).
+                let ms = if wp.0 as u32 == EVENT_OBJECT_HIDE { 500 } else { 150 };
+                let _ = SetTimer(Some(hwnd), TIMER_GOOGLE, ms, None);
                 LRESULT(0)
             }
             m if m == crate::toasts::WM_APP_TOAST => {

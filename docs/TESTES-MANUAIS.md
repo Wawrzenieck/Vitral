@@ -110,3 +110,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] O botão de apps pode ser arrastado para outro lugar do dock e fica lá; arrastar para fora não o remove.
 - [ ] Casinha da barra de cima: 1º clique minimiza todas as janelas e mostra a área de trabalho;
       2º clique traz todas de volta, a que estava na frente continua na frente.
+
+## App do Google fixo
+- [ ] Barra de cima → menu → Janelas → "App do Google fixo no centro" está marcado.
+- [ ] A janela do app do Google fica no centro exato da tela, na altura escolhida (topo em `google_topo` no config.ini).
+- [ ] Arrastar a janela para outro lugar: ao soltar, ela volta para o centro.
+- [ ] Apertar o X do app: em menos de 1 s ele reaparece na tela inicial, no mesmo lugar.
+- [ ] Desmarcar a opção: o X volta a mandar o app para a bandeja.

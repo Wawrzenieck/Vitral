@@ -626,4 +626,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("{} fixado no dock.", "{} pinned to the dock.", "{} fijado en el dock.", "{} 已固定到程序坞。"),
     ("Fixado no topo da grade.", "Pinned to the top of the grid.", "Fijado arriba en la cuadrícula.", "已固定到网格顶部。"),
     ("Tirado dos fixados.", "Unpinned.", "Quitado de los fijados.", "已取消固定。"),
+    ("App do Google fixo no centro (o X volta à tela inicial)", "Google app pinned to the center (X goes back to its home)", "App de Google fijo en el centro (la X vuelve al inicio)", "Google 应用固定在中央（X 返回首页）"),
 ];

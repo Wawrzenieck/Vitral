@@ -2011,6 +2011,7 @@ impl TopBar {
         const C_PHONE: usize = 68;
         const C_DEV: usize = 70;
         const C_INFO_LEFT: usize = 71;
+        const C_GOOGLE: usize = 74;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -2065,6 +2066,10 @@ impl TopBar {
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, &crate::text::tw("Atalhos Win+Alt: organizar janelas e F1–F9 para ir às áreas"));
                 let on = settings.get_bool("minimizar_no_dock", true);
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MINDOCK, &crate::text::tw("Minimizar voando para o ícone do dock"));
+                let on = settings.get_bool("google_fixo", false);
+                if on || crate::googlebar::find().is_some() {
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_GOOGLE, &crate::text::tw("App do Google fixo no centro (o X volta à tela inicial)"));
+                }
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 if let Some((key, name)) = &fg_app {
                     let on = self.rule_keys.contains(key);
@@ -2254,6 +2259,12 @@ impl TopBar {
             C_RULE => return Request::RuleToggle(fg),
             C_RULES_CLEAR => return Request::ClearRules,
             C_TASKVIEW => vitral_shell::vdesk::open_task_view(),
+            C_GOOGLE => {
+                let on = !settings.get_bool("google_fixo", false);
+                settings.set_bool("google_fixo", on);
+                let _ = settings.save();
+                return Request::WindowKeys;
+            }
             C_ALTTAB | C_TILE | C_MINDOCK => {
                 let key = match cmd {
                     C_ALTTAB => "alt_tab_vitral",

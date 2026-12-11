@@ -18,6 +18,7 @@ mod phone;
 mod draw;
 mod glasswin;
 mod game_overlay;
+mod googlebar;
 mod island;
 mod launcher;
 mod menu;
