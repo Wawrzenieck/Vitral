@@ -584,6 +584,21 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if app.safe_mode {
             app.quality = Quality::Economia;
         }
+        // Aviso de atualização: a Loja ou o winget trocaram a versão desde a última abertura.
+        // (O Vitral não consulta a internet para isso.)
+        if !tests && app.opts.demo.is_none() {
+            let now_v = env!("CARGO_PKG_VERSION");
+            let prev = app.settings.get("versao").map(String::from);
+            if prev.as_deref() != Some(now_v) {
+                if let Some(p) = prev {
+                    log::info!("Vitral atualizado: {p} → {now_v}");
+                    let text = crate::text::trf("Atualizado para a versão {}", now_v);
+                    app.island.show_popup(Popup::Agent { name: "Vitral".into(), working: false, text }, Instant::now());
+                }
+                app.settings.set("versao", now_v);
+                app.save_settings();
+            }
+        }
         // Barra de tarefas: escondida só se o usuário pediu (e nunca no modo de segurança ou em testes).
         let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", true);
         if want_hidden {

@@ -542,4 +542,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Posição da ilha", "Island position", "Posición de la isla", "灵动岛位置"),
     ("No meio do topo, nos cantos ou nas laterais da tela.", "Top center, the corners or the sides of the screen.", "En el centro superior, en las esquinas o a los lados.", "顶部中间、角落或屏幕两侧。"),
     ("Abrir a pasta dos temas…", "Open the themes folder…", "Abrir la carpeta de temas…", "打开主题文件夹…"),
+    ("Monitor {}", "Monitor {}", "Monitor {}", "显示器 {}"),
+    ("Teclado: {}", "Keyboard: {}", "Teclado: {}", "键盘：{}"),
+    ("Atualizado para a versão {}", "Updated to version {}", "Actualizado a la versión {}", "已更新到版本 {}"),
 ];

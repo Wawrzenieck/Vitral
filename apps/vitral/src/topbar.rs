@@ -1616,7 +1616,7 @@ impl TopBar {
                     Hit::Net => Some("Rede".into()),
                     Hit::Volume => Some("Volume".into()),
                     Hit::Battery => Some("Bateria".into()),
-                    Hit::Lang => self.lang.as_ref().map(|(l, _)| format!("Teclado: {l}")),
+                    Hit::Lang => self.lang.as_ref().map(|(l, _)| crate::text::trf("Teclado: {}", l)),
                     Hit::Weather => Some("Clima e calendário".into()),
                     Hit::Focus => Some("Foco e produtividade".into()),
                     Hit::Dev => Some("Servidores de desenvolvimento".into()),

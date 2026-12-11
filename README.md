@@ -139,6 +139,12 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 
 - **Dock em qualquer borda** (embaixo, em cima, à esquerda, à direita) e **estilo barra** ocupando a borda toda:
   botão direito no dock → "Posição na tela".
+- **Arrastar para o dock**: solte atalhos, programas, pastas ou arquivos do Explorador ou da área de trabalho
+  num espaço do dock para fixar. Soltos em cima de um app, abrem com ele; em cima de uma pasta fixada, são
+  copiados para ela (com "Desfazer" do Windows).
+- **Dock em outro monitor**: botão direito no dock → "Posição na tela" → Monitor 1, 2, 3…
+- **Aviso de atualização**: quando a Loja ou o winget atualizam o Vitral, a ilha avisa a versão nova
+  (sem consultar a internet).
 - **Pilhas de pastas**: "Fixar uma pasta (pilha de arquivos)…" mostra os arquivos mais recentes num menu.
 - **Perfis do dock** (3 conjuntos de apps fixados) e **perfis do navegador** (Chrome, Edge, Brave, Vivaldi, Firefox):
   abrir ou fixar um perfil específico.

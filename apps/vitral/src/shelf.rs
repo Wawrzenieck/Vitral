@@ -4,6 +4,7 @@
 //! As imagens copiadas ficam numa pasta temporária, não na memória: um print de 2560×1080 ocupa
 //! 11 MB. A pasta é limpa ao abrir e ao fechar o Vitral, e guarda no máximo `MAX_IMAGES`.
 
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HGLOBAL, HWND};
@@ -78,6 +79,35 @@ pub fn dropped(wp: usize) -> Vec<PathBuf> {
         DragFinish(h);
     }
     out
+}
+
+/// Arquivos soltos e o ponto (pixels, relativo à janela) onde foram soltos.
+pub fn dropped_at(wp: usize) -> (Vec<PathBuf>, (i32, i32)) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = DragQueryPoint(HDROP(wp as *mut _), &mut p);
+    }
+    (dropped(wp), (p.x, p.y))
+}
+
+/// Copia arquivos para uma pasta, com a janela de progresso do Windows e "Desfazer".
+pub fn copy_into(files: &[PathBuf], dir: &Path) -> bool {
+    let mut from: Vec<u16> = Vec::new();
+    for f in files {
+        from.extend(f.as_os_str().encode_wide());
+        from.push(0);
+    }
+    from.push(0);
+    let mut to: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    to.extend([0, 0]);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_COPY,
+        pFrom: PCWSTR(from.as_ptr()),
+        pTo: PCWSTR(to.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO.0 as u16) | (FOF_RENAMEONCOLLISION.0 as u16),
+        ..Default::default()
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 
 /// Deixa a janela receber arquivos soltos, mesmo que um programa com mais permissão esteja aberto.

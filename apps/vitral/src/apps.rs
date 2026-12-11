@@ -668,6 +668,19 @@ pub fn launch(target: &str) {
     }
 }
 
+/// Abre arquivos com um programa (arquivo solto em cima do app no dock).
+pub fn open_with(program: &str, files: &[std::path::PathBuf]) {
+    let args: Vec<String> = files.iter().map(|f| format!("\"{}\"", f.display())).collect();
+    let args = HSTRING::from(args.join(" "));
+    log::info!("dock: abrindo {} arquivo(s) com {program}", files.len());
+    unsafe {
+        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(program), &args, PCWSTR::null(), SW_SHOWNORMAL);
+        if (r.0 as isize) <= 32 {
+            log::warn!("dock: o Windows não abriu os arquivos com {program} (código {})", r.0 as isize);
+        }
+    }
+}
+
 /// Dá para abrir como administrador? (Apps da loja não aceitam.)
 pub fn can_run_as_admin(target: &str) -> bool {
     let t = target.to_ascii_lowercase();

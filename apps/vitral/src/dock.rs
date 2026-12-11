@@ -386,6 +386,12 @@ impl Dock {
     }
 
     pub fn create(hinst: HINSTANCE, hmon: HMONITOR, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
+        // Monitor escolhido para o dock (1, 2, …); sem escolha, o mesmo da ilha.
+        let hmon = settings
+            .get("dock_monitor")
+            .and_then(|v| v.parse::<usize>().ok())
+            .and_then(|i| sys::monitors().get(i.wrapping_sub(1)).copied())
+            .unwrap_or(hmon);
         unsafe {
             let m = sys::monitor_info(hmon).rcMonitor;
             let hwnd = CreateWindowExW(
@@ -405,6 +411,8 @@ impl Dock {
             if !prints {
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
+            // Arquivos, atalhos e pastas arrastados do Explorador ou da área de trabalho.
+            crate::shelf::accept_drops(hwnd);
             let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
@@ -568,6 +576,25 @@ impl Dock {
         }
         self.win_rect = RECT::default();
         self.place();
+        self.refresh_edges();
+        self.update_appbar();
+        self.place();
+        self.dirty = true;
+    }
+
+    /// Muda o monitor "de casa" do dock.
+    fn set_home(&mut self, mon: HMONITOR) {
+        if mon == self.home && !self.visiting {
+            return;
+        }
+        if self.appbar {
+            let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+            crate::tray::appbar_msg(ABM_REMOVE, &mut abd);
+            self.appbar = false;
+            self.reserved = 0;
+        }
+        self.home = mon;
+        self.move_to(mon);
         self.refresh_edges();
         self.update_appbar();
         self.place();
@@ -921,6 +948,58 @@ impl Dock {
             }
         }
         self.dirty = true;
+    }
+
+    /// Arquivos soltos no dock: em cima de um app, abre com ele; em cima de uma pasta
+    /// fixada, copia para ela; no resto do dock, fixa cada um (atalho, programa, pasta ou arquivo).
+    fn drop_files(&mut self, files: Vec<std::path::PathBuf>, on: Option<usize>, settings: &mut Settings) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(it) = on.and_then(|i| self.items.get(i)) {
+            let target = std::path::Path::new(&it.app.launch);
+            if !it.app.launch.contains('?') && target.is_dir() {
+                log::info!("dock: copiando {} arquivo(s) para a pasta {}", files.len(), it.app.name);
+                crate::shelf::copy_into(&files, target);
+                return;
+            }
+            let launchers = files.iter().all(|f| {
+                let e = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                e == "lnk" || e == "exe" || f.is_dir()
+            });
+            let program = it.app.exe.as_deref().filter(|e| e.ends_with(".exe") && std::path::Path::new(e).exists()).map(String::from);
+            if let (Some(program), false) = (program, launchers) {
+                crate::apps::open_with(&program, &files);
+                return;
+            }
+        }
+        let mut at = on.filter(|i| *i < self.pinned_count()).unwrap_or(self.pinned_count());
+        let mut added = 0;
+        for f in files {
+            let launch = f.to_string_lossy().to_string();
+            if self.items.iter().any(|it| it.pinned && it.app.launch.eq_ignore_ascii_case(&launch)) {
+                continue;
+            }
+            // Se o app já está aberto (sem fixar), fixa o item existente em vez de duplicar.
+            let app = AppRef::from_launch(&launch);
+            if let Some(j) = self.items.iter().position(|it| !it.pinned && it.app.exe.is_some() && it.app.exe == app.exe) {
+                let mut x = self.items.remove(j);
+                x.pinned = true;
+                x.app = app;
+                self.items.insert(at.min(self.items.len()), x);
+            } else {
+                let mut x = Item::new(app, true, self.ic(), false);
+                x.appear.target = 1.0;
+                self.items.insert(at, x);
+            }
+            log::info!("dock: fixado ao soltar {launch}");
+            at += 1;
+            added += 1;
+        }
+        if added > 0 {
+            self.save_pins(settings);
+            self.dirty = true;
+        }
     }
 
     fn save_pins(&self, settings: &mut Settings) {
@@ -1766,6 +1845,12 @@ impl Dock {
         let mut req = Request::None;
         let r = match msg {
             WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            0x0233 /* WM_DROPFILES */ => {
+                let (files, (px, py)) = crate::shelf::dropped_at(wp.0);
+                let (x, y) = map.to_logical(px as f32 / s, py as f32 / s);
+                self.drop_files(files, self.hit(x, y), settings);
+                Some(LRESULT(0))
+            }
             WM_MOUSEMOVE => {
                 if self.hide.value > 0.98 && self.mouse.is_none() && self.dragging.is_none() {
                     // Escondido: só aparece se o mouse ficar encostado na borda um instante.
@@ -2127,6 +2212,7 @@ impl Dock {
         const C_FOLDER: usize = 5;
         const C_EDGE: usize = 40;
         const C_BAR: usize = 45;
+        const C_MON: usize = 80;
         const C_ICON: usize = 6;
         const C_ICON_RESET: usize = 7;
         const C_PACK_NONE: usize = 50;
@@ -2221,6 +2307,16 @@ impl Dock {
                 }
                 let _ = AppendMenuW(edge, MF_SEPARATOR, 0, PCWSTR::null());
                 let _ = AppendMenuW(edge, check(self.full_bar), C_BAR, &crate::text::tw("Estilo barra (ocupa a borda toda)"));
+                let mons = sys::monitors();
+                if mons.len() > 1 {
+                    let _ = AppendMenuW(edge, MF_SEPARATOR, 0, PCWSTR::null());
+                    for (k, h) in mons.iter().enumerate().take(8) {
+                        let m = sys::monitor_info(*h).rcMonitor;
+                        let label = crate::text::trf("Monitor {}", &(k + 1).to_string()) + &format!(" ({}×{})", m.right - m.left, m.bottom - m.top);
+                        let flag = if *h == self.home { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                        let _ = AppendMenuW(edge, flag, C_MON + k, &windows_core::HSTRING::from(label));
+                    }
+                }
                 let _ = AppendMenuW(menu, MF_POPUP, edge.0 as usize, &crate::text::tw("Posição na tela"));
             }
             if let Ok(pm) = CreatePopupMenu() {
@@ -2369,6 +2465,14 @@ impl Dock {
             C_FOLDER => {
                 if let Some(i) = it {
                     apps::show_in_folder(&self.items[i].app.launch);
+                }
+            }
+            c if (C_MON..C_MON + 8).contains(&c) => {
+                if let Some(h) = sys::monitors().get(c - C_MON).copied() {
+                    log::info!("dock: monitor {}", c - C_MON + 1);
+                    settings.set("dock_monitor", &(c - C_MON + 1).to_string());
+                    let _ = settings.save();
+                    self.set_home(h);
                 }
             }
             c if (C_EDGE..C_EDGE + 4).contains(&c) => {
