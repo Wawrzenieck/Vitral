@@ -140,3 +140,9 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Clicar no clima abre um painel só de clima: agora, máxima/mínima, chance de chuva e os próximos dias.
 - [ ] Engrenagem do painel: troca a cidade e liga/desliga o clima, sem mexer no link da agenda.
 - [ ] Clicar na data e hora abre o calendário e a agenda, sem o clima repetido.
+
+## Minimizar e restaurar pelo dock
+- [ ] Minimizar uma janela: ela voa até o ícone dela no dock, uma imagem só (sem uma segunda cópia atrasada).
+- [ ] Restaurar (clique no ícone): a janela volta do ícone, sem nada voando no sentido contrário.
+- [ ] Durante a animação os ícones do dock não encolhem e crescem de novo.
+- [ ] Sair da tela cheia várias vezes seguidas: o Vitral não fecha sozinho.

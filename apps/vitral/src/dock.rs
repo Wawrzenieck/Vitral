@@ -1390,7 +1390,8 @@ impl Dock {
         let to_px = |(x, y, w, h): (f32, f32, f32, f32)| -> (i32, i32, i32, i32) {
             let (l, t) = ((x * s).floor() as i32, (y * s).floor() as i32);
             let (r, b) = (((x + w) * s).ceil() as i32, ((y + h) * s).ceil() as i32);
-            (l.clamp(0, wpx), t.clamp(0, hpx), (r - l).clamp(1, wpx), (b - t).clamp(1, hpx))
+            // Janela ainda sem tamanho (trocando de monitor/saindo da tela cheia): nunca pânico.
+            (l.clamp(0, wpx), t.clamp(0, hpx), (r - l).clamp(1, wpx.max(1)), (b - t).clamp(1, hpx.max(1)))
         };
         let key = to_px(m.rect(u, v, w, h));
         let band = band.map(|b| to_px(m.rect(b.0, b.1, b.2, b.3))).unwrap_or((0, 0, 0, 0));
@@ -2180,11 +2181,13 @@ impl Dock {
                     if let Some(rc) = self.icon_rect_for(info.hwnd) {
                         let h = info.hwnd;
                         info.rc = rc;
-                        // Pedido feito antes de minimizar (a janela ainda não está minimizada): voa até o ícone.
+                        // Com a animação do Windows ligada, ela mesma faz o voo (ida e volta) até o ícone.
+                        // O Windows pergunta já no estado novo: minimizada = indo para o dock (o efeito voa
+                        // do lugar dela até o ícone); não minimizada = voltando (o próprio Windows anima a
+                        // volta a partir do ícone, e o efeito não pode voar na direção contrária).
                         unsafe {
-                            if !crate::appearance::reduced_motion() && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
-                                let mut from = RECT::default();
-                                if GetWindowRect(h, &mut from).is_ok() {
+                            if !crate::appearance::reduced_motion() && IsIconic(h).as_bool() && !crate::minfx::native_animation() {
+                                if let Some(from) = crate::minfx::restored_rect(h) {
                                     crate::minfx::play(h, from, rc);
                                 }
                             }
