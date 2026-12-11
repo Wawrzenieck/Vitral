@@ -319,7 +319,10 @@ fn claude(home: &Path, online: bool) -> Usage {
     }
     let now = now_unix();
     if let Some((t, u)) = LAST.lock().unwrap().as_ref() {
-        if now - t < CLAUDE_EVERY {
+        // Sem login válido não há consulta na internet: relê o arquivo logo, porque o
+        // Claude Code pode renovar o login a qualquer momento.
+        let every = if matches!(u.status, Status::Ok | Status::Offline) { CLAUDE_EVERY } else { 10 };
+        if now - t < every {
             return u.clone();
         }
     }
@@ -367,6 +370,20 @@ fn claude(home: &Path, online: bool) -> Usage {
     };
     *LAST.lock().unwrap() = Some((now, u.clone()));
     u
+}
+
+/// O Claude Code de terminal (`claude`), se estiver instalado.
+pub fn claude_cli() -> Option<PathBuf> {
+    if let Some(p) = home().map(|h| h.join(".local").join("bin").join("claude.exe")).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).flat_map(|d| [d.join("claude.exe"), d.join("claude.cmd")]).find(|p| p.is_file())
+}
+
+/// Pasta do usuário (onde o Claude Code é aberto para renovar o login).
+pub fn home_dir() -> Option<PathBuf> {
+    home()
 }
 
 fn capitalize(p: &str) -> String {

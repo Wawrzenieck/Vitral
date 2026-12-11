@@ -492,7 +492,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
 
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
         app.island.open_on_click_only = app.settings.get("abrir_com") == Some("clique");
-        app.island.notch = app.settings.get("formato") == Some("notch");
+        // Notch (colada no topo) é o padrão; a ilha flutuante é a opção.
+        app.island.notch = app.settings.get("formato") != Some("ilha");
         app.island.pos = island::Pos::from_key(app.settings.get("ilha_posicao"));
         if app.island.pos != island::Pos::Center {
             app.reposition();
@@ -2641,8 +2642,8 @@ impl App {
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Qualidade do vidro"));
             let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
             if let Ok(shape) = CreatePopupMenu() {
-                let _ = AppendMenuW(shape, check(!self.island.notch), CMD_SHAPE_ISLAND, &crate::text::tw("Ilha flutuante"));
                 let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, &crate::text::tw("Notch (colada no topo da tela)"));
+                let _ = AppendMenuW(shape, check(!self.island.notch), CMD_SHAPE_ISLAND, &crate::text::tw("Ilha flutuante (opcional)"));
                 let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, &crate::text::tw("Formato"));
             }
             if let Ok(tm) = CreatePopupMenu() {

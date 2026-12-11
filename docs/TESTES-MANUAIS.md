@@ -33,7 +33,8 @@ Abrir o Vitral:
       dos idiomas. Escolha outro e digite algo no Bloco de Notas para conferir. *(Claude conferiu em 11/12)*
 - [ ] Botão direito na barra → "Mostrar uso de CPU, memória e rede": aparecem CPU, RAM, ↓ e ↑.
       Baixe algo e veja a velocidade subir.
-- [x] Clique na lupa (canto esquerdo): abre o Iniciar do Vitral. Botão direito na lupa: menu do sistema. *(Claude conferiu em 11/12)*
+- [ ] Clique na casinha (primeiro botão à esquerda): aparece a área de trabalho. Clique de novo: as janelas voltam.
+- [x] Clique na lupa: abre o Iniciar do Vitral. Botão direito na lupa: menu do sistema. *(Claude conferiu em 11/12)*
 - [x] Clique no Wi-Fi: só conexões (Wi-Fi, Bluetooth, Projetar, Modo avião, Ponto de acesso, VPN).
       Clique no som: só som. Clique na bateria: bateria e brilho. *(Claude conferiu em 11/12)*
 - [ ] O "</> 2" dos servidores locais não aparece mais. Botão direito na barra →
@@ -44,6 +45,10 @@ Abrir o Vitral:
 - [x] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
       Clique no clima e nas IAs: o painel abre alinhado à esquerda, embaixo do botão.
       Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo. *(Claude conferiu em 11/12)*
+- [ ] As IAs na barra e no painel mostram o ícone de cada uma (Codex, Claude, Gemini).
+- [ ] Painel das IAs → "Conectar o Claude": abre o Claude Code numa janela preta. Espere carregar, feche,
+      e em até 10 s o Claude aparece com os números. (Se pedir login, entre com a sua conta.)
+- [ ] Botão direito na ilha → Formato: "Notch" vem primeiro e marcado; "Ilha flutuante (opcional)" é a outra.
 - [x] Clique em "IAs": cartões com o selo de cada IA, a porcentagem e a barra. O alfinete fixa na barra, o X oculta. *(Claude conferiu em 11/12)*
 
 ## Ilha

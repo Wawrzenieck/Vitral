@@ -107,7 +107,7 @@ const PAGES: [Page; 10] = [
         "Música, avisos e o que aparece no topo.",
         &[
             Row(Action::Size, "Tamanho", "Ajusta a escala da ilha em relação ao monitor."),
-            Row(Action::Shape, "Formato", "Flutuante ou encostada na borda superior."),
+            Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
             Row(Action::IslandOpen, "Abrir a ilha", "Escolha entre passar o mouse e clicar."),
             Row(

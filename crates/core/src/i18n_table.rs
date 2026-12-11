@@ -575,4 +575,12 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Todoist: Configurações → Integrações → Calendário (iCal).", "Todoist: Settings → Integrations → Calendar (iCal).", "Todoist: Configuración → Integraciones → Calendario (iCal).", "Todoist：设置 → 集成 → 日历 (iCal)。"),
     ("Google: Configurações da agenda → endereço secreto iCal.", "Google: Calendar settings → secret iCal address.", "Google: Configuración del calendario → dirección secreta iCal.", "Google：日历设置 → iCal 格式的私密地址。"),
     ("Vários links: separe com espaço.", "Several links: separate with spaces.", "Varios enlaces: sepáralos con espacios.", "多个链接：用空格分隔。"),
+    ("Mostrar a área de trabalho", "Show desktop", "Mostrar el escritorio", "显示桌面"),
+    ("Sem login do Claude Code neste PC.", "No Claude Code login on this PC.", "No hay sesión de Claude Code en este PC.", "此电脑上没有 Claude Code 登录。"),
+    ("Consulta o uso na internet com o login do Claude Code.", "Checks usage online with the Claude Code login.", "Consulta el uso en internet con la sesión de Claude Code.", "使用 Claude Code 登录在线查询用量。"),
+    ("Login do Claude Code vencido.", "Claude Code login expired.", "La sesión de Claude Code caducó.", "Claude Code 登录已过期。"),
+    ("Ligar a consulta", "Turn on checking", "Activar la consulta", "开启查询"),
+    ("Conectar o Claude", "Connect Claude", "Conectar Claude", "连接 Claude"),
+    ("Ilha flutuante (opcional)", "Floating island (optional)", "Isla flotante (opcional)", "浮动岛（可选）"),
+    ("Notch colado no topo (padrão) ou ilha flutuante.", "Notch at the top edge (default) or floating island.", "Notch pegado arriba (predeterminado) o isla flotante.", "贴顶刘海（默认）或浮动岛。"),
 ];

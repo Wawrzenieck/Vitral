@@ -47,6 +47,8 @@ const TIP_DELAY: Duration = Duration::from_millis(550);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Start,
+    /// Casinha: mostra a área de trabalho.
+    Desktop,
     Lang,
     Desk(usize),
     Tray(usize),
@@ -120,6 +122,8 @@ struct PanelData {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PHit {
+    /// Conectar o Claude (ligar a consulta ou abrir o Claude Code para renovar o login).
+    AiConnect,
     Wifi,
     Bluetooth,
     Mute,
@@ -294,6 +298,10 @@ pub struct TopBar {
     /// Uso das IAs (Codex, Claude, Gemini): lido num thread à parte a cada minuto.
     ai_on: bool,
     ai: Arc<Mutex<Vec<vitral_productivity::aiusage::Usage>>>,
+    /// Apps de cada IA neste PC (nome curto, o que abrir), achados uma vez fora da interface.
+    ai_apps: Arc<Mutex<Option<Vec<(&'static str, String)>>>>,
+    /// Ícones desses apps (carregados uma vez).
+    ai_icons: Option<Vec<(&'static str, windows::Win32::Graphics::Direct2D::ID2D1Bitmap1)>>,
     ai_at: Option<Instant>,
     /// Consultar o uso do Claude no servidor da Anthropic (usa a internet; desligado por padrão).
     ai_claude: bool,
@@ -428,6 +436,8 @@ impl TopBar {
             stats_on: settings.get_bool("barra_cpu_memoria", false),
             ai_on: settings.get_bool("uso_ias", true),
             ai: Arc::new(Mutex::new(Vec::new())),
+            ai_apps: Arc::new(Mutex::new(None)),
+            ai_icons: None,
             ai_at: None,
             ai_claude: settings.get_bool("uso_claude_online", false),
             search_key: "",
@@ -687,14 +697,14 @@ impl TopBar {
     }
 
     /// Os limites que vão para a barra: fixados primeiro, depois os mais urgentes.
-    fn ai_chips(&self) -> Vec<(String, f32)> {
+    fn ai_chips(&self) -> Vec<(String, f32, &'static str)> {
         let now = unix_now();
         let list = self.ai.lock().unwrap();
         let mut m: Vec<_> = vitral_productivity::aiusage::metrics(&list, now).into_iter().filter(|m| !self.ai_hidden.contains(&m.key)).collect();
         m.sort_by_key(|x| self.ai_pinned.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
         let pinned = m.iter().filter(|x| self.ai_pinned.contains(&x.key)).count();
         m.truncate(self.ai_count.max(pinned));
-        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, vitral_core::i18n::tr(&format!("ia:{}", x.tag)).trim_start_matches("ia:"), x.used(now)), x.used(now))).collect()
+        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, vitral_core::i18n::tr(&format!("ia:{}", x.tag)).trim_start_matches("ia:"), x.used(now)), x.used(now), x.short)).collect()
     }
 
     /// A saída de som mudou: o painel relê saídas e programas.
@@ -809,11 +819,18 @@ impl TopBar {
         }
         self.ai_at = Some(Instant::now());
         let ai = self.ai.clone();
+        let ai_apps = self.ai_apps.clone();
         let notify = self.notify.0 as isize;
         let claude = self.ai_claude;
         let _ = std::thread::Builder::new().name("uso-ias".into()).stack_size(256 * 1024).spawn(move || {
             let v = vitral_productivity::aiusage::read_all(claude);
-            let changed = {
+            // Primeira vez: acha o app de cada IA (para o ícone).
+            let found_apps = ai_apps.lock().unwrap().is_none() && {
+                let list = find_ai_apps();
+                *ai_apps.lock().unwrap() = Some(list);
+                true
+            };
+            let changed = found_apps || {
                 let mut g = ai.lock().unwrap();
                 let c = *g != v;
                 *g = v;
@@ -892,8 +909,27 @@ impl TopBar {
 
     // ---------- desenho ----------
 
+    /// Carrega os ícones das IAs (uma vez, depois que os apps foram achados).
+    fn ensure_ai_icons(&mut self, gpu: &Gpu) {
+        if self.ai_icons.is_some() {
+            return;
+        }
+        let Some(list) = self.ai_apps.lock().unwrap().clone() else { return };
+        let px = (32.0 * self.scale).round() as u32;
+        let icons: Vec<_> = list
+            .into_iter()
+            .filter_map(|(short, launch)| crate::apps::load_icon(gpu, &crate::apps::AppRef::from_launch(&launch), px).map(|b| (short, b)))
+            .collect();
+        log::info!("barra: ícones das IAs: {}", icons.iter().map(|i| i.0).collect::<Vec<_>>().join(", "));
+        self.ai_icons = Some(icons);
+    }
+
     pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, mut tray: Option<&mut Tray>, prod: Option<&Prod>) -> windows_core::Result<()> {
         let now = Instant::now();
+        if self.ai_on {
+            self.ensure_ai_icons(gpu);
+        }
+        let ai_icons = self.ai_icons.clone().unwrap_or_default();
         let t = now_local();
         self.minute = t.wMinute;
         if let Some(tr) = tray.as_deref_mut() {
@@ -935,8 +971,15 @@ impl TopBar {
         };
         let clock_w = measure(&self.win.fonts.body_right, &clock) + 18.0;
         let mut overflow = Vec::new();
-        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on {
-            self.ai_chips().into_iter().map(|(l, u)| { let w = measure(&self.win.fonts.body, &l) + 24.0; (l, u, w) }).collect()
+        let ai_chips: Vec<(String, f32, f32, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>)> = if self.ai_on {
+            self.ai_chips()
+                .into_iter()
+                .map(|(l, u, short)| {
+                    let icon = ai_icons.iter().find(|i| i.0 == short).map(|i| i.1.clone());
+                    let w = measure(&self.win.fonts.body, &l) + if icon.is_some() { 31.0 } else { 24.0 };
+                    (l, u, w, icon)
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -1072,12 +1115,26 @@ impl TopBar {
                         text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
                     }
                     Info::AiChip(i) => {
-                        let (label, used, _) = &ai_chips[i];
+                        let (label, used, _, icon) = &ai_chips[i];
                         let col = ai_color(*used);
-                        c.color(col.0, col.1, col.2, 0.95);
-                        c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
-                        c.white(0.92);
-                        text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, r.right - r.left - 19.0, bh)));
+                        if let Some(b) = icon {
+                            // Ícone da IA, com uma bolinha na cor do uso (verde, amarelo, vermelho).
+                            let ir = rect(r.left + 6.0, cy - 8.0, 16.0, 16.0);
+                            unsafe {
+                                c.d2d.DrawBitmap(b, Some(&sr(c, ir)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                            }
+                            c.color(0.0, 0.0, 0.0, 0.7);
+                            c.fill_round(sr(c, rect(r.left + 16.0, cy + 2.0, 9.0, 9.0)), c.s(4.5));
+                            c.color(col.0, col.1, col.2, 1.0);
+                            c.fill_round(sr(c, rect(r.left + 17.0, cy + 3.0, 7.0, 7.0)), c.s(3.5));
+                            c.white(0.92);
+                            text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 26.0, 0.0, r.right - r.left - 26.0, bh)));
+                        } else {
+                            c.color(col.0, col.1, col.2, 0.95);
+                            c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
+                            c.white(0.92);
+                            text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, r.right - r.left - 19.0, bh)));
+                        }
                     }
                     Info::Stats => {
                         if let Some(t) = &stats_txt {
@@ -1091,6 +1148,13 @@ impl TopBar {
             let mut x = 8.0;
             // Lupa: o menu Iniciar do Vitral (busca, apps mais usados e energia).
             // Botão direito: menu do sistema.
+            // Casinha (primeiro): vai direto para a área de trabalho (clique de novo para voltar às janelas).
+            let r = rect(x, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Desktop);
+            c.white(0.92);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E80F}", sr(c, rect(x, 0.0, 30.0, bh)));
+            hits.push((Hit::Desktop, r));
+            x += 32.0;
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Start);
             c.white(0.92);
@@ -1343,6 +1407,10 @@ impl TopBar {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Tray(i)).map(|(_, r)| *r);
                 tr.icons.get(i).filter(|ic| !ic.tip.is_empty()).zip(r).map(|(ic, r)| (ic.tip.clone(), r))
             }
+            (Some((Hit::Desktop, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
+                let r = self.hits.iter().find(|(h, _)| *h == Hit::Desktop).map(|(_, r)| *r);
+                r.map(|r| (vitral_core::i18n::tr("Mostrar a área de trabalho").into_owned(), r))
+            }
             _ => None,
         };
         let Some((text, r)) = want else {
@@ -1478,6 +1546,10 @@ impl TopBar {
     }
 
     fn draw_panel(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, prod: Option<&Prod>) -> windows_core::Result<()> {
+        if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Ai) {
+            self.ensure_ai_icons(gpu);
+        }
+        let ai_icons = self.ai_icons.clone().unwrap_or_default();
         let weather_on = self.weather_on;
         let ai = self.ai.lock().unwrap().clone();
         let dev = self.dev.lock().unwrap().clone();
@@ -1511,7 +1583,7 @@ impl TopBar {
             PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net, bt_denied),
             PanelKind::Sound => ch = draw_sound(c, pw, &mut hits, hover, vol, audio),
             PanelKind::Power => ch = draw_power(c, pw, &mut hits, hover, bat, bright),
-            PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys),
+            PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys, &ai_icons),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
                 let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
@@ -1635,6 +1707,7 @@ impl TopBar {
     fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
         match h {
         Hit::Start => return Request::Start,
+        Hit::Desktop => sys::toggle_desktop(),
         Hit::Desk(i) => {
             if let Some((_, cur)) = self.desks {
                 vitral_shell::vdesk::switch(i as i32 - cur as i32);
@@ -2344,6 +2417,26 @@ impl TopBar {
                             save_list(settings, "ias_ocultas", &self.ai_hidden);
                         }
                     }
+                    Some(PHit::AiConnect) => {
+                        use vitral_productivity::aiusage::{self, Status};
+                        let st = self.ai.lock().unwrap().iter().find(|u| u.provider == "Claude").map(|u| u.status);
+                        if st == Some(Status::NeedsPermission) {
+                            // A pessoa pediu: liga a consulta do uso na internet (com o login do Claude Code).
+                            self.ai_claude = true;
+                            settings.set_bool("uso_claude_online", true);
+                            log::info!("ias: consulta do Claude ligada pelo painel");
+                        } else if let Some(cli) = aiusage::claude_cli() {
+                            // O próprio Claude Code renova o login (o Vitral nunca mexe no login).
+                            log::info!("ias: abrindo o Claude Code para renovar o login");
+                            let dir = aiusage::home_dir().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+                            unsafe {
+                                ShellExecuteW(None, w!("open"), &HSTRING::from(cli.as_os_str()), None, &dir, SW_SHOWNORMAL);
+                            }
+                        } else {
+                            open_uri("https://claude.com/claude-code");
+                        }
+                        self.ai_at = None;
+                    }
                     Some(PHit::AiUnhide) => {
                         self.ai_hidden.clear();
                         save_list(settings, "ias_ocultas", &self.ai_hidden);
@@ -2519,7 +2612,7 @@ fn bar_edges(width: f32) -> (f32, f32) {
 
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Desktop | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock => 3,
         Hit::Weather | Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,
@@ -2871,7 +2964,18 @@ fn draw_dev(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
 /// Painel do uso das IAs: limites do mais urgente para o menos, com previsão no ritmo atual.
 /// Devolve a altura do conteúdo e as chaves dos limites mostrados (para Fixar/Ocultar).
 #[allow(clippy::too_many_arguments)]
-fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &[vitral_productivity::aiusage::Usage], pinned: &[String], hidden: &[String], keys: &mut Vec<String>) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn draw_ai(
+    c: &Ctx,
+    pw: f32,
+    hits: &mut Vec<(PHit, D2D_RECT_F)>,
+    hover: Option<PHit>,
+    v: &[vitral_productivity::aiusage::Usage],
+    pinned: &[String],
+    hidden: &[String],
+    keys: &mut Vec<String>,
+    icons: &[(&'static str, windows::Win32::Graphics::Direct2D::ID2D1Bitmap1)],
+) -> f32 {
     use vitral_productivity::aiusage::Status;
     let pad = 14.0;
     let w = pw - pad * 2.0;
@@ -2887,8 +2991,14 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         text::draw(c.d2d, &c.fonts.small, c.brush, "Lendo…", sr(c, rect(pad + 2.0, y, w, 16.0)));
         return y + 30.0;
     }
-    // Selo redondo com a inicial da IA, na cor dela.
+    // Ícone do app da IA; sem o app neste PC, um selo redondo com a inicial, na cor dela.
     let badge = |x: f32, y: f32, name: &str| {
+        if let Some((_, bmp)) = icons.iter().find(|i| i.0 == ai_short(name)) {
+            unsafe {
+                c.d2d.DrawBitmap(bmp, Some(&sr(c, rect(x, y, 30.0, 30.0))), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            }
+            return;
+        }
         let (r, g, b) = ai_brand(name);
         c.color(r, g, b, 0.22);
         c.fill_round(sr(c, rect(x, y, 30.0, 30.0)), c.s(15.0));
@@ -2965,22 +3075,31 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         y += 108.0;
     }
     for u in v.iter().filter(|u| u.status != Status::Ok) {
+        // Claude sem números: botão para conectar.
+        let connect = u.provider == "Claude" && matches!(u.status, Status::Expired | Status::NoData | Status::NeedsPermission);
+        let card_h = if connect { 88.0 } else { 52.0 };
         c.white(0.05);
-        c.fill_round(sr(c, rect(pad, y, w, 52.0)), c.s(12.0));
+        c.fill_round(sr(c, rect(pad, y, w, card_h)), c.s(12.0));
         badge(pad + 10.0, y + 11.0, u.provider);
         c.white(0.85);
         text::draw(c.d2d, &c.fonts.body, c.brush, u.provider, sr(c, rect(pad + 50.0, y + 8.0, w - 60.0, 18.0)));
         let msg = match u.status {
             Status::NotInstalled => "Não encontrado neste PC.",
+            Status::NoData if connect => "Sem login do Claude Code neste PC.",
             Status::NoData => "Use uma vez para aparecerem os números.",
-            Status::NeedsPermission => "Ligue no menu da barra (botão direito): consulta na internet.",
-            Status::Expired => "Login do Claude Code vencido: abra o Claude Code uma vez.",
+            Status::NeedsPermission => "Consulta o uso na internet com o login do Claude Code.",
+            Status::Expired => "Login do Claude Code vencido.",
             Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
             _ => "Para ver os números, instale o Antigravity CLI (agy).",
         };
         c.white(0.5);
         text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad + 50.0, y + 27.0, w - 60.0, 16.0)));
-        y += 60.0;
+        if connect {
+            let r = rect(pad + 50.0, y + 50.0, 150.0, 28.0);
+            link(c, r, hover == Some(PHit::AiConnect), if u.status == Status::NeedsPermission { "Ligar a consulta" } else { "Conectar o Claude" });
+            hits.push((PHit::AiConnect, r));
+        }
+        y += card_h + 8.0;
     }
     if !hidden.is_empty() {
         let r = rect(pad, y, w, 28.0);
@@ -2989,6 +3108,44 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         y += 36.0;
     }
     y + 2.0
+}
+
+/// Nome curto da IA (o mesmo dos limites): "Codex", "Claude" ou "Gemini".
+fn ai_short(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    if n.contains("claude") {
+        "Claude"
+    } else if n.contains("codex") || n.contains("chatgpt") || n.contains("openai") {
+        "Codex"
+    } else if n.contains("gemini") || n.contains("antigravity") {
+        "Gemini"
+    } else {
+        "IA"
+    }
+}
+
+/// Acha o app de cada IA neste PC (menu Iniciar e atalhos fixados), para usar o ícone dele.
+/// Chamar fora da interface (lê o menu Iniciar).
+fn find_ai_apps() -> Vec<(&'static str, String)> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let mut apps: Vec<(String, String)> = crate::apps::all_apps().into_iter().map(|(n, id)| (n.to_lowercase(), format!("shell:AppsFolder\\{id}"))).collect();
+    for p in crate::apps::taskbar_pins() {
+        let stem = std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        apps.push((stem, p));
+    }
+    // Em ordem de preferência: o app oficial primeiro.
+    let wants: [(&'static str, &[&str]); 3] = [("Claude", &["claude"]), ("Codex", &["codex", "chatgpt", "openai"]), ("Gemini", &["gemini", "antigravity"])];
+    let mut out = Vec::new();
+    for (short, names) in wants {
+        let hit = names.iter().find_map(|n| apps.iter().find(|(a, _)| a == n).or_else(|| apps.iter().find(|(a, _)| a.starts_with(n))));
+        if let Some((_, launch)) = hit {
+            out.push((short, launch.clone()));
+        }
+    }
+    out
 }
 
 /// Cor de cada IA (para o selo).

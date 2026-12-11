@@ -68,7 +68,7 @@ O que ela faz:
 - Some sozinha em tela cheia e jogos.
 
 Atalhos: `Ctrl+Alt+Shift+I` esconde/mostra, `Ctrl+Alt+Shift+Q` fecha.
-Botão direito: qualidade do vidro, **formato** (ilha flutuante ou notch colada no topo), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, **dock** e **barra superior** (liga/desliga), aparecer nos prints, esconder, sair.
+Botão direito: qualidade do vidro, **formato** (notch colada no topo, o padrão, ou ilha flutuante), **tamanho** (pequena/normal/grande), **abrir a ilha** (ao parar o mouse ou só ao clicar), **monitor** (com mais de um), ilha discreta (linha fina quando parada), barrinhas que dançam, letras, abrir com o Windows, **dock** e **barra superior** (liga/desliga), aparecer nos prints, esconder, sair.
 As escolhas ficam salvas em `%APPDATA%\Vitral\config.ini` (com cópia `config.ini.bak`).
 
 Demonstração para fotos: `vitral.exe --prints --demo aberta|musica|musica-aberta|volume|brilho|fone|agente|temporizador|temporizador-aberta|temporizador-curto|bateria|bateria-fraca|fim-temporizador|notch`.
@@ -103,7 +103,7 @@ Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 Ícones em grupos de vidro nas laterais do monitor da ilha, com a ilha independente no centro. Em telas estreitas, **Mais** abre os controles e ícones que ficaram sem espaço. O botão **IAs** abre os limites e horários de renovação. A barra é ligada por padrão, e as janelas maximizadas param embaixo dela.
 
-- **Esquerda**: a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso, as **áreas de trabalho** (quando há mais de uma; clique para trocar) e, numa cápsula própria, as **informações**: uso das IAs, foco (Pomodoro), clima e, se ligado, CPU e memória. Para devolver as informações à direita: botão direito na barra → "Informações do lado esquerdo".
+- **Esquerda**: a **casinha** (vai direto para a área de trabalho; clique de novo para voltar às janelas), a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso, as **áreas de trabalho** (quando há mais de uma; clique para trocar) e, numa cápsula própria, as **informações**: uso das IAs (com o ícone de cada uma; no painel, **Conectar o Claude** abre o Claude Code para renovar o login), foco (Pomodoro), clima e, se ligado, CPU e memória. Para devolver as informações à direita: botão direito na barra → "Informações do lado esquerdo".
 - **Direita**: o sistema: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
 - **Clique na rede**: só conexões: Wi-Fi e Bluetooth (liga/desliga), Projetar (Win+K), modo avião, ponto de acesso, VPN e atalhos.
 - **Clique no som**: só som: volume, mudo, saída de áudio e volume por app.

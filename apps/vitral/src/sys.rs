@@ -389,3 +389,17 @@ mod keyboard_tests {
         }
     }
 }
+
+/// Mostra a área de trabalho (como Win+D); clicar de novo traz as janelas de volta.
+pub fn toggle_desktop() {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+    unsafe {
+        match CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER) {
+            Ok(sh) => {
+                let _ = sh.ToggleDesktop();
+            }
+            Err(e) => log::warn!("área de trabalho: não deu para chamar o Windows ({e})"),
+        }
+    }
+}
