@@ -600,4 +600,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Chat", "Chat", "Chat", "聊天"),
     ("A OpenAI só mostra no ChatGPT", "OpenAI only shows it in ChatGPT", "OpenAI solo lo muestra en ChatGPT", "OpenAI 只在 ChatGPT 中显示"),
     ("Ver no ChatGPT", "See in ChatGPT", "Ver en ChatGPT", "在 ChatGPT 中查看"),
+    ("Mostrar o uso das IAs (ChatGPT, Claude, Gemini, Antigravity)", "Show AI usage (ChatGPT, Claude, Gemini, Antigravity)", "Mostrar el uso de las IA (ChatGPT, Claude, Gemini, Antigravity)", "显示 AI 用量（ChatGPT、Claude、Gemini、Antigravity）"),
 ];

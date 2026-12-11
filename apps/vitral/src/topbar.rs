@@ -2017,14 +2017,14 @@ impl TopBar {
             let _ = AppendMenuW(menu, if self.dev_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_DEV, &crate::text::tw("Mostrar servidores locais (localhost)"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, if self.info_left { MF_STRING | MF_CHECKED } else { MF_STRING }, C_INFO_LEFT, &crate::text::tw("Informações do lado esquerdo"));
-            let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
+            let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (ChatGPT, Claude, Gemini, Antigravity)"));
             if self.ai_on {
                 let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, &crate::text::tw("Consultar o uso do Claude na internet (com o login do Claude Code)"));
                 let _ = AppendMenuW(menu, if self.ai_gemini { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_GEMINI, &crate::text::tw("Consultar o uso do Gemini/Antigravity na internet (com o Antigravity CLI)"));
                 let _ = AppendMenuW(menu, if self.ai_chatgpt { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CHATGPT, &crate::text::tw("Consultar o uso do ChatGPT na hora (com o Codex CLI)"));
                 if let Ok(sub) = CreatePopupMenu() {
-                    for n in [1usize, 2, 3] {
-                        let f = if n == self.ai_count.min(3) { MF_STRING | MF_CHECKED } else { MF_STRING };
+                    for n in [1usize, 2, 3, 4] {
+                        let f = if n == self.ai_count.min(4) { MF_STRING | MF_CHECKED } else { MF_STRING };
                         let t = if n == 1 { "1 IA (a que acaba antes)".to_string() } else { format!("{n} IAs") };
                         let _ = AppendMenuW(sub, f, C_AI_N + n, &crate::text::tw(&t));
                     }
