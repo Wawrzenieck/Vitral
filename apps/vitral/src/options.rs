@@ -19,6 +19,8 @@ pub struct Options {
     pub prints: bool,
     /// Força um estado para demonstração: `aberta`, `volume`, `agente`, `fone`.
     pub demo: Option<String>,
+    /// Idioma só desta vez (`--idioma ja`), sem mudar a configuração. Útil para fotos de tela.
+    pub idioma: Option<String>,
     /// (nome, estado, texto) quando chamado como aviso de agente.
     pub agent: Option<(String, String, String)>,
     pub agent_project: Option<String>,
@@ -60,6 +62,7 @@ impl Options {
                 "--quit-after" => o.quit_after = next(&mut i).and_then(|s| s.parse().ok()),
                 "--prints" => o.prints = true,
                 "--demo" => o.demo = next(&mut i),
+                "--idioma" => o.idioma = next(&mut i),
                 "--inicio" => o.at_login = true,
                 "--reinicio" => o.restart = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(1),
                 "--projeto" => o.agent_project = next(&mut i),

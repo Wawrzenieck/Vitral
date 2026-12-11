@@ -393,7 +393,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
 
         let settings = Settings::load();
-        let lang = vitral_core::i18n::apply_setting(settings.get("idioma"));
+        let lang = vitral_core::i18n::apply_setting(opts.idioma.as_deref().or(settings.get("idioma")));
         log::info!("idioma: {}", lang.code());
         crate::appearance::refresh(&settings);
         crate::appearance::refresh_look(&settings);
@@ -3009,7 +3009,7 @@ impl App {
             (Action::Notifications, state(self.toasts.is_some())),
             (Action::NotifyOnly, state(self.only_island)),
             (Action::Language, match self.settings.get("idioma") {
-                Some("auto") => "Do Windows (automático)",
+                None | Some("auto") => "Do Windows (automático)",
                 v => v.and_then(vitral_core::i18n::Lang::from_code).unwrap_or(vitral_core::i18n::Lang::Pt).native_name(),
             }),
             (Action::Theme, theme_name.as_str()),
@@ -3291,16 +3291,30 @@ impl App {
                 return;
             }
             Language => {
-                // Português → inglês → espanhol → chinês → do Windows → português.
+                // Lista no mouse: "do Windows" (o padrão) ou um dos idiomas, cada um no próprio nome.
                 use vitral_core::i18n::Lang;
-                let next = match self.settings.get("idioma") {
-                    Some("auto") => Some(Lang::Pt),
-                    v => match v.and_then(Lang::from_code).unwrap_or(Lang::Pt) {
-                        Lang::Pt => Some(Lang::En),
-                        Lang::En => Some(Lang::Es),
-                        Lang::Es => Some(Lang::Zh),
-                        Lang::Zh => None,
-                    },
+                let chosen = self.settings.get("idioma").filter(|v| *v != "auto").and_then(Lang::from_code);
+                let pick = unsafe {
+                    let Ok(menu) = CreatePopupMenu() else { return };
+                    let flag = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+                    let _ = AppendMenuW(menu, flag(chosen.is_none()), 1, &crate::text::tw("Do Windows (automático)"));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    for (i, l) in Lang::ALL.iter().enumerate() {
+                        let name: Vec<u16> = l.native_name().encode_utf16().chain(Some(0)).collect();
+                        let _ = AppendMenuW(menu, flag(chosen == Some(*l)), 2 + i, PCWSTR(name.as_ptr()));
+                    }
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
+                    let _ = SetForegroundWindow(owner);
+                    let cmd = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, owner);
+                    let _ = DestroyMenu(menu);
+                    cmd
+                };
+                let next = match pick {
+                    0 => return,
+                    1 => None,
+                    n => Lang::ALL.get(n - 2).copied(),
                 };
                 self.settings.set("idioma", next.map_or("auto", |l| l.code()));
                 self.save_settings();

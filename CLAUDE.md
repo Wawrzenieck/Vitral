@@ -26,7 +26,7 @@ Abrir em < 1 s; memória estável após 1 h. **Nunca aceitar piora de consumo se
 - Um processo (`vitral.exe`) + vigia mínimo (`vitral-guard.exe`). Uma thread de UI/render + poucas de trabalho. Módulos só carregados quando ligados e liberados por completo quando desligados.
 - Evitar dependências pesadas: rede via WinHTTP, imagens via WIC, texto via DirectWrite, sem tokio/reqwest/rustls, sem `image`.
 - Configurações nativas (mesmo renderizador). Config em `%APPDATA%\Vitral\`, com backup.
-- Idiomas: pt-BR (padrão), en, es, zh-CN.
+- Idiomas: pt-BR, en, es, fr, it, ru, ja, zh-CN. Padrão: o idioma do Windows (inglês se não for um desses). Texto novo entra em `i18n_table.rs` e `i18n_more.rs`.
 - Distribuição: MSIX (Store) + winget. **Sem admin no uso normal. Sem injeção de DLL no Explorer.**
 - Detectar recursos em tempo de execução; alternativa no Win 10 para tudo que for só do 11.
 

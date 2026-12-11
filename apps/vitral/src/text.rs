@@ -37,6 +37,8 @@ pub(crate) fn format(
     size: f32,
     align: DWRITE_TEXT_ALIGNMENT,
 ) -> windows_core::Result<IDWriteTextFormat> {
+    // O idioma da fonte escolhe a forma certa dos ideogramas (japonês × chinês).
+    let locale: Vec<u16> = vitral_core::i18n::current().code().encode_utf16().chain(Some(0)).collect();
     unsafe {
         let tf = f.CreateTextFormat(
             family,
@@ -45,7 +47,7 @@ pub(crate) fn format(
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             size,
-            w!("pt-BR"),
+            PCWSTR(locale.as_ptr()),
         )?;
         tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         tf.SetTextAlignment(align)?;

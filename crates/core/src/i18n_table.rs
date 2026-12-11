@@ -217,7 +217,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Widgets na área de trabalho", "Desktop widgets", "Widgets en el escritorio", "桌面小组件"),
     ("Relógio, data, clima, sistema e música atrás dos ícones.", "Clock, date, weather, system and music behind the icons.", "Reloj, fecha, clima, sistema y música detrás de los iconos.", "图标后方的时钟、日期、天气、系统和音乐。"),
     ("Idioma", "Language", "Idioma", "语言"),
-    ("Português, English, Español ou 简体中文.", "Português, English, Español or 简体中文.", "Português, English, Español o 简体中文.", "Português、English、Español 或 简体中文。"),
+    ("Português, English, Español, Français, Italiano, Русский, 日本語 ou 简体中文.", "Português, English, Español, Français, Italiano, Русский, 日本語 or 简体中文.", "Português, English, Español, Français, Italiano, Русский, 日本語 o 简体中文.", "Português、English、Español、Français、Italiano、Русский、日本語、简体中文。"),
     ("Do Windows (automático)", "Windows (automatic)", "De Windows (automático)", "跟随 Windows（自动）"),
     ("Consumo", "Resource use", "Consumo", "资源占用"),
     ("Memória e processador de cada parte do Vitral.", "Memory and processor use of each part of Vitral.", "Memoria y procesador de cada parte de Vitral.", "Vitral 各部分的内存和处理器占用。"),

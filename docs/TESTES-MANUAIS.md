@@ -128,3 +128,9 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Páginas Ilha e Dock rolam com a rodinha e mostram a última opção (Esconder a barra do Windows).
 - [ ] Teclado: setas escolhem, Tab troca de lado, Enter muda, Ctrl+Tab troca de página, Esc fecha.
 - [ ] Fechar (X ou Esc) e abrir de novo: a memória volta ao que era antes de abrir.
+
+## Idiomas novos (francês, italiano, russo, japonês)
+- [ ] Configurações → Geral → Idioma: abre uma lista de vidro com "Do Windows (automático)" e os 8 idiomas; o escolhido fica marcado.
+- [ ] Escolher Français, Italiano, Русский e 日本語: dock, barra, ilha, menus e datas mudam na hora.
+- [ ] Instalação nova (sem "idioma" no config.ini): abre no idioma do Windows; Windows num idioma que o Vitral não tem abre em inglês.
+- [ ] Testar sem mudar a configuração: `target\release\vitral.exe --idioma ja`.

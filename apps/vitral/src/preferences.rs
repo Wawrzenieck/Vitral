@@ -304,7 +304,7 @@ const PAGES: [Page; 10] = [
         "Geral",
         "Idioma, consumo e cópia das configurações.",
         &[
-            Row(Action::Language, "Idioma", "Português, English, Español ou 简体中文."),
+            Row(Action::Language, "Idioma", "Português, English, Español, Français, Italiano, Русский, 日本語 ou 简体中文."),
             Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave."),
             Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo."),
             Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
