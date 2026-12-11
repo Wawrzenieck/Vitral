@@ -1,0 +1,11 @@
+[package]
+name = "vitral-convert"
+description = "Conversor de arquivos do Vitral: só com o que já vem no Windows (e Word ou LibreOffice, se houver)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true

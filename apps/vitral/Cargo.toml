@@ -20,6 +20,7 @@ vitral-system.workspace = true
 vitral-lyrics.workspace = true
 vitral-shell.workspace = true
 vitral-productivity.workspace = true
+vitral-convert.workspace = true
 vitral-desktop.workspace = true
 # A crate do WebView2 usa windows-rs 0.62 nas assinaturas COM.
 webview2-com = "0.39.1"

@@ -93,6 +93,7 @@ name = "vitral"
 version = "0.0.1"
 dependencies = [
  "log",
+ "vitral-convert",
  "vitral-core",
  "vitral-desktop",
  "vitral-glass",
@@ -108,6 +109,15 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.101.0",
  "windows-numerics 0.101.0",
+]
+
+[[package]]
+name = "vitral-convert"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]

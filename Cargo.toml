@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
+members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "crates/convert", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
 
 [workspace.package]
 version = "0.0.1"
@@ -19,6 +19,7 @@ vitral-lyrics = { path = "crates/lyrics" }
 vitral-productivity = { path = "crates/productivity" }
 vitral-shell = { path = "crates/shell" }
 vitral-desktop = { path = "crates/desktop" }
+vitral-convert = { path = "crates/convert" }
 log = "0.4"
 windows-core = "0.101"
 windows-numerics = "0.101"
@@ -104,6 +105,13 @@ features = [
     "ApplicationModel",
     "Win32_Globalization",
     "Media",
+    "Data_Pdf",
+    "Media_Ocr",
+    "Media_Transcoding",
+    "Media_MediaProperties",
+    "Graphics_Imaging",
+    "Globalization",
+    "Storage_Search",
 ]
 
 [profile.release]
