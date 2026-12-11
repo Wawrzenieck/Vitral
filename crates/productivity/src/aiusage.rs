@@ -166,7 +166,8 @@ pub struct Pace {
 }
 
 fn short_name(provider: &str) -> &'static str {
-    if provider == AG_OTHERS {
+    // Os dois grupos do Antigravity (modelos Gemini e modelos Claude/GPT) ficam num cartão só.
+    if provider == AG_OTHERS || provider == GEMINI {
         "Antigravity"
     } else if provider.contains("ChatGPT") || provider.contains("Codex") {
         "ChatGPT"
@@ -203,6 +204,10 @@ impl Metric {
         }
         let dur = self.seconds();
         let start = self.win.resets_at - dur;
+        // Renovação mais longe que o tamanho da janela (dado estranho ou relógio errado): sem previsão.
+        if start > now {
+            return None;
+        }
         let t = if self.sampled_at > 0 { self.sampled_at.clamp(start, now) } else { now };
         let elapsed = t - start;
         let used = self.win.used;
@@ -228,11 +233,16 @@ pub fn metrics(v: &[Usage], now: i64) -> Vec<Metric> {
     for u in v.iter().filter(|u| u.status == Status::Ok) {
         let short = short_name(u.provider);
         // ChatGPT: os dois limites que a OpenAI informa são os do Codex (o do chat só aparece no ChatGPT).
-        let (sl, wl) = if short == "ChatGPT" { ("Codex (5 h)", "Semanal") } else { ("Sessão (5 h)", "Semana") };
+        let (sl, wl, sub) = match u.provider {
+            GEMINI => ("Modelos Gemini (5 h)", "Modelos Gemini (semana)", "gemini_"),
+            AG_OTHERS => ("Claude e GPT (5 h)", "Claude e GPT (semana)", ""),
+            _ if short == "ChatGPT" => ("Codex (5 h)", "Semanal", ""),
+            _ => ("Sessão (5 h)", "Semana", ""),
+        };
         for (w, label, tag, k) in [(&u.session, sl, "5h", "sessao"), (&u.week, wl, "sem", "semana")] {
             if let Some(w) = w {
                 m.push(Metric {
-                    key: format!("{}.{k}", short.to_lowercase()),
+                    key: format!("{}.{sub}{k}", short.to_lowercase()),
                     provider: u.provider,
                     short,
                     label,
@@ -262,13 +272,14 @@ pub struct Group {
 pub fn groups(v: &[Usage], now: i64) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
     for m in metrics(v, now) {
-        match out.iter_mut().find(|g| g.provider == m.provider) {
+        match out.iter_mut().find(|g| g.short == m.short) {
             Some(g) => g.metrics.push(m),
             None => out.push(Group { key: m.short.to_lowercase(), provider: m.provider, short: m.short, metrics: vec![m] }),
         }
     }
     for g in &mut out {
-        g.metrics.sort_by_key(|m| if m.tag == "5h" { 0 } else { 1 });
+        // Antigravity: primeiro os modelos Gemini, depois Claude e GPT; em cada um, 5 h e semana.
+        g.metrics.sort_by_key(|m| (m.provider == AG_OTHERS, m.tag != "5h"));
     }
     out
 }
@@ -899,6 +910,15 @@ mod tests {
         assert_eq!(v[1].provider, AG_OTHERS);
         assert!(v[1].session.is_none());
         assert_eq!(short_name(AG_OTHERS), "Antigravity");
+        // Gemini e Claude/GPT do Antigravity num cartão só, na ordem certa e com chaves diferentes.
+        let g = groups(&v, 5);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].key, "antigravity");
+        let labels: Vec<_> = g[0].metrics.iter().map(|m| m.label).collect();
+        assert_eq!(labels, ["Modelos Gemini (5 h)", "Modelos Gemini (semana)", "Claude e GPT (semana)"]);
+        let mut keys: Vec<_> = g[0].metrics.iter().map(|m| m.key.clone()).collect();
+        keys.dedup();
+        assert_eq!(keys.len(), 3);
         assert!(parse_agy(r#"{"status":"ERROR"}"#, 5).is_none());
         let used = r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.6,"reset_time":""}]}]}}}"#;
         let v = parse_agy(used, 100).unwrap();

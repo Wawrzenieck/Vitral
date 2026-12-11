@@ -50,6 +50,8 @@ Abrir o Vitral:
 - [ ] Cartão do ChatGPT: "Codex (5 h)", "Semanal" e "Chat". O botão "Ver no ChatGPT" abre a página de uso do ChatGPT
       (o uso do chat a OpenAI não passa para outros programas). Use o Codex: em até 3 min os números sobem.
 - [ ] Ao abrir o Vitral, os números das IAs aparecem na barra em menos de 15 s (antes ficava só "IAs" por 1 min).
+- [ ] Cartão "Antigravity": Modelos Gemini (5 h e semana) e Claude e GPT, e a linha "Chat do Gemini" com o botão
+      "Ver no Gemini" (o Google não passa o uso do app do Gemini para outros programas). Na barra, uma ficha só.
 - [ ] Gemini/Antigravity: depois de instalar o Antigravity CLI e entrar nele uma vez, o bloco do Gemini mostra os números
       (botão direito na barra → "Consultar o uso do Gemini/Antigravity na internet" precisa estar marcado).
 - [ ] As IAs na barra e no painel mostram o ícone de cada uma (Codex, Claude, Gemini).
