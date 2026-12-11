@@ -325,3 +325,17 @@ que soma também os processos do WebView2).
 | Seelen UI | a medir | a medir |
 | Dock Productivity | a medir | a medir |
 | NotchPixel | a medir | a medir |
+
+## 11/12/2026 — Painéis separados, lupa, idiomas, IAs e avisos só na ilha
+
+Vitral normal (dock + barra + ilha + bandeja + clima + IAs), parado, 5 min, build release, Win 10 19045.
+
+| Medida | Valor | Meta |
+|---|---|---|
+| RAM média (Private Working Set) | 27,1 MB | ≤ 40 MB |
+| RAM pico | 29,1 MB | — |
+| CPU média | 0,31% | < 0,5% |
+
+Sem piora: a varredura de portas dos servidores locais agora só roda se a opção estiver ligada (desligada
+por padrão), e tirar o balão do Windows da tela custa só um `SetWindowPos` por aviso.
+CSV: `medicoes/vitral-2026-12-11_11-31-32.csv`.
