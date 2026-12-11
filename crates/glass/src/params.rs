@@ -92,6 +92,8 @@ pub struct GlassParams {
     pub edge_width: f32,
     pub chroma: f32,
     pub tint: [f32; 4],
+    /// Cor base quando a captura está desligada.
+    pub static_tint: [f32; 3],
     pub light1: Light,
     pub light2: Light,
     pub cursor_radius: f32,
@@ -114,6 +116,7 @@ impl Default for GlassParams {
             edge_width: 18.0,
             chroma: 0.18,
             tint: [1.0, 1.0, 1.0, 0.10],
+            static_tint: [0.16, 0.17, 0.20],
             light1: Light { angle_deg: 235.0, intensity: 0.55, sharpness: 2.5, color: [1.0, 1.0, 1.0] },
             light2: Light { angle_deg: 55.0, intensity: 0.22, sharpness: 3.0, color: [0.85, 0.92, 1.0] },
             cursor_radius: 90.0,

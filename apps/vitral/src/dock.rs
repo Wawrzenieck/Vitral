@@ -46,7 +46,7 @@ const PAD: f32 = 10.0;
 const BOTTOM: f32 = 6.0;
 const SEP_W: f32 = 14.0;
 /// Ampliação máxima e alcance (em ícones) da onda.
-const MAG: f32 = 1.6;
+const MAG: f32 = 1.5;
 const RANGE: f32 = 2.8;
 /// Quanto o mouse precisa andar com o botão apertado para virar arrastar (DIP).
 const DRAG_START: f32 = 6.0;
@@ -64,6 +64,11 @@ const MINI_WIN_H: f32 = 96.0;
 const MINI_TOP: f32 = 4.0;
 
 pub const WM_APP_DOCK_APPBAR: u32 = WM_APP + 40;
+
+fn on_edge(monitor: RECT, cursor: POINT, top: bool) -> bool {
+    cursor.x >= monitor.left && cursor.x < monitor.right
+        && cursor.y == if top { monitor.top } else { monitor.bottom - 1 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoHide {
@@ -232,6 +237,31 @@ fn ease_wave(d: f32) -> f32 {
 }
 
 impl Dock {
+    pub fn apply_preferences(&mut self, settings: &Settings) {
+        self.magnify = settings.get_bool("dock_ampliacao", true);
+        self.mini_always = settings.get_bool("dock_mini_sempre", false);
+        let autohide = AutoHide::from_key(settings.get("dock_ocultar"));
+        let icon = ICON_SIZES.iter().find(|item| Some(item.2) == settings.get("dock_tamanho")).map_or(48.0, |item| item.1);
+        if icon != self.icon {
+            self.icon = icon;
+            let size = self.ic();
+            for item in &mut self.items {
+                item.size.snap(size);
+                item.icon = None;
+                item.icon_tried = false;
+            }
+            self.region = None;
+            self.update_appbar();
+        }
+        if autohide != self.autohide {
+            self.autohide = autohide;
+            self.overlap = false;
+            self.check_overlap();
+            self.update_appbar();
+        }
+        self.dirty = true;
+    }
+
     pub fn create(hinst: HINSTANCE, hmon: HMONITOR, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
         unsafe {
             let m = sys::monitor_info(hmon).rcMonitor;
@@ -256,15 +286,7 @@ impl Dock {
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
             let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(48.0);
-            let mut params = GlassParams::default();
-            params.corner_radius = 20.0;
-            params.shadow_opacity = 0.0;
-            params.tint = [0.06, 0.07, 0.09, 0.34];
-            params.body_alpha = 0.85;
-            params.refraction = 14.0;
-            params.edge_width = 12.0;
-            params.cursor_radius = 80.0;
-            params.cursor_intensity = 0.06;
+            let params = crate::appearance::glass(crate::appearance::Material::Dock, 20.0);
             let mut d = Self {
                 hwnd,
                 hmon,
@@ -531,8 +553,7 @@ impl Dock {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p).ok()? };
         let top = mon == self.hmon && self.mini_now();
-        let on = p.x >= m.left && p.x < m.right && if top { p.y <= m.top } else { p.y >= m.bottom - 1 && p.y < m.bottom };
-        on.then_some(p)
+        on_edge(m, p, top).then_some(p)
     }
 
     /// Mostra o dock pela borda, levando-o para aquele monitor se preciso.
@@ -803,11 +824,11 @@ impl Dock {
     fn update_targets(&mut self) {
         self.params.corner_radius = if self.mini_now() { 12.0 } else { 20.0 };
         let base = self.base_centers();
-        let mx = if self.magnify && self.dragging.is_none() && !self.mini_now() { self.mouse.map(|m| m.0) } else { None };
+        let mx = if self.magnify && !crate::appearance::reduced_motion() && self.dragging.is_none() && !self.mini_now() { self.mouse.map(|m| m.0) } else { None };
         let icon = self.ic();
         for (it, c) in self.items.iter_mut().zip(base) {
             let k = mx.map(|x| ease_wave((x - c) / (icon + GAP))).unwrap_or(0.0);
-            it.size.target = icon * (1.0 + (MAG - 1.0) * k);
+            it.size.target = icon * (1.0 + (MAG - 1.0) * k * k.sqrt());
         }
         // Esconder: em tela cheia sempre; senão conforme o modo.
         // Em outro monitor e no mini dock: só aparece pela borda.
@@ -984,11 +1005,17 @@ impl Dock {
         let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
         self.last_frame = now;
         self.update_targets();
-        self.hide.step(dt);
+        let reduced_motion = crate::appearance::reduced_motion();
+        if reduced_motion { self.hide.snap(self.hide.target); } else { self.hide.step(dt); }
         for it in &mut self.items {
-            it.size.step(dt);
-            it.appear.step(dt);
-            if it.bounce_until.is_some_and(|t| now >= t) {
+            if reduced_motion {
+                it.size.snap(it.size.target);
+                it.appear.snap(it.appear.target);
+            } else {
+                it.size.step(dt);
+                it.appear.step(dt);
+            }
+            if reduced_motion || it.bounce_until.is_some_and(|t| now >= t) {
                 it.bounce_until = None;
             }
         }
@@ -1047,8 +1074,9 @@ impl Dock {
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
-                    let lift = if self.magnify { self.ic() * (MAG - 1.0) + 34.0 } else { 10.0 };
-                    let anchor = self.win_rect.left + (pos.get(i).map_or(0.0, |p| p.0) * s) as i32;
+                    let (center, size) = pos.get(i).copied().unwrap_or((0.0, self.ic()));
+                    let lift = (size - self.ic()).max(0.0) + 10.0;
+                    let anchor = self.win_rect.left + (center * s).round() as i32;
                     let bottom = self.win_rect.top + ((self.body_bottom() - self.body_h() - lift) * s) as i32;
                     match Preview::new(env.gpu, i, &wins, anchor, bottom, self.hmon, s, self.prints) {
                         Ok(p) => self.preview = Some(p),
@@ -1113,13 +1141,14 @@ impl Dock {
         let body_bottom = self.body_bottom();
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
+        let preview_open = self.preview.is_some();
         let fg = self.foreground;
         let body_h = self.body_h();
         // Fora do monitor de casa (sem captura de lá) e em tela cheia: vidro sem captura.
         let live = env.live && self.hide.value < 0.99 && !self.visiting && !self.mini;
         let mini = self.mini_now();
         let pad = self.icon_pad();
-        let magnify = self.magnify;
+        let magnify = self.magnify && !crate::appearance::reduced_motion();
         let pressed = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
         let fade = (1.0 - self.hide.value * 0.5).clamp(0.0, 1.0);
         let win_w = self.win_dip().0;
@@ -1184,7 +1213,7 @@ impl Dock {
             (self.win_rect.left, self.win_rect.top),
             shape,
             cursor,
-            &self.params,
+            &crate::appearance::rendered(self.params),
             live,
             s,
         );
@@ -1266,11 +1295,18 @@ impl Dock {
                     let y = body_bottom - if mini { 3.5 } else { 5.5 };
                     let a = if it.attention || focused { 0.95 } else { 0.55 } * fade;
                     if it.attention {
-                        ctx.color(1.0, 0.62, 0.25, a);
+                        let (r, g, b) = crate::appearance::ATTENTION;
+                        ctx.color(r, g, b, a);
+                    } else if focused {
+                        let (r, g, b) = crate::appearance::ACCENT;
+                        ctx.color(r, g, b, a);
                     } else {
                         ctx.white(a);
                     }
-                    if focused && !it.attention {
+                    if it.attention {
+                        // O losango distingue atenção mesmo sem a cor.
+                        text::draw(d2d, &g.fonts.small_icon, &g.brush, "◆", rect((cx - 8.0) * s, (y - 5.0) * s, 16.0 * s, 12.0 * s));
+                    } else if focused {
                         let w = dot * 3.0 + (n - 1.0) * step;
                         ctx.fill_round(rect((cx - w * 0.5) * s, y * s, w * s, dot * 0.75 * s), dot * 0.4 * s);
                     } else {
@@ -1283,7 +1319,7 @@ impl Dock {
                 }
             }
             // Nome do app sob o mouse (embaixo no mini dock), com a largura real do texto.
-            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
+            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open || preview_open) {
                 if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
                     let u: Vec<u16> = label.encode_utf16().collect();
@@ -1577,7 +1613,7 @@ impl Dock {
                         info.rc = rc;
                         // Pedido feito antes de minimizar (a janela ainda não está minimizada): voa até o ícone.
                         unsafe {
-                            if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
+                            if !crate::appearance::reduced_motion() && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
                                 let mut from = RECT::default();
                                 if GetWindowRect(h, &mut from).is_ok() {
                                     crate::minfx::play(h, from, rc);
@@ -1848,5 +1884,15 @@ mod tests {
             assert_eq!(AutoHide::from_key(Some(a.key())), a);
         }
         assert_eq!(AutoHide::from_key(None), AutoHide::Smart);
+    }
+
+    #[test]
+    fn edge_activation_is_one_pixel_even_on_offset_monitors() {
+        let r = RECT { left: -1080, top: -320, right: 0, bottom: 1600 };
+        assert!(on_edge(r, POINT { x: -60, y: 1599 }, false));
+        assert!(!on_edge(r, POINT { x: -60, y: 1598 }, false));
+        assert!(!on_edge(r, POINT { x: 0, y: 1599 }, false));
+        assert!(on_edge(r, POINT { x: -60, y: -320 }, true));
+        assert!(!on_edge(r, POINT { x: -60, y: -321 }, true));
     }
 }

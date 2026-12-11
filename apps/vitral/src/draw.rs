@@ -67,8 +67,7 @@ pub struct MediaView<'a> {
 /// Outras coisas para desenhar além da música.
 pub struct Extra<'a> {
     pub now: std::time::Instant,
-    /// Agentes de IA trabalhando: (nome, há quanto tempo).
-    pub agents: &'a [(String, std::time::Duration)],
+    pub agents: &'a [crate::agents::Session],
 }
 
 /// Posições dos elementos da ilha aberta com música (px).
@@ -100,11 +99,11 @@ pub fn media_layout(shape: ShapeRect, scale: f32) -> MediaLayout {
     let time_w = s(40.0);
     let cy = row + s(38.0);
     let cx = x + w * 0.5;
-    let b = s(34.0);
+    let b = s(40.0);
     MediaLayout {
         art: rect(x + pad, y + pad, art, art),
-        title: rect(tx, y + pad + s(4.0), tw, s(22.0)),
-        artist: rect(tx, y + pad + s(28.0), tw, s(20.0)),
+        title: rect(tx, y + pad + s(3.0), tw, s(26.0)),
+        artist: rect(tx, y + pad + s(31.0), tw, s(20.0)),
         source: rect(tx, y + pad + s(52.0), tw, s(18.0)),
         t_left: rect(x + pad, row, time_w, s(14.0)),
         bar: rect(x + pad + time_w + s(6.0), row + s(5.0), w - 2.0 * (pad + time_w + s(6.0)), s(4.0)),
@@ -129,7 +128,6 @@ pub struct HomeLayout {
     pub presets: [D2D_RECT_F; 4],
     /// Botão de cancelar (só com o temporizador correndo).
     pub cancel: D2D_RECT_F,
-    pub agents_top: f32,
 }
 
 pub fn home_layout(shape: ShapeRect, scale: f32) -> HomeLayout {
@@ -148,7 +146,6 @@ pub fn home_layout(shape: ShapeRect, scale: f32) -> HomeLayout {
         timer_label: rect(x + pad, row, first - x - pad - gap, s(28.0)),
         presets,
         cancel: rect(right - s(86.0), row, s(86.0), s(28.0)),
-        agents_top: row + s(40.0),
     }
 }
 
@@ -201,7 +198,7 @@ fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     let a = c.s(24.0);
     draw_art(c, m, rect(shape.x + c.s(6.0), cy - a * 0.5, a, a), a * 0.5);
     let ind_w = island.indicators() as f32 * c.s(22.0);
-    let right = shape.x + shape.w - c.s(14.0) - ind_w;
+    let right = shape.x + shape.w - c.s(14.0 + if island.agents_active() { 54.0 } else { 0.0 }) - ind_w;
     level_bars(c, m, right, cy);
     let tx = shape.x + c.s(6.0) + a + c.s(10.0);
     let tw = right - c.s(22.0) - tx;
@@ -218,15 +215,15 @@ fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     indicators(c, island, shape);
 }
 
-fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
+fn expanded_media(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     let l = media_layout(shape, c.scale);
     draw_art(c, m, l.art, c.s(14.0));
     c.white(0.97);
     let title = if m.info.title.is_empty() { "Sem título" } else { &m.info.title };
-    text::draw(c.d2d, &c.fonts.title, c.brush, title, l.title);
-    c.white(0.75);
+    text::draw(c.d2d, &c.fonts.media_title, c.brush, title, l.title);
+    c.white(0.80);
     text::draw(c.d2d, &c.fonts.body, c.brush, &m.info.artist, l.artist);
-    c.color(m.accent[0], m.accent[1], m.accent[2], 0.85);
+    c.white(0.65);
     let src = if m.info.album.is_empty() { m.info.source.clone() } else { format!("{} · {}", m.info.source, m.info.album) };
     text::draw(c.d2d, &c.fonts.small, c.brush, &src, l.source);
 
@@ -251,7 +248,14 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
 
     // Botões.
     let btn = |r: D2D_RECT_F, g: &str, on: bool, big: bool| {
-        c.white(if on { 0.95 } else { 0.35 });
+        if big {
+            let (red, green, blue) = crate::appearance::ACCENT;
+            c.color(red, green, blue, 0.94);
+            c.fill_round(r, c.s(20.0));
+            c.color(0.04, 0.09, 0.17, 1.0);
+        } else {
+            c.white(if on { 0.95 } else { 0.35 });
+        }
         let f = if big { &c.fonts.icon_big } else { &c.fonts.icon };
         text::draw(c.d2d, f, c.brush, g, r);
     };
@@ -261,14 +265,15 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
 
     // Letra: linha atual na cor da capa; a próxima, apagada, logo abaixo.
     if let Some(line) = m.line {
-        c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
+        c.white(0.98);
         let t = if line.is_empty() { "♪" } else { line };
         text::draw(c.d2d, &c.fonts.lyric, c.brush, t, l.lyric);
         if let Some(next) = m.next_line.filter(|n| !n.is_empty()) {
-            c.white(0.38);
+            c.white(0.60);
             text::draw(c.d2d, &c.fonts.lyric_next, c.brush, next, l.next_lyric);
         }
     }
+    draw_agent_button(c, island, shape);
 }
 
 fn fmt_left(d: std::time::Duration) -> String {
@@ -322,6 +327,14 @@ pub const TIMER_COLOR: (f32, f32, f32) = (1.0, 0.62, 0.25);
 /// Pílula do temporizador (sem música): anel + tempo que falta.
 fn compact_timer(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
     let Some((_, total)) = island.timer else {
+        if island.agents_active() {
+            let (r, g, b) = agent_color(if island.agents_waiting > 0 { crate::agents::State::Waiting } else { crate::agents::State::Working });
+            c.color(r, g, b, 1.0);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::ROBOT, rect(shape.x + c.s(12.0), shape.y, c.s(25.0), shape.h));
+            c.white(0.96);
+            let width = shape.w - c.s(57.0 + 22.0 * island.indicators() as f32);
+            text::draw(c.d2d, &c.fonts.body, c.brush, &island.agent_summary(), rect(shape.x + c.s(45.0), shape.y, width.max(0.0), shape.h));
+        }
         indicators(c, island, shape);
         return;
     };
@@ -332,7 +345,7 @@ fn compact_timer(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
     ring(c, cx, cy, r, left.as_secs_f32() / total.as_secs_f32().max(1.0), TIMER_COLOR);
     c.color(TIMER_COLOR.0, TIMER_COLOR.1, TIMER_COLOR.2, 0.98);
     let tx = cx + r + c.s(10.0);
-    let right = shape.x + shape.w - c.s(14.0) - island.indicators() as f32 * c.s(22.0);
+    let right = shape.x + shape.w - c.s(14.0 + if island.agents_active() { 54.0 } else { 0.0 }) - island.indicators() as f32 * c.s(22.0);
     text::draw(c.d2d, &c.fonts.title, c.brush, &fmt_left(left), rect(tx, shape.y, right - tx, shape.h));
     indicators(c, island, shape);
 }
@@ -384,19 +397,94 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
         }
     }
 
-    // Agentes de IA trabalhando.
-    let mut y = l.agents_top;
-    for (name, since) in e.agents.iter().take(3) {
-        let left = shape.x + c.s(18.0);
-        let w = shape.w - c.s(36.0);
-        c.color(0.70, 0.75, 1.0, 0.95);
-        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::ROBOT, rect(left, y, c.s(18.0), c.s(22.0)));
-        c.white(0.88);
-        let mins = since.as_secs() / 60;
-        let when = if mins == 0 { "agora há pouco".to_string() } else { format!("há {mins} min") };
-        let label = format!("{name} trabalhando · {when}");
-        text::draw(c.d2d, &c.fonts.body, c.brush, &label, rect(left + c.s(26.0), y, w - c.s(26.0), c.s(22.0)));
-        y += c.s(24.0);
+    draw_agent_button(c, island, shape);
+}
+
+fn agent_color(state: crate::agents::State) -> (f32, f32, f32) {
+    use crate::{agents::State, appearance::*};
+    match state {
+        State::Working => ACCENT,
+        State::Waiting => ATTENTION,
+        State::Error => DANGER,
+        State::Done => SUCCESS,
+    }
+}
+
+pub fn agent_button(island: &Island, shape: ShapeRect, s: f32) -> Option<D2D_RECT_F> {
+    if island.kind == Kind::Compact && island.agents_active() {
+        if !island.compact_media() && island.timer.is_none() {
+            return Some(rect(shape.x, shape.y, shape.w, shape.h));
+        }
+        let x = shape.x + shape.w - (14.0 + island.indicators() as f32 * 22.0 + 44.0) * s;
+        return Some(rect(x, shape.y + 4.0 * s, 44.0 * s, (shape.h - 8.0 * s).max(1.0)));
+    }
+    if island.kind == Kind::Expanded && !island.agents_panel && island.agents_shown > 0 {
+        let y = if island.has_media { if island.has_lyrics { 251.0 } else { 195.0 } } else { 112.0 };
+        if shape.h >= (y + 31.0) * s {
+            return Some(rect(shape.x + 18.0 * s, shape.y + y * s, shape.w - 36.0 * s, 30.0 * s));
+        }
+    }
+    None
+}
+
+fn draw_agent_button(c: &Ctx, island: &Island, shape: ShapeRect) {
+    if let Some(r) = agent_button(island, shape, c.scale) {
+        if island.kind == Kind::Expanded {
+            let label = if island.agents_active() { format!("Agentes  ·  {}  ›", island.agent_summary()) } else { "Agentes  ·  Sessões recentes  ›".into() };
+            pill_button(c, r, &label);
+        } else if island.compact_media() || island.timer.is_some() {
+            c.white(0.10);
+            c.fill_round(r, c.s(12.0));
+            let (red, green, blue) = agent_color(if island.agents_waiting > 0 { crate::agents::State::Waiting } else { crate::agents::State::Working });
+            c.color(red, green, blue, 1.0);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::ROBOT, rect(r.left + c.s(3.0), r.top, c.s(18.0), r.bottom - r.top));
+            text::draw(c.d2d, &c.fonts.small, c.brush, &(island.agents_working + island.agents_waiting).to_string(), rect(r.left + c.s(23.0), r.top, c.s(19.0), r.bottom - r.top));
+        }
+    }
+}
+
+pub fn agent_nav(shape: ShapeRect, s: f32) -> [D2D_RECT_F; 3] {
+    [
+        rect(shape.x + 14.0 * s, shape.y + 14.0 * s, 32.0 * s, 30.0 * s),
+        rect(shape.x + shape.w - 91.0 * s, shape.y + 14.0 * s, 32.0 * s, 30.0 * s),
+        rect(shape.x + shape.w - 52.0 * s, shape.y + 14.0 * s, 32.0 * s, 30.0 * s),
+    ]
+}
+
+fn agent_panel(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
+    let s = |v| c.s(v);
+    let [back, prev, next] = agent_nav(shape, c.scale);
+    pill_button(c, back, "‹");
+    c.white(1.0);
+    text::draw(c.d2d, &c.fonts.media_title, c.brush, "Agentes", rect(back.right + s(10.0), back.top, s(186.0), s(30.0)));
+    c.white(0.75);
+    text::draw(c.d2d, &c.fonts.body, c.brush, &island.agent_summary(), rect(shape.x + s(18.0), shape.y + s(47.0), shape.w - s(36.0), s(22.0)));
+    let pages = e.agents.len().div_ceil(crate::island::AGENT_PAGE);
+    if pages > 1 {
+        if island.agents_page > 0 { pill_button(c, prev, "‹"); }
+        if island.agents_page + 1 < pages { pill_button(c, next, "›"); }
+    }
+    if e.agents.is_empty() {
+        c.white(0.7);
+        text::draw(c.d2d, &c.fonts.body, c.brush, "Nenhuma sessão recente", rect(shape.x + s(18.0), shape.y + s(74.0), shape.w - s(36.0), s(24.0)));
+    }
+    for (i, session) in e.agents.iter().skip(island.agents_page * crate::island::AGENT_PAGE).take(crate::island::AGENT_PAGE).enumerate() {
+        let x = shape.x + s(14.0);
+        let y = shape.y + s(76.0 + 46.0 * i as f32);
+        let w = shape.w - s(28.0);
+        c.white(0.065);
+        c.fill_round(rect(x, y, w, s(40.0)), s(10.0));
+        c.white(0.96);
+        text::draw(c.d2d, &c.fonts.title, c.brush, &session.name, rect(x + s(10.0), y + s(2.0), (w - s(162.0)).max(0.0), s(20.0)));
+        c.white(0.70);
+        let project = if session.project.is_empty() { "Projeto não informado" } else { crate::agents::project_label(&session.project) };
+        text::draw(c.d2d, &c.fonts.small, c.brush, project, rect(x + s(10.0), y + s(21.0), (w - s(162.0)).max(0.0), s(16.0)));
+        let (r, g, b) = agent_color(session.state);
+        c.color(r, g, b, 0.98);
+        let duration = e.now.saturating_duration_since(session.since).as_secs();
+        let since = if duration >= 3600 { format!("{} h {} min", duration / 3600, duration / 60 % 60) } else if duration >= 60 { format!("{} min", duration / 60) } else { "agora".into() };
+        let label = format!("{} · {since}", session.state.label());
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &label, rect(x + w - s(155.0), y, s(145.0), s(40.0)));
     }
 }
 
@@ -429,14 +517,21 @@ pub fn battery_icon(c: &Ctx, x: f32, cy: f32, frac: f32, col: (f32, f32, f32), c
 pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
     match (island.kind, media) {
         (Kind::Idle, _) => indicators(c, island, shape),
-        (Kind::Compact, Some(m)) if island.has_media => compact(c, island, m, shape),
-        (Kind::Compact, _) => compact_timer(c, island, e, shape),
+        (Kind::Compact, Some(m)) if island.compact_media() => {
+            compact(c, island, m, shape);
+            draw_agent_button(c, island, shape);
+        }
+        (Kind::Compact, _) => {
+            compact_timer(c, island, e, shape);
+            draw_agent_button(c, island, shape);
+        }
         (Kind::Popup, _) => {
             if let Some((p, _)) = &island.popup {
                 popup(c, p, shape);
             }
         }
-        (Kind::Expanded, Some(m)) if island.has_media => expanded_media(c, m, shape),
+        (Kind::Expanded, _) if island.agents_panel => agent_panel(c, island, e, shape),
+        (Kind::Expanded, Some(m)) if island.has_media => expanded_media(c, island, m, shape),
         (Kind::Expanded, _) => home(c, island, e, shape),
     }
 }
@@ -459,9 +554,6 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
         put(glyph::MIC_OFF, (1.0, 0.42, 0.38));
     } else if island.mic {
         put(glyph::MIC, (1.0, 0.70, 0.30));
-    }
-    if island.agent_busy {
-        put(glyph::ROBOT, (0.70, 0.75, 1.0));
     }
     if island.timer.is_some() && island.has_media {
         put(glyph::TIMER, TIMER_COLOR);

@@ -6,7 +6,7 @@
 
 use crate::autostart;
 use crate::watchdog;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
@@ -100,6 +100,7 @@ const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_GAME_OVERLAY: usize = 12;
 const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
+const HK_PREFERENCES: i32 = 7;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -110,6 +111,7 @@ const CMD_SLIM: usize = 114;
 const CMD_AUTOSTART: usize = 115;
 const CMD_DOCK: usize = 117;
 const CMD_BAR: usize = 118;
+const CMD_PREFERENCES: usize = 119;
 const CMD_BARS: usize = 116;
 const CMD_OPEN_HOVER: usize = 120;
 const CMD_OPEN_CLICK: usize = 121;
@@ -154,8 +156,7 @@ pub struct App {
     quality: Quality,
     params: GlassParams,
     pub island: Island,
-    /// Agentes de IA trabalhando agora (nome → desde quando).
-    agents: BTreeMap<String, Instant>,
+    agents: crate::agents::Sessions,
     keep_awake: bool,
     media: Option<Media>,
     volume: Option<VolumeWatcher>,
@@ -259,16 +260,7 @@ pub struct App {
 }
 
 fn island_params() -> GlassParams {
-    let mut p = GlassParams::default();
-    // Ilha mais escura que o dock para o texto branco ficar legível sobre qualquer fundo.
-    p.tint = [0.04, 0.045, 0.06, 0.46];
-    p.body_alpha = 0.9;
-    p.shadow_opacity = 0.0;
-    p.refraction = 14.0;
-    p.edge_width = 12.0;
-    p.cursor_radius = 70.0;
-    p.cursor_intensity = 0.07;
-    p
+    crate::appearance::glass(crate::appearance::Material::Chrome, 26.0)
 }
 
 /// Retângulo da janela: centralizada no topo do monitor (área inteira, não só a útil).
@@ -348,6 +340,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
 
         let settings = Settings::load();
+        crate::appearance::refresh(&settings);
         let app = Box::new(App {
             hwnd,
             hmon,
@@ -366,7 +359,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             capture: None,
             params: island_params(),
             island: Island::new(),
-            agents: BTreeMap::new(),
+            agents: Default::default(),
             keep_awake: false,
             media: None,
             volume: None,
@@ -488,7 +481,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             Err(e) => log::warn!("câmera/microfone: indisponível ({e})"),
         }
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F'), (HK_BROWSER, 'B')] {
+        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F'), (HK_BROWSER, 'B'), (HK_PREFERENCES, 'S')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
@@ -584,6 +577,9 @@ fn main_loop() -> i32 {
                 if msg.message == WM_QUIT {
                     return app().map(|a| a.finish()).unwrap_or(0);
                 }
+                if crate::preferences::handle_dialog(&msg) {
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -641,7 +637,7 @@ impl App {
 
     /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
     fn glass_live(&self) -> bool {
-        self.quality.uses_capture() && !self.print_visible && !self.battery_saver && !self.hidden_fullscreen
+        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.hidden_fullscreen
     }
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
@@ -834,6 +830,7 @@ impl App {
     /// As barrinhas estão animando agora?
     fn bars_live(&self) -> bool {
         self.bars_on
+            && !crate::appearance::reduced_motion()
             && self.island.kind == Kind::Compact
             && self.island.has_media
             && self.media_info.as_ref().is_some_and(|i| i.playing)
@@ -879,7 +876,13 @@ impl App {
             self.settle_frame = true;
             self.bg_dirty = true;
         }
-        self.island.step(dt);
+        if crate::appearance::reduced_motion() {
+            self.island.w.snap(self.island.w.target);
+            self.island.h.snap(self.island.h.target);
+            self.island.fade.snap(1.0);
+        } else {
+            self.island.step(dt);
+        }
         self.update_levels();
         if let Err(e) = self.render() {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
@@ -918,23 +921,26 @@ impl App {
         let (w, _h) = self.win_size();
         let shape = self.island.shape(w, self.scale);
         let visible = self.island.visible(w, self.scale);
-        self.params.corner_radius = self.island.corner_radius();
+        self.params = if self.island.kind == Kind::Expanded {
+            crate::appearance::glass(crate::appearance::Material::Panel, self.island.corner_radius())
+        } else {
+            GlassParams { corner_radius: self.island.corner_radius(), ..island_params() }
+        };
         let radius_px = self.params.corner_radius * self.scale;
         self.apply_region(shape, radius_px);
         let line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
         let next_line: Option<String> = self.lyric_next();
         // Vidro levemente tingido com a cor da capa enquanto mostra a música.
-        let base = island_params().tint;
+        let base = self.params.tint;
         let accent = self.media_art.as_ref().map(|a| a.accent);
         self.params.tint = match accent {
             Some(a) if self.island.has_media && matches!(self.island.kind, Kind::Compact | Kind::Expanded) => {
-                let k = 0.22;
+                let k = 0.12;
                 [base[0] + (a[0] * 0.5 - base[0]) * k, base[1] + (a[1] * 0.5 - base[1]) * k, base[2] + (a[2] * 0.5 - base[2]) * k, base[3]]
             }
             _ => base,
         };
         let now = Instant::now();
-        let agents: Vec<(String, Duration)> = self.agents.iter().map(|(n, t)| (n.clone(), now.duration_since(*t))).collect();
         let levels = self.bars_live().then_some(self.levels);
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
@@ -981,7 +987,7 @@ impl App {
             (self.win_rect.left, self.win_rect.top),
             shape,
             cursor,
-            &self.params,
+            &crate::appearance::rendered(self.params),
             live,
             self.scale,
         );
@@ -1010,7 +1016,7 @@ impl App {
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
                 accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
             });
-            let extra = draw::Extra { now, agents: &agents };
+            let extra = draw::Extra { now, agents: self.agents.list() };
             draw::content(&ctx, &self.island, view.as_ref(), &extra, visible);
             d2d.PopAxisAlignedClip();
             let end = d2d.EndDraw(None, None);
@@ -1744,6 +1750,15 @@ impl App {
                 self.check_fullscreen();
             }
             topbar::Request::Browser => self.toggle_browser(),
+            topbar::Request::Preferences => self.open_preferences(),
+            topbar::Request::TrayOverflow(owner, id, guid, button, point) => {
+                if let Some(tray) = &self.tray
+                    && let Some(index) = tray.icons.iter().position(|icon| {
+                        if let Some(guid) = guid { icon.guid == Some(guid) } else { icon.owner == owner && icon.id == id }
+                    }) {
+                    tray.click(index, button, point);
+                }
+            }
             topbar::Request::RuleToggle(h) => {
                 if let Some((name, on)) = self.rules.toggle(h) {
                     let text = if on { "Vai abrir sempre neste lugar".to_string() } else { "Regra apagada".to_string() };
@@ -2057,35 +2072,52 @@ impl App {
         false
     }
 
-    /// Mensagem de um agente de IA (vinda de `vitral.exe --agente ...`).
-    pub fn on_agent(&mut self, name: &str, state: &str, text: &str) {
-        let now = Instant::now();
-        let working = matches!(state, "trabalhando" | "working" | "start" | "inicio");
-        log::info!("agente {name}: {state} {text}");
-        let was = self.agents.contains_key(name);
-        if working {
-            self.agents.entry(name.to_string()).or_insert(now);
-            if !was {
-                let msg = if text.is_empty() { "trabalhando…".to_string() } else { text.to_string() };
-                self.island.show_popup(Popup::Agent { name: name.to_string(), working: true, text: msg }, now);
+    fn click_agents(&mut self, x: f32, y: f32) -> bool {
+        let shape = self.island.visible(self.win_size().0, self.scale);
+        if self.island.agents_panel {
+            let [back, previous, next] = draw::agent_nav(shape, self.scale);
+            if draw::hit(&back, x, y) {
+                self.island.agents_panel = false;
+            } else if draw::hit(&previous, x, y) {
+                self.page_agents(false);
+            } else if draw::hit(&next, x, y) {
+                self.page_agents(true);
             }
-        } else {
-            self.agents.remove(name);
-            let msg = if text.is_empty() {
-                if matches!(state, "erro" | "error") { "parou com erro".to_string() } else { "terminou".to_string() }
-            } else {
-                text.to_string()
-            };
-            self.island.show_popup(Popup::Agent { name: name.to_string(), working: false, text: msg }, now);
+            self.dirty = true;
+            return true;
+        }
+        if draw::agent_button(&self.island, shape, self.scale).is_some_and(|r| draw::hit(&r, x, y)) {
+            self.island.agents_panel = true;
+            self.island.agents_page = 0;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    fn page_agents(&mut self, next: bool) {
+        let page = self.island.agents_page;
+        self.island.agents_page = if next { (page + 1).min(self.agents.list().len().saturating_sub(1) / island::AGENT_PAGE) } else { page.saturating_sub(1) };
+        self.dirty = true;
+    }
+
+    /// Mensagem de um agente de IA (vinda de `vitral.exe --agente ...`).
+    pub fn on_agent(&mut self, name: &str, state: &str, text: &str, project: &str, session: &str) {
+        use crate::agents::State;
+        let now = Instant::now();
+        let state = State::parse(state, text);
+        if self.agents.update(name, project, session, state, now) {
+            log::info!("agente {name}: {}", state.label());
+            let text = if text.is_empty() { state.label().to_string() } else { text.chars().take(200).collect() };
+            self.island.show_popup(Popup::Agent { name: name.chars().take(90).collect(), working: state == State::Working, text }, now);
         }
         self.agents_changed();
     }
 
     /// Agente trabalhando: o PC não dorme sozinho (a tela pode apagar). Agente esquecido há 3 h sai.
     fn agents_changed(&mut self) {
-        let now = Instant::now();
-        self.agents.retain(|_, t| now.duration_since(*t) < Duration::from_secs(3 * 3600));
-        let busy = !self.agents.is_empty();
+        let (working, waiting) = self.agents.counts();
+        let busy = working > 0 && self.settings.get_bool("agentes_manter_acordado", true);
         if busy != self.keep_awake {
             self.keep_awake = busy;
             unsafe {
@@ -2094,8 +2126,10 @@ impl App {
             }
             log::info!("{}", if busy { "agente trabalhando: o PC não vai dormir sozinho" } else { "sem agentes: o PC volta a poder dormir" });
         }
-        self.island.agent_busy = busy;
-        self.island.agents_shown = self.agents.len() as u32;
+        self.island.agents_working = working;
+        self.island.agents_waiting = waiting;
+        self.island.agents_shown = self.agents.list().len();
+        self.island.agents_page = self.island.agents_page.min(self.island.agents_shown.saturating_sub(1) / island::AGENT_PAGE);
         self.dirty = true;
     }
 
@@ -2104,6 +2138,19 @@ impl App {
         let now = Instant::now() + Duration::from_secs(3600);
         match what {
             "aberta" => self.island.pinned = true,
+            "configuracoes" => self.open_preferences(),
+            "agentes" => {
+                let now = Instant::now();
+                use crate::agents::State;
+                self.agents.update("Codex", "Vitral", "demo-1", State::Working, now - Duration::from_secs(240));
+                self.agents.update("Claude Code", "Loja", "demo-2", State::Waiting, now - Duration::from_secs(120));
+                self.agents.update("Codex", "Site", "demo-3", State::Working, now - Duration::from_secs(60));
+                self.agents.update("Gemini", "Catálogo", "demo-4", State::Done, now);
+                self.island.agents_working = 2;
+                self.island.agents_waiting = 1;
+                self.island.agents_shown = 4;
+                self.island.agents_panel = true;
+            }
             "barra-controles" | "barra-calendario" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
                 let (kind, tab) = match what {
                     "barra-controles" => (topbar::PanelKind::Control, 0),
@@ -2135,8 +2182,8 @@ impl App {
             "temporizador-aberta" => {
                 self.start_timer(25);
                 self.island.timer = Some((Instant::now() + Duration::from_secs(17 * 60 + 42), Duration::from_secs(25 * 60)));
-                self.agents.insert("Claude Code".into(), Instant::now() - Duration::from_secs(4 * 60));
-                self.island.agent_busy = true;
+                self.agents.update("Claude Code", "Vitral", "", crate::agents::State::Working, Instant::now() - Duration::from_secs(4 * 60));
+                self.island.agents_working = 1;
                 self.island.agents_shown = 1;
                 self.island.pinned = true;
             }
@@ -2250,6 +2297,7 @@ impl App {
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, CMD_PREFERENCES, w!("Configurações do Vitral\tCtrl+Alt+Shift+S"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, w!("Esconder a ilha\tCtrl+Alt+Shift+I"));
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Sair do Vitral\tCtrl+Alt+Shift+Q"));
             // O menu abre logo abaixo da ilha (na mesma direção do mouse), nunca por cima dela.
@@ -2275,6 +2323,7 @@ impl App {
 
     fn on_command(&mut self, cmd: usize) {
         match cmd {
+            CMD_PREFERENCES => self.open_preferences(),
             c if (CMD_Q_BASE..CMD_Q_BASE + 4).contains(&c) => {
                 self.quality = [Quality::Baixo, Quality::Medio, Quality::Alto, Quality::Economia][c - CMD_Q_BASE];
                 log::info!("qualidade: {}", self.quality.label());
@@ -2379,6 +2428,204 @@ impl App {
             _ => {}
         }
         self.dirty = true;
+        self.sync_preferences();
+    }
+
+    fn preferences_snapshot(&self) -> crate::preferences::Snapshot {
+        use crate::preferences::{Action, Snapshot};
+        let state = |on| if on { "Ligado" } else { "Desligado" };
+        let flag = |key, default| self.settings.get_bool(key, default);
+        let dock_size = dock::ICON_SIZES.iter().find(|x| Some(x.2) == self.settings.get("dock_tamanho")).map_or("Médios", |x| x.0);
+        let island_size = SIZES.iter().find(|x| (x.1 - self.size_k).abs() < 0.001).map_or("Normal", |x| x.0);
+        let find_key = if self.search_key.is_empty() { "Sem atalho" } else { self.search_key };
+        let values = [
+            (Action::Contrast, if flag("contraste_alto", false) { "Alto" } else { "Automático" }),
+            (Action::Motion, if flag("movimento_reduzido", false) { "Reduzido" } else { "Automático" }),
+            (Action::Quality, self.quality.label()),
+            (Action::Autostart, state(flag("abrir_com_windows", true))),
+            (Action::Shape, if self.island.notch { "Colada ao topo" } else { "Flutuante" }),
+            (Action::Size, island_size),
+            (Action::IslandOpen, if self.island.open_on_click_only { "Clique" } else { "Mouse" }),
+            (Action::Slim, state(self.island.slim_idle)),
+            (Action::Lyrics, state(self.lyrics_on)),
+            (Action::Dock, state(self.dock.is_some())),
+            (Action::Magnify, state(flag("dock_ampliacao", true))),
+            (Action::DockSize, dock_size),
+            (Action::DockHide, match self.settings.get("dock_ocultar") { Some("nunca") => "Nunca", Some("sempre") => "Sempre", _ => "Quando encostar" }),
+            (Action::Mini, state(flag("dock_mini_sempre", false))),
+            (Action::Taskbar, if self.safe_mode || self.dock.is_none() { "Indisponível" } else { state(self.taskbar_hidden) }),
+            (Action::Bar, state(self.topbar.is_some())),
+            (Action::Floating, state(flag("barra_flutuante", true))),
+            (Action::Stats, state(flag("barra_cpu_memoria", false))),
+            (Action::Tray, state(flag("barra_bandeja", true))),
+            (Action::SearchKey, find_key),
+            (Action::AltTab, state(flag("alt_tab_vitral", true))),
+            (Action::Tile, state(flag("janelas_teclado", true))),
+            (Action::GameOverlay, state(flag("faixa_fps", false))),
+            (Action::Browser, "Abrir"),
+            (Action::AgentBoard, "Ver sessões"),
+            (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
+            (Action::AiUsage, state(flag("uso_ias", true))),
+        ].into_iter().map(|(action, value)| (action, value.to_string())).collect();
+        Snapshot {
+            values,
+            scale: self.size_k,
+            contrast: crate::appearance::high_contrast(),
+            reduced: crate::appearance::reduced_motion(),
+            notch: self.island.notch,
+        }
+    }
+
+    fn open_preferences(&self) {
+        if let Err(error) = crate::preferences::open(self.hwnd, self.preferences_snapshot()) {
+            log::warn!("não deu para abrir as configurações: {error}");
+        }
+    }
+
+    fn sync_preferences(&self) {
+        if crate::preferences::is_open() {
+            crate::preferences::sync(self.preferences_snapshot());
+        }
+    }
+
+    fn refresh_appearance(&mut self) {
+        use crate::appearance;
+        let before = (appearance::high_contrast(), appearance::reduced_motion());
+        appearance::refresh(&self.settings);
+        if before == (appearance::high_contrast(), appearance::reduced_motion()) {
+            return;
+        }
+        self.update_capture();
+        self.bg_dirty = true;
+        self.dirty = true;
+        if let Some(dock) = &mut self.dock {
+            dock.dirty = true;
+        }
+        if let Some(bar) = &mut self.topbar {
+            bar.dirty = true;
+            bar.mark_bg_dirty();
+        }
+        if let Some(launcher) = &mut self.launcher {
+            launcher.dirty = true;
+        }
+        if let Some(switcher) = &mut self.switcher {
+            switcher.dirty = true;
+        }
+    }
+
+    fn toggle_preference(&mut self, key: &str, default: bool) {
+        self.settings.set_bool(key, !self.settings.get_bool(key, default));
+    }
+
+    fn apply_preference(&mut self, action: crate::preferences::Action) {
+        use crate::preferences::Action::*;
+        let command = match action {
+            Autostart => Some(CMD_AUTOSTART),
+            Shape => Some(if self.island.notch { CMD_SHAPE_ISLAND } else { CMD_SHAPE_NOTCH }),
+            Size => {
+                let current = SIZES.iter().position(|item| (item.1 - self.size_k).abs() < 0.001).unwrap_or(1);
+                Some(CMD_SIZE_BASE + (current + 1) % SIZES.len())
+            }
+            Quality => {
+                use vitral_glass::Quality as Level;
+                let current = [Level::Baixo, Level::Medio, Level::Alto, Level::Economia].iter().position(|q| *q == self.quality).unwrap_or(2);
+                Some(CMD_Q_BASE + (current + 1) % 4)
+            }
+            IslandOpen => Some(if self.island.open_on_click_only { CMD_OPEN_HOVER } else { CMD_OPEN_CLICK }),
+            Slim => Some(CMD_SLIM),
+            Lyrics => Some(CMD_LYRICS),
+            Dock => Some(CMD_DOCK),
+            Bar => Some(CMD_BAR),
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.on_command(command);
+            return;
+        }
+        match action {
+            Contrast | Motion => {
+                self.toggle_preference(if action == Contrast { "contraste_alto" } else { "movimento_reduzido" }, false);
+                self.refresh_appearance();
+            }
+            Magnify | Mini | DockSize | DockHide => {
+                match action {
+                    Magnify => self.toggle_preference("dock_ampliacao", true),
+                    Mini => self.toggle_preference("dock_mini_sempre", false),
+                    DockSize => {
+                        let sizes = dock::ICON_SIZES;
+                        let current = sizes.iter().position(|item| Some(item.2) == self.settings.get("dock_tamanho")).unwrap_or(1);
+                        self.settings.set("dock_tamanho", sizes[(current + 1) % sizes.len()].2);
+                    }
+                    DockHide => {
+                        let next = match self.settings.get("dock_ocultar") { Some("nunca") => "inteligente", Some("sempre") => "nunca", _ => "sempre" };
+                        self.settings.set("dock_ocultar", next);
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some(dock) = &mut self.dock {
+                    dock.apply_preferences(&self.settings);
+                }
+            }
+            Taskbar => {
+                if self.dock.is_some() && !self.safe_mode {
+                    self.on_dock_request(dock::Request::ToggleTaskbar);
+                }
+            }
+            Floating | Stats | AiUsage => {
+                match action {
+                    Floating => self.toggle_preference("barra_flutuante", true),
+                    Stats => self.toggle_preference("barra_cpu_memoria", false),
+                    AiUsage => self.toggle_preference("uso_ias", true),
+                    _ => unreachable!(),
+                }
+                if let Some(bar) = &mut self.topbar {
+                    bar.apply_preferences(&self.settings);
+                }
+            }
+            Tray => {
+                self.toggle_preference("barra_bandeja", true);
+                if self.settings.get_bool("barra_bandeja", true) && self.topbar.is_some() {
+                    self.start_tray();
+                } else {
+                    self.tray = None;
+                }
+                if let Some(bar) = &mut self.topbar { bar.dirty = true; }
+            }
+            SearchKey => {
+                if self.search.is_some() {
+                    let i = SEARCH_KEYS.iter().position(|(_, name)| *name == self.search_key).unwrap_or(0);
+                    self.settings.set("atalho_busca", SEARCH_KEYS[(i + 1) % SEARCH_KEYS.len()].1);
+                    self.register_search_key();
+                }
+            }
+            AltTab | Tile => {
+                self.toggle_preference(if action == AltTab { "alt_tab_vitral" } else { "janelas_teclado" }, true);
+                self.apply_window_keys();
+            }
+            GameOverlay => {
+                self.toggle_preference("faixa_fps", false);
+                self.update_game_overlay();
+            }
+            Browser => {
+                self.toggle_browser();
+                return;
+            }
+            AgentBoard => {
+                crate::preferences::close();
+                self.user_hidden = false;
+                self.island.agents_panel = true;
+                self.island.agents_page = 0;
+                self.set_visible_state();
+                return;
+            }
+            KeepAwake => {
+                self.toggle_preference("agentes_manter_acordado", true);
+                self.agents_changed();
+            }
+            _ => return,
+        }
+        self.save_settings();
+        self.sync_preferences();
     }
 
     fn save_settings(&self) {
@@ -2438,6 +2685,7 @@ impl App {
 
     fn finish(&mut self) -> i32 {
         crate::keyhook::stop();
+        crate::preferences::close();
         crate::browser::close();
         self.game_overlay.shutdown();
         let mem = process_stats::memory();
@@ -2737,7 +2985,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_agents(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if a.island.kind != Kind::Expanded {
@@ -2747,6 +2995,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
+                if a.island.agents_panel {
+                    a.page_agents((((wp.0 >> 16) & 0xffff) as i16) < 0);
+                    return LRESULT(0);
+                }
                 // Rodinha sobre a ilha: volume (2% por "clique" da rodinha).
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                 if let Some(v) = &a.volume {
@@ -2820,6 +3072,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_SEARCH => a.toggle_launcher(false),
                     HK_MIC => a.toggle_mic(),
                     HK_BROWSER => a.toggle_browser(),
+                    HK_PREFERENCES => a.open_preferences(),
                     HK_GAME_OVERLAY => {
                         let on = !a.settings.get_bool("faixa_fps", false);
                         a.settings.set_bool("faixa_fps", on);
@@ -2838,6 +3091,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     TIMER_FULLSCREEN => {
                         a.check_fullscreen();
+                        if a.agents.prune(Instant::now()) {
+                            a.agents_changed();
+                        }
                         watchdog::test_hang();
                         // Vigia da música: se travou, troca a thread e relê.
                         if a.media.as_mut().is_some_and(|m| m.check()) {
@@ -2894,9 +3150,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);
-                        if a.bar_ticks % 30 == 0 && !a.agents.is_empty() {
-                            a.agents_changed();
-                        }
                         if a.bar_ticks % 15 == 0 {
                             if let Some(n) = &a.net {
                                 n.refresh();
@@ -2954,11 +3207,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(parts) = parse_copydata(cds) {
                     if parts.first().map(|s| s.as_str()) == Some("agente") && parts.len() >= 3 {
                         let text = parts.get(3).map(|s| s.as_str()).unwrap_or("");
-                        a.on_agent(&parts[1], &parts[2], text);
+                        let project = parts.get(4).map_or("", String::as_str);
+                        let session = parts.get(5).map_or("", String::as_str);
+                        a.on_agent(&parts[1], &parts[2], text, project, session);
                         return LRESULT(1);
                     }
                 }
                 LRESULT(0)
+            }
+            crate::preferences::WM_APP_PREFERENCE => {
+                if crate::preferences::is_open() {
+                    if let Some(action) = crate::preferences::Action::from_id(wp.0) {
+                        a.apply_preference(action);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                a.refresh_appearance();
+                a.sync_preferences();
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             m if m == WM_APP_VOLUME => {
                 let level = wp.0 as f32 / 1000.0;

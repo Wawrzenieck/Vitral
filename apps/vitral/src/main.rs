@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod appearance;
+mod agents;
 mod apps;
 mod autostart;
 mod browser;
@@ -25,6 +27,7 @@ mod rules;
 mod options;
 mod player;
 mod preview;
+mod preferences;
 mod prod;
 mod prodpanel;
 mod sys;
@@ -51,10 +54,11 @@ static ALLOC: vitral_core::alloc::CountingAlloc = vitral_core::alloc::CountingAl
 pub const COPYDATA_MAGIC: usize = 0x5654_524C;
 
 /// Envia um aviso de agente para o Vitral que já está aberto.
-fn send_agent(name: &str, state: &str, text: &str) -> bool {
+fn send_agent(name: &str, state: &str, text: &str, project: &str, session: &str) -> bool {
     unsafe {
         let Ok(hwnd) = FindWindowW(app::CLASS_NAME, None) else { return false };
-        let payload = format!("agente\x1f{name}\x1f{state}\x1f{text}");
+        let fields = [name, state, text, project, session].map(|v| v.replace('\x1f', " "));
+        let payload = format!("agente\x1f{}", fields.join("\x1f"));
         let cds = COPYDATASTRUCT {
             dwData: COPYDATA_MAGIC,
             cbData: payload.len() as u32,
@@ -92,7 +96,9 @@ fn main() {
 
     // Modo "aviso de agente": não abre outra ilha, só avisa a que está aberta.
     if let Some((name, state, text)) = &opts.agent {
-        let ok = send_agent(name, state, text);
+        let detected = opts.agent_project.is_none().then(agents::detect_project).flatten();
+        let project = opts.agent_project.as_deref().or(detected.as_deref()).unwrap_or("");
+        let ok = send_agent(name, state, text, project, opts.agent_session.as_deref().unwrap_or(""));
         std::process::exit(if ok { 0 } else { 1 });
     }
 

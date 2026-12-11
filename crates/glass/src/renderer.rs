@@ -385,7 +385,7 @@ impl GlassRenderer {
             refraction: p.refraction * scale,
             edge_width: p.edge_width * scale,
             chroma: p.chroma,
-            tint: if live { p.tint } else { [0.16, 0.17, 0.20, 1.0] },
+            tint: if live { p.tint } else { [p.static_tint[0], p.static_tint[1], p.static_tint[2], 1.0] },
             light1: [l1[0], l1[1], p.light1.intensity, p.light1.sharpness],
             light1_color: [p.light1.color[0], p.light1.color[1], p.light1.color[2], 1.0],
             light2: [l2[0], l2[1], p.light2.intensity, p.light2.sharpness],

@@ -38,16 +38,7 @@ pub struct GlassWin {
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
 pub fn panel_params(radius: f32) -> GlassParams {
-    let mut p = GlassParams::default();
-    p.corner_radius = radius;
-    p.tint = [0.05, 0.055, 0.07, 0.5];
-    p.body_alpha = 0.92;
-    p.shadow_opacity = 0.0;
-    p.refraction = 10.0;
-    p.edge_width = 10.0;
-    p.cursor_radius = 70.0;
-    p.cursor_intensity = 0.05;
-    p
+    crate::appearance::glass(crate::appearance::Material::Panel, radius)
 }
 
 impl GlassWin {
@@ -192,7 +183,8 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        self.glass.composite_many(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shapes, cursor, &self.params, live, self.scale);
+        let params = crate::appearance::rendered(self.params);
+        self.glass.composite_many(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shapes, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {
             d2d.SetTarget(self.surface.d2d_target());
@@ -265,7 +257,8 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        self.glass.composite(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shape, cursor, &self.params, live, self.scale);
+        let params = crate::appearance::rendered(self.params);
+        self.glass.composite(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shape, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {
             d2d.SetTarget(self.surface.d2d_target());

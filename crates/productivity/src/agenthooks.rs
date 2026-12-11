@@ -79,7 +79,7 @@ pub fn apply(root: &mut Value, exe: &str, on: bool) -> Result<bool, String> {
     if on {
         for (event, rest) in [
             ("UserPromptSubmit", "trabalhando"),
-            ("Notification", "pronto \"precisa de você\""),
+            ("Notification", "aguardando \"precisa de você\""),
             ("Stop", "pronto \"terminou\""),
         ] {
             let entry = Value::Obj(vec![(

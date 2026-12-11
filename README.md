@@ -61,6 +61,7 @@ O que ela faz:
 - **Temporizador**: abra a ilha sem música e escolha 5, 15, 25 ou 45 min. A contagem aparece na pílula (ou como ícone, se houver música); no fim, aviso e um bip.
 - **Câmera e microfone em uso**: bolinhas na pílula enquanto algum app usa.
 - **Agentes de IA** (Claude Code etc.): veja [docs/AGENTES.md](docs/AGENTES.md). Com a ilha aberta, aparece quem está trabalhando e há quanto tempo.
+  A caixa **Agentes** abre os projetos, estados e tempos de cada sessão. Quando há mais de quatro sessões, use as setas ou a rodinha para mudar de página.
 - Mouse parado sobre a ilha (ou clique) abre: relógio, data e temporizador, ou o player completo. Ao tirar o mouse, ela espera um instante antes de fechar.
 - Some sozinha em tela cheia e jogos.
 
@@ -81,7 +82,7 @@ Barra de apps de vidro embaixo da tela, junto com a ilha (mesmo programa, `vitra
 - **Arrastar** um fixado troca de lugar; arrastar para cima e soltar tira do dock.
 - **Botão direito num app**: lista de janelas, nova janela, fixar/tirar do dock, fechar.
 - **Botão direito no dock**: ocultar o dock (nunca / quando uma janela encostar / sempre), tamanho dos ícones, ampliar ao passar o mouse, **esconder a barra de tarefas do Windows**, desligar o dock.
-- Some em tela cheia e jogos.
+- Em tela cheia sem bordas, o dock pode virar um mini dock no topo. A última linha da tela, inclusive em outros monitores, é a área de ativação do dock oculto.
 - Desligou o dock e quer de volta? Botão direito na **ilha** → "Dock". Sem dock, a barra do Windows nunca fica escondida.
 
 ### Esconder a barra de tarefas do Windows (opcional, desligado por padrão)
@@ -98,7 +99,7 @@ Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 ## Barra superior
 
-Faixa de vidro fina no topo do monitor da ilha (a ilha fica no meio dela). Ligada por padrão; janelas maximizadas param embaixo dela.
+Ícones em grupos de vidro nas laterais do monitor da ilha, com a ilha independente no centro. Em telas estreitas, **Mais** abre os controles e ícones que ficaram sem espaço. O botão **IAs** abre os limites e horários de renovação. A barra é ligada por padrão, e as janelas maximizadas param embaixo dela.
 
 - **Esquerda**: botão Iniciar (abre o menu Iniciar do Windows), nome do app em uso e as **áreas de trabalho** (quando há mais de uma; clique para trocar).
 - **Direita**: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
@@ -115,6 +116,16 @@ igual. Se o Vitral fechar ou travar, os programas voltam a falar só com o Explo
 (É a mesma ideia usada por barras alternativas de código aberto; o código do Vitral foi escrito do zero.)
 
 Demonstração: `vitral.exe --prints --demo barra|barra-controles|barra-calendario`.
+
+## Configurações do Vitral
+
+Abra com **Ctrl+Alt+Shift+S** ou com o botão direito na ilha ou na barra superior → **Configurações do Vitral**. As páginas são **Aparência**, **Ilha**, **Dock**, **Barra superior**, **Atalhos** e **Vibe Coding**.
+
+- Em **Aparência**, alterne o contraste e a redução de movimento. A prévia acompanha a aparência escolhida. Em **Ilha**, teste o tamanho e o formato na mesma prévia.
+- Em **Dock**, ajuste ampliação e tamanho, experimente os modos de ocultação, ou ligue o mini dock no topo. O atalho de emergência da barra do Windows continua em **Ctrl+Alt+Shift+F12**.
+- Em **Vibe Coding**, abra o painel de sessões, ajuste o comportamento de suspensão durante tarefas e ligue o painel de uso das IAs.
+
+Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `vitral.exe --prints --demo agentes`.
 
 ## Jogos e navegador rápido
 

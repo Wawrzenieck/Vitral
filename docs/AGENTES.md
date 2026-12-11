@@ -5,12 +5,14 @@ termina ou precisa de você. Qualquer programa pode avisar chamando o `vitral.ex
 
 ```
 vitral.exe --agente "Nome do agente" trabalhando ["texto"]
+vitral.exe --agente "Nome do agente" aguardando ["texto"]
 vitral.exe --agente "Nome do agente" pronto ["texto"]
 vitral.exe --agente "Nome do agente" erro ["texto"]
 ```
 
-- `trabalhando`: aparece um aviso e um robozinho fica na pílula enquanto o agente trabalha.
-- `pronto` / `erro`: aparece o aviso e o robozinho sai.
+- `trabalhando` e `aguardando`: a ilha mostra o resumo dos agentes ativos.
+- `pronto` e `erro`: a sessão fica em **Agentes** por até 30 minutos.
+- A ilha tenta identificar o projeto pela pasta atual. Use `--projeto "Nome ou caminho"` para indicar outro projeto e `--sessao "identificador"` para separar sessões do mesmo agente no mesmo projeto. Passe os mesmos valores ao atualizar o estado.
 - O texto é opcional (até 200 letras).
 - Se a ilha não estiver aberta, o comando termina sem fazer nada.
 
@@ -27,7 +29,7 @@ caminho se o `vitral.exe` estiver em outro lugar.
       { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" trabalhando" } ] }
     ],
     "Notification": [
-      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"precisa de você\"" } ] }
+      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" aguardando \"precisa de você\"" } ] }
     ],
     "Stop": [
       { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"terminou\"" } ] }

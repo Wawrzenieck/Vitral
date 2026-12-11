@@ -10,7 +10,8 @@ use vitral_ui::Spring;
 
 /// Tamanho da janela (DIP). A ilha é desenhada dentro, centralizada no topo.
 pub const WIN_W: f32 = 560.0;
-pub const WIN_H: f32 = 240.0;
+pub const WIN_H: f32 = 320.0;
+pub const AGENT_PAGE: usize = 4;
 /// Distância do topo da tela até a ilha (DIP).
 pub const TOP: f32 = 8.0;
 
@@ -88,10 +89,11 @@ pub struct Island {
     pub media_playing: bool,
     /// Quando a música pausou (a ilha continua compacta por um tempo, sem piscar).
     paused_at: Option<Instant>,
-    /// Há um agente de IA trabalhando (mostra indicador na pílula).
-    pub agent_busy: bool,
-    /// Quantos agentes aparecem na ilha aberta (uma linha cada).
-    pub agents_shown: u32,
+    pub agents_working: usize,
+    pub agents_waiting: usize,
+    pub agents_shown: usize,
+    pub agents_panel: bool,
+    pub agents_page: usize,
     /// Câmera/microfone em uso (mostra indicador na pílula).
     pub camera: bool,
     pub mic: bool,
@@ -116,7 +118,9 @@ struct Content {
     media: bool,
     lyrics: bool,
     indicators: u32,
-    agents: u32,
+    agents: usize,
+    agent_active: bool,
+    agents_panel: bool,
     slim: bool,
 }
 
@@ -125,14 +129,15 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
     match kind {
         Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
+        Kind::Compact if !c.media && c.agent_active => (292.0 + extra, 34.0),
         Kind::Compact if !c.media => (124.0 + extra, 34.0),
-        Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
-        Kind::Compact => (230.0 + extra, 34.0),
+        Kind::Compact if c.lyrics => (320.0 + extra + if c.agent_active { 54.0 } else { 0.0 }, 34.0),
+        Kind::Compact => (230.0 + extra + if c.agent_active { 54.0 } else { 0.0 }, 34.0),
         Kind::Popup => (320.0, 50.0),
-        Kind::Expanded if c.media && c.lyrics => (440.0, 246.0),
-        Kind::Expanded if c.media => (440.0, 192.0),
-        // Relógio + temporizador (+ uma linha por agente de IA trabalhando).
-        Kind::Expanded => (364.0, 124.0 + c.agents.min(3) as f32 * 26.0),
+        Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
+        Kind::Expanded if c.media && c.lyrics => (458.0, if c.agents > 0 { 296.0 } else { 260.0 }),
+        Kind::Expanded if c.media => (458.0, if c.agents > 0 { 240.0 } else { 204.0 }),
+        Kind::Expanded => (380.0, if c.agents > 0 { 154.0 } else { 116.0 }),
     }
 }
 
@@ -152,8 +157,11 @@ impl Island {
             slim_idle: false,
             media_playing: false,
             paused_at: None,
-            agent_busy: false,
+            agents_working: 0,
+            agents_waiting: 0,
             agents_shown: 0,
+            agents_panel: false,
+            agents_page: 0,
             camera: false,
             mic: false,
             mic_muted: false,
@@ -172,6 +180,8 @@ impl Island {
             lyrics: self.has_lyrics,
             indicators: self.indicators(),
             agents: self.agents_shown,
+            agent_active: self.agents_active(),
+            agents_panel: self.agents_panel,
             slim: self.slim_idle,
         }
     }
@@ -183,7 +193,24 @@ impl Island {
 
     /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música).
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agent_busy as u32 + (self.timer.is_some() && self.has_media) as u32
+        self.camera as u32 + (self.mic || self.mic_muted) as u32 + (self.timer.is_some() && self.has_media) as u32
+    }
+
+    pub fn agents_active(&self) -> bool {
+        self.agents_working + self.agents_waiting > 0
+    }
+
+    pub fn compact_media(&self) -> bool {
+        self.has_media && (self.media_playing || self.paused_at.is_some())
+    }
+
+    pub fn agent_summary(&self) -> String {
+        match (self.agents_working, self.agents_waiting) {
+            (0, 0) => "Sessões recentes".into(),
+            (n, 0) => format!("{n} trabalhando"),
+            (0, n) => format!("{n} aguardando"),
+            (busy, wait) => format!("{busy} trabalhando · {wait} aguardando"),
+        }
     }
 
     /// Atualiza a música. Pausas curtas não fecham a ilha compacta.
@@ -270,7 +297,7 @@ impl Island {
             Kind::Expanded
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
-        } else if self.timer.is_some() {
+        } else if self.timer.is_some() || self.agents_active() {
             Kind::Compact
         } else {
             Kind::Idle
@@ -286,9 +313,17 @@ impl Island {
         }
         if self.left_at.is_some_and(|t| now.duration_since(t) >= LEAVE_GRACE) {
             self.left_at = None;
+            self.agents_panel = false;
         }
-        let kind = self.wanted_kind(now);
-        let (tw, th) = size_of(kind, self.content());
+        if self.paused_at.is_some_and(|t| now.duration_since(t) >= PAUSE_LINGER) {
+            self.paused_at = None;
+        }
+        let kind = if self.agents_panel { Kind::Expanded } else { self.wanted_kind(now) };
+        let mut content = self.content();
+        if kind == Kind::Compact {
+            content.media = self.compact_media();
+        }
+        let (tw, th) = size_of(kind, content);
         let changed = kind != self.kind || tw != self.w.target || th != self.h.target;
         if kind != self.kind {
             self.kind = kind;
@@ -383,6 +418,23 @@ mod tests {
         assert_eq!(i.kind, Kind::Compact);
         i.update(t0 + PAUSE_LINGER + Duration::from_secs(1));
         assert_eq!(i.kind, Kind::Idle);
+        assert_eq!(i.next_deadline(), None);
+    }
+
+    #[test]
+    fn agents_keep_their_summary_after_music_pauses() {
+        let mut i = Island::new();
+        let now = Instant::now();
+        i.agents_working = 2;
+        i.agents_waiting = 1;
+        i.set_media(true, true, now);
+        i.update(now);
+        assert!(i.compact_media());
+        i.set_media(true, false, now);
+        i.update(now + PAUSE_LINGER);
+        assert_eq!(i.kind, Kind::Compact);
+        assert!(!i.compact_media());
+        assert_eq!(i.agent_summary(), "2 trabalhando · 1 aguardando");
     }
 
     #[test]

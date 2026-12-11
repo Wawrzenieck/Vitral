@@ -39,7 +39,7 @@ pub const WM_APP_BAR_APPBAR: u32 = WM_APP + 42;
 /// Dados do painel chegaram (rádios, brilho de monitor externo).
 pub const WM_APP_PANEL_DATA: u32 = WM_APP + 43;
 
-pub(crate) const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
+pub(crate) use crate::appearance::ACCENT;
 /// Raio dos grupos de ícones soltos (meia altura: cápsula).
 const PILL_RADIUS: f32 = 13.0;
 const TIP_DELAY: Duration = Duration::from_millis(550);
@@ -62,6 +62,7 @@ enum Hit {
     Ai,
     Dev,
     Search,
+    More,
 }
 
 /// O que a barra pediu para a ilha fazer.
@@ -90,6 +91,8 @@ pub enum Request {
     GameKeys,
     /// Abrir o navegador rápido.
     Browser,
+    Preferences,
+    TrayOverflow(HWND, u32, Option<windows_core::GUID>, tray::Button, POINT),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -244,6 +247,7 @@ struct Tip {
 }
 
 pub struct TopBar {
+    overflow: Vec<Hit>,
     pub hwnd: HWND,
     /// Atalho que a busca rápida conseguiu (para marcar no menu).
     pub search_key: &'static str,
@@ -342,18 +346,36 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 impl TopBar {
+    pub fn apply_preferences(&mut self, settings: &Settings) {
+        let floating = settings.get_bool("barra_flutuante", true);
+        if self.floating != floating {
+            self.floating = floating;
+            self.win.params.corner_radius = if floating { PILL_RADIUS } else { 0.0 };
+            self.pills.clear();
+        }
+        self.stats_on = settings.get_bool("barra_cpu_memoria", false);
+        let ai = settings.get_bool("uso_ias", true);
+        if self.ai_on != ai {
+            self.ai_on = ai;
+            if ai {
+                self.ai_at = None;
+                self.refresh_ai();
+            }
+        }
+        self.mark_bg_dirty();
+        self.dirty = true;
+    }
+
     pub fn create(gpu: &Gpu, hmon: HMONITOR, settings: &Settings, prints: bool, notify: HWND) -> windows_core::Result<Self> {
         let m = sys::monitor_info(hmon).rcMonitor;
         let scale = sys::monitor_scale(hmon);
         let h = (BAR_H * scale).round() as i32;
         let r = RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h };
         let floating = settings.get_bool("barra_flutuante", true);
-        let mut params = panel_params(if floating { PILL_RADIUS } else { 0.0 });
-        params.tint = [0.04, 0.045, 0.06, 0.42];
-        params.edge_width = 6.0;
-        params.refraction = 6.0;
+        let params = crate::appearance::glass(crate::appearance::Material::Chrome, if floating { PILL_RADIUS } else { 0.0 });
         let win = GlassWin::new(gpu, r, scale, false, prints, params)?;
         let mut b = Self {
+            overflow: Vec::new(),
             hwnd: win.hwnd,
             hmon,
             win,
@@ -844,16 +866,25 @@ impl TopBar {
                     .unwrap_or(200.0)
             }
         };
-        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0);
-        let clock_w = measure(&self.win.fonts.body_right, &format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)) + 18.0;
-        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on {
+        let width = w / s;
+        let (left_edge, right_edge) = bar_edges(width);
+        let left_ai = self.ai_on && width < 1500.0 && left_edge >= 111.0;
+        let left_fixed = if left_ai { 114.0 } else { 72.0 };
+        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(180.0).min((left_edge - left_fixed - 12.0).max(0.0));
+        let clock = if width >= 1050.0 {
+            format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)
+        } else {
+            format!("{:02}:{:02}", t.wHour, t.wMinute)
+        };
+        let clock_w = measure(&self.win.fonts.body_right, &clock) + 18.0;
+        let mut overflow = Vec::new();
+        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on && !left_ai {
             self.ai_chips().into_iter().map(|(l, u)| { let w = measure(&self.win.fonts.body, &l) + 24.0; (l, u, w) }).collect()
         } else {
             Vec::new()
         };
         let mut name_rect = rect(0.0, 0.0, 0.0, 0.0);
         let floating = self.floating;
-        let clock = format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute);
         let app_name = self.app_name.clone();
         let desks = self.desks;
         // A área atual mostra o nome (se tiver); as outras, só o número.
@@ -910,27 +941,32 @@ impl TopBar {
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
             hits.push((Hit::Search, r));
             x += 36.0;
-            c.white(0.95);
-            name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
-            unsafe {
-                c.d2d.DrawText(
-                    &app_name.encode_utf16().collect::<Vec<u16>>(),
-                    &c.fonts.title,
-                    &sr(c, rect(x + 4.0, 0.0, name_w, bh)),
-                    c.brush,
-                    windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
+            if left_ai {
+                let r = rect(x, 3.0, 36.0, bh - 6.0);
+                hl(c, r, Hit::Ai);
+                c.white(0.96);
+                text::draw(c.d2d, &c.fonts.button, c.brush, "IAs", sr(c, r));
+                hits.push((Hit::Ai, r));
+                x += 42.0;
             }
-            x += name_w + 10.0;
+            c.white(0.95);
+            if name_w >= 24.0 {
+                name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
+                text::draw(c.d2d, &c.fonts.title, c.brush, &app_name, sr(c, rect(x + 4.0, 0.0, name_w, bh)));
+                x += name_w + 10.0;
+            }
             if let Some((_, cur)) = desks {
                 for (i, (label, dw)) in desk_w.iter().enumerate() {
-                    let r = rect(x, 6.0, *dw, bh - 12.0);
                     let id = Hit::Desk(i);
+                    if x + dw + 5.0 > left_edge {
+                        overflow.push(id);
+                        continue;
+                    }
+                    let r = rect(x, 5.0, *dw, bh - 10.0);
                     if i == cur {
-                        c.white(0.85);
-                        c.fill_round(sr(c, r), c.s(5.0));
-                        c.color(0.05, 0.05, 0.07, 1.0);
+                        c.color(ACCENT.0, ACCENT.1, ACCENT.2, 0.95);
+                        c.fill_round(sr(c, r), c.s(6.0));
+                        c.color(0.04, 0.08, 0.15, 1.0);
                     } else {
                         hl(c, r, id);
                         c.white(0.7);
@@ -951,8 +987,13 @@ impl TopBar {
             // Ícones soltos: um respiro entre os grupos (cada um vira uma cápsula).
             let gap = if floating { 18.0 } else { 0.0 };
             let mut x = right - cw - 4.0 - gap;
+            // A faixa lateral deixa espaço para o menu, mesmo com todos os controles ligados.
+            let floor = right_edge + 49.0;
             if let Some((charging, pct)) = battery {
-                let bw = 78.0;
+                let bw = 68.0;
+                if x - bw < floor {
+                    overflow.push(Hit::Battery);
+                } else {
                 let r = rect(x - bw, 3.0, bw, bh - 6.0);
                 hl(c, r, Hit::Battery);
                 let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
@@ -961,8 +1002,10 @@ impl TopBar {
                 draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), pct as f32 / 100.0, col, charging);
                 hits.push((Hit::Battery, r));
                 x -= bw + 2.0;
+                }
             }
             // Som.
+            if x - 30.0 < floor { overflow.push(Hit::Volume); } else {
             let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Volume);
             let g = match volume {
@@ -976,7 +1019,9 @@ impl TopBar {
             text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
             hits.push((Hit::Volume, r));
             x -= 32.0;
+            }
             // Rede.
+            if x - 30.0 < floor { overflow.push(Hit::Net); } else {
             let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Net);
             let (g, a) = match net.kind {
@@ -994,9 +1039,11 @@ impl TopBar {
             }
             hits.push((Hit::Net, r));
             x -= 34.0;
+            }
             // Clima.
             if let Some((temp, code, day)) = weather {
                 let ww = 58.0;
+                if x - ww < floor { overflow.push(Hit::Weather); } else {
                 let r = rect(x - ww, 3.0, ww, bh - 6.0);
                 hl(c, r, Hit::Weather);
                 prodpanel::draw_sky(c, r.left + 14.0, cy, 17.0, vitral_productivity::weather::sky(code), day);
@@ -1004,10 +1051,12 @@ impl TopBar {
                 text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{temp:.0}°"), sr(c, rect(r.left + 27.0, 0.0, ww - 27.0, bh)));
                 hits.push((Hit::Weather, r));
                 x -= ww + 4.0;
+                }
             }
             // Foco (Pomodoro, tarefas, notas, lembretes).
             {
                 let fw = if pomo.is_some() { 80.0 } else { 30.0 };
+                if x - fw < floor { overflow.push(Hit::Focus); } else {
                 let r = rect(x - fw, 3.0, fw, bh - 6.0);
                 hl(c, r, Hit::Focus);
                 match pomo {
@@ -1026,10 +1075,14 @@ impl TopBar {
                 }
                 hits.push((Hit::Focus, r));
                 x -= fw + 4.0;
+                }
             }
+            let before_dev = x;
+            if floating && x - 54.0 >= floor { x -= 10.0; }
             // Servidores de desenvolvimento abertos.
             if dev_n > 0 {
                 let dw = 52.0;
+                if x - dw < floor { overflow.push(Hit::Dev); } else {
                 let r = rect(x - dw, 3.0, dw, bh - 6.0);
                 hl(c, r, Hit::Dev);
                 c.color(0.36, 0.82, 0.52, 1.0);
@@ -1038,10 +1091,27 @@ impl TopBar {
                 text::draw(c.d2d, &c.fonts.body, c.brush, &format!("</> {dev_n}"), sr(c, rect(r.left + 17.0, 0.0, dw - 17.0, bh)));
                 hits.push((Hit::Dev, r));
                 x -= dw + 4.0;
+                }
             }
             // Uso das IAs: os limites mais perto de acabar (e os fixados), como "Codex 5h 42%".
+            if self.ai_on && !left_ai && ai_chips.is_empty() {
+                if x - 40.0 >= floor {
+                    let r = rect(x - 40.0, 3.0, 40.0, bh - 6.0);
+                    hl(c, r, Hit::Ai);
+                    c.white(0.94);
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
+                    hits.push((Hit::Ai, r));
+                    x -= 44.0;
+                } else {
+                    overflow.push(Hit::Ai);
+                }
+            }
             for (label, used, aw) in ai_chips.iter().rev() {
                 let aw = *aw;
+                if x - aw < floor {
+                    if !overflow.contains(&Hit::Ai) { overflow.push(Hit::Ai); }
+                    continue;
+                }
                 let r = rect(x - aw, 3.0, aw, bh - 6.0);
                 hl(c, r, Hit::Ai);
                 let col = ai_color(*used);
@@ -1052,9 +1122,21 @@ impl TopBar {
                 hits.push((Hit::Ai, r));
                 x -= aw + 4.0;
             }
+            if overflow.contains(&Hit::Ai) {
+                if !hits.iter().any(|(h, _)| *h == Hit::Ai) && x - 40.0 >= floor {
+                    let r = rect(x - 40.0, 3.0, 40.0, bh - 6.0);
+                    hl(c, r, Hit::Ai);
+                    c.white(0.94);
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
+                    hits.push((Hit::Ai, r));
+                    x -= 44.0;
+                }
+                if hits.iter().any(|(h, _)| *h == Hit::Ai) { overflow.retain(|h| *h != Hit::Ai); }
+            }
             // CPU e memória.
             if let Some((cpu, mem)) = stats {
                 let sw = 118.0;
+                if x - sw < floor { overflow.push(Hit::Stats); } else {
                 let r = rect(x - sw, 3.0, sw, bh - 6.0);
                 hl(c, r, Hit::Stats);
                 c.white(0.8);
@@ -1062,9 +1144,11 @@ impl TopBar {
                 text::draw(c.d2d, &c.fonts.small, c.brush, &t, sr(c, rect(r.left + 6.0, 0.0, sw - 6.0, bh)));
                 hits.push((Hit::Stats, r));
                 x -= sw + 4.0;
+                }
             }
+            if before_dev - x <= 10.0 { x = before_dev; }
             // Bandeja (da direita para a esquerda, na ordem em que os programas abriram).
-            if !icons.is_empty() {
+            if !icons.is_empty() && x - 26.0 - gap >= floor {
                 if floating {
                     x -= gap;
                 } else {
@@ -1074,6 +1158,10 @@ impl TopBar {
                 }
             }
             for (i, bmp) in icons.iter().rev() {
+                if x - 26.0 < floor {
+                    overflow.push(Hit::Tray(*i));
+                    continue;
+                }
                 let r = rect(x - 26.0, 3.0, 26.0, bh - 6.0);
                 hl(c, r, Hit::Tray(*i));
                 if let Some(b) = bmp {
@@ -1084,13 +1172,30 @@ impl TopBar {
                 }
                 hits.push((Hit::Tray(*i), r));
                 x -= 26.0;
-                if x < w / s * 0.62 {
-                    break;
-                }
+            }
+            if !overflow.is_empty() {
+                let left = (x - 43.0).max(right_edge);
+                let r = rect(left, 3.0, 39.0, bh - 6.0);
+                hl(c, r, Hit::More);
+                c.white(0.95);
+                text::draw(c.d2d, &c.fonts.button, c.brush, "Mais", sr(c, r));
+                hits.push((Hit::More, r));
             }
         })?;
         // Onde cada ícone da bandeja ficou na tela (os programas perguntam).
         if let Some(tr) = tray.as_deref_mut() {
+            let more = hits.iter().find(|(h, _)| *h == Hit::More).map(|(_, r)| r);
+            for h in &overflow {
+                if let (Hit::Tray(i), Some(r)) = (*h, more)
+                    && let Some(icon) = tr.icons.get_mut(i) {
+                    icon.screen = RECT {
+                        left: self.win.rect.left + (r.left * s) as i32,
+                        top: self.win.rect.top + (r.top * s) as i32,
+                        right: self.win.rect.left + (r.right * s) as i32,
+                        bottom: self.win.rect.top + (r.bottom * s) as i32,
+                    };
+                }
+            }
             for (h, r) in &hits {
                 if let Hit::Tray(i) = h {
                     if let Some(ic) = tr.icons.get_mut(*i) {
@@ -1109,6 +1214,7 @@ impl TopBar {
         let changed = self.floating && pills != self.pills;
         self.pills = pills;
         self.hits = hits;
+        self.overflow = overflow;
         self.frames += 1;
         self.dirty = changed;
         // Dica do ícone da bandeja.
@@ -1178,9 +1284,12 @@ impl TopBar {
         };
         let m = sys::monitor_info(self.hmon).rcMonitor;
         let ax = self.win.rect.left as f32 + anchor.right * s;
-        let left = (ax - pw * s).clamp(m.left as f32 + 6.0, m.right as f32 - pw * s - 6.0) as i32;
         let top = self.win.rect.bottom + (6.0 * s) as i32;
-        let rc = RECT { left, top, right: left + (pw * s) as i32, bottom: (top + (ph * s) as i32).min(m.bottom - 6) };
+        let s = s.min((m.right - m.left - 12).max(1) as f32 / pw)
+            .min((m.bottom - top - 6).max(1) as f32 / ph);
+        let min_left = m.left as f32 + 6.0;
+        let left = (ax - pw * s).clamp(min_left, (m.right as f32 - pw * s - 6.0).max(min_left)) as i32;
+        let rc = RECT { left, top, right: left + (pw * s).round().max(1.0) as i32, bottom: top + (ph * s).round().max(1.0) as i32 };
         let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
         win.show(true);
         let data = Arc::new(Mutex::new(PanelData::default()));
@@ -1371,45 +1480,8 @@ impl TopBar {
                             tr.click(i, b, self.cursor_screen());
                         }
                     }
-                    Some((h, r)) if msg == WM_LBUTTONUP => match h {
-                        Hit::Start => req = Request::Start,
-                        Hit::Search => req = Request::Search,
-                        Hit::Desk(i) => {
-                            if let Some((_, cur)) = self.desks {
-                                vitral_shell::vdesk::switch(i as i32 - cur as i32);
-                                self.check_desks();
-                            }
-                        }
-                        Hit::Clock | Hit::Weather => {
-                            if let Some(g) = gpu {
-                                let _ = self.open_panel(g, PanelKind::Calendar, r);
-                            }
-                        }
-                        Hit::Focus => {
-                            if let Some(g) = gpu {
-                                let _ = self.open_panel(g, PanelKind::Focus, r);
-                            }
-                        }
-                        Hit::Dev => {
-                            if let Some(g) = gpu {
-                                let _ = self.open_panel(g, PanelKind::Dev, r);
-                            }
-                        }
-                        Hit::Ai => {
-                            if let Some(g) = gpu {
-                                let _ = self.open_panel(g, PanelKind::Ai, r);
-                                self.ai_at = None;
-                                self.refresh_ai();
-                            }
-                        }
-                        Hit::Net | Hit::Volume | Hit::Battery => {
-                            if let Some(g) = gpu {
-                                let _ = self.open_panel(g, PanelKind::Control, r);
-                            }
-                        }
-                        Hit::Stats => open_uri("taskmgr.exe"),
-                        Hit::Tray(_) => {}
-                    },
+                    Some((Hit::More, r)) if msg == WM_LBUTTONUP => req = self.open_overflow(r, gpu, tray),
+                    Some((h, r)) if msg == WM_LBUTTONUP => req = self.activate_hit(h, r, gpu),
                     _ if msg == WM_RBUTTONUP => req = self.menu(settings),
                     _ => {}
                 }
@@ -1444,6 +1516,105 @@ impl TopBar {
         (r, req)
     }
 
+    fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
+        match h {
+        Hit::Start => return Request::Start,
+        Hit::Search => return Request::Search,
+        Hit::Desk(i) => {
+            if let Some((_, cur)) = self.desks {
+                vitral_shell::vdesk::switch(i as i32 - cur as i32);
+                self.check_desks();
+            }
+        }
+        Hit::Clock | Hit::Weather => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Calendar, r);
+            }
+        }
+        Hit::Focus => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Focus, r);
+            }
+        }
+        Hit::Dev => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Dev, r);
+            }
+        }
+        Hit::Ai => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Ai, r);
+                self.ai_at = None;
+                self.refresh_ai();
+            }
+        }
+        Hit::Net | Hit::Volume | Hit::Battery => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Control, r);
+            }
+        }
+        Hit::Stats => open_uri("taskmgr.exe"),
+        Hit::Tray(_) | Hit::More => {}
+        }
+        Request::None
+    }
+
+    fn open_overflow(&mut self, r: D2D_RECT_F, gpu: Option<&Gpu>, tray: Option<&Tray>) -> Request {
+        #[derive(Clone, Copy)]
+        enum Choice {
+            Control(Hit),
+            Icon(HWND, u32, Option<windows_core::GUID>, tray::Button),
+        }
+        let mut choices = Vec::new();
+        let x = self.win.rect.left + (r.right * self.scale) as i32;
+        let y = self.win.rect.bottom + 4;
+        let command = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return Request::None };
+            for h in self.overflow.iter().copied() {
+                let label = match h {
+                    Hit::Desk(i) => Some(self.desk_names.get(i).filter(|n| !n.is_empty())
+                        .map_or_else(|| format!("Área de trabalho {}", i + 1), |n| format!("Área {} · {n}", i + 1))),
+                    Hit::Net => Some("Rede".into()),
+                    Hit::Volume => Some("Volume".into()),
+                    Hit::Battery => Some("Bateria".into()),
+                    Hit::Weather => Some("Clima e calendário".into()),
+                    Hit::Focus => Some("Foco e produtividade".into()),
+                    Hit::Dev => Some("Servidores de desenvolvimento".into()),
+                    Hit::Ai => Some("Uso das IAs".into()),
+                    Hit::Stats => Some("CPU e memória".into()),
+                    Hit::Tray(i) => tray.and_then(|t| t.icons.get(i)).map(|icon| {
+                        icon.tip.lines().next().filter(|tip| !tip.is_empty()).map_or_else(|| format!("Ícone da bandeja {}", i + 1), str::to_owned)
+                    }),
+                    _ => None,
+                };
+                let Some(label) = label else { continue };
+                let label = label.replace('&', "&&");
+                if let Hit::Tray(index) = h {
+                    let Some(icon) = tray.and_then(|t| t.icons.get(index)) else { continue };
+                    let Ok(sub) = CreatePopupMenu() else { continue };
+                    choices.push(Choice::Icon(icon.owner, icon.id, icon.guid, tray::Button::Left));
+                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), w!("Abrir ícone"));
+                    choices.push(Choice::Icon(icon.owner, icon.id, icon.guid, tray::Button::Right));
+                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), w!("Menu do ícone"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(label));
+                } else {
+                    choices.push(Choice::Control(h));
+                    let _ = AppendMenuW(menu, MF_STRING, choices.len(), &HSTRING::from(label));
+                }
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+            let selected = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, self.hwnd, None);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            selected.0 as usize
+        };
+        match command.checked_sub(1).and_then(|id| choices.get(id)).copied() {
+            Some(Choice::Icon(owner, id, guid, button)) => Request::TrayOverflow(owner, id, guid, button, POINT { x, y }),
+            Some(Choice::Control(h)) => self.activate_hit(h, r, gpu),
+            None => Request::None,
+        }
+    }
+
     fn cursor_screen_xy(&self) -> (i32, i32) {
         let mut p = POINT::default();
         unsafe {
@@ -1458,6 +1629,7 @@ impl TopBar {
     }
 
     fn menu(&mut self, settings: &mut Settings) -> Request {
+        const C_PREFS: usize = 58;
         const C_STATS: usize = 1;
         const C_DATE: usize = 2;
         const C_TASKMGR: usize = 3;
@@ -1486,6 +1658,8 @@ impl TopBar {
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
+            let _ = AppendMenuW(menu, MF_STRING, C_PREFS, w!("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, w!("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
@@ -1567,6 +1741,7 @@ impl TopBar {
             c.0 as usize
         };
         match cmd {
+            C_PREFS => return Request::Preferences,
             C_STATS => {
                 self.stats_on = !self.stats_on;
                 settings.set_bool("barra_cpu_memoria", self.stats_on);
@@ -1976,14 +2151,21 @@ impl TopBar {
 }
 
 /// Junta os itens da barra em grupos (cápsulas de vidro soltas).
+fn bar_edges(width: f32) -> (f32, f32) {
+    let half = 263.0f32.min(((width - 246.0) * 0.5).max(0.0));
+    ((width * 0.5 - half - 8.0).max(0.0), width * 0.5 + half + 8.0)
+}
+
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
         Hit::Start | Hit::Search | Hit::Desk(_) => 0,
-        Hit::Tray(_) => 1,
-        Hit::Clock => 3,
-        _ => 2,
+        Hit::Ai if hits.iter().find(|(hit, _)| hit == h).is_some_and(|(_, r)| r.left < 115.0) => 0,
+        Hit::Tray(_) | Hit::More => 1,
+        Hit::Ai | Hit::Dev | Hit::Stats => 2,
+        Hit::Clock => 4,
+        _ => 3,
     };
-    let mut boxes: [Option<(f32, f32)>; 4] = [None; 4];
+    let mut boxes: [Option<(f32, f32)>; 5] = [None; 5];
     let mut add = |g: usize, r: &D2D_RECT_F| {
         boxes[g] = Some(match boxes[g] {
             Some((l, rr)) => (l.min(r.left), rr.max(r.right)),
@@ -2241,7 +2423,10 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
 
 fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
     match on {
-        Some(true) => c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover { 0.95 } else { 0.85 }),
+        Some(true) => {
+            let (r, g, b) = crate::appearance::ACTION_FILL;
+            c.color(r, g, b, if hover { 1.0 } else { 0.85 });
+        }
         _ => c.white(if hover { 0.17 } else { 0.1 }),
     }
     c.fill_round(sr(c, r), c.s(12.0));
@@ -2668,5 +2853,17 @@ mod tests {
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(days_in_month(2026, 2), 28);
         assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn bar_preserves_room_for_island_and_side_controls() {
+        for width in [540.0, 800.0, 1080.0, 2560.0] {
+            let (left, right) = bar_edges(width);
+            assert!(left >= 111.0 && width - right >= 111.0);
+            assert!(right - left >= 260.0);
+            if width >= 800.0 {
+                assert!(right - left >= 526.0);
+            }
+        }
     }
 }

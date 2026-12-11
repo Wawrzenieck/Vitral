@@ -212,7 +212,8 @@ fn focus_tab(c: &Ctx, pw: f32, top: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hov
     for (k, (id, l)) in [(PHit::PomoStart, main), (PHit::PomoSkip, "Pular"), (PHit::PomoStop, "Parar")].into_iter().enumerate() {
         let r = rect(bx + k as f32 * (bw + 10.0), by, bw, 32.0);
         if k == 0 {
-            c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover == Some(id) { 0.95 } else { 0.8 });
+            let (red, green, blue) = crate::appearance::ACTION_FILL;
+            c.color(red, green, blue, if hover == Some(id) { 1.0 } else { 0.8 });
             c.fill_round(sr(c, r), c.s(9.0));
             c.white(1.0);
             text::draw(c.d2d, &c.fonts.button, c.brush, l, sr(c, r));

@@ -29,6 +29,29 @@ const TITLE_H: f32 = 24.0;
 const CELL_W: f32 = 220.0;
 const CELL_H: f32 = 140.0;
 
+fn grid(n: usize, width: f32, height: f32) -> (usize, f32) {
+    let n = n.max(1);
+    (1..=n.min(8))
+        .map(|columns| {
+            let rows = n.div_ceil(columns);
+            let w = 2.0 * PAD + (CELL_W + GAP) * columns as f32 - GAP;
+            let h = 2.0 * PAD + (CELL_H + TITLE_H + GAP) * rows as f32 - GAP;
+            (columns, (width / w).min(height / h).min(1.0))
+        })
+        .reduce(|best, next| if next.1 >= best.1 { next } else { best })
+        .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn preview_grid_fits_a_narrow_monitor() {
+    let n = 12usize;
+    let (cols, scale) = grid(n, 720.0, 530.0);
+    assert!(cols > 1 && cols < n);
+    assert!((2.0 * PAD + cols as f32 * (CELL_W + GAP) - GAP) * scale <= 720.01);
+    assert!((2.0 * PAD + n.div_ceil(cols) as f32 * (CELL_H + TITLE_H + GAP) - GAP) * scale <= 530.01);
+}
+
 struct Thumb {
     hwnd: HWND,
     thumb: isize,
@@ -36,6 +59,7 @@ struct Thumb {
     /// Célula inteira (título + imagem), em DIP da janela.
     cell: D2D_RECT_F,
     close: D2D_RECT_F,
+    title_h: f32,
 }
 
 pub enum Action {
@@ -59,26 +83,28 @@ impl Preview {
     /// `anchor_x`: centro do ícone na tela; `bottom`: onde a parte de baixo encosta (tela, px).
     #[allow(clippy::too_many_arguments)]
     pub fn new(gpu: &Gpu, item: usize, windows: &[HWND], anchor_x: i32, bottom: i32, hmon: HMONITOR, scale: f32, prints: bool) -> windows_core::Result<Self> {
-        let n = windows.len().max(1) as f32;
         let m = sys::monitor_info(hmon).rcWork;
-        // Cabe na largura do monitor: diminui as células se precisar.
-        let max_w = (m.right - m.left) as f32 / scale - 40.0;
-        let k = ((max_w - PAD * 2.0 - GAP * (n - 1.0)) / (n * CELL_W)).clamp(0.45, 1.0);
-        let (cw, ch) = (CELL_W * k, CELL_H * k);
-        let w = PAD * 2.0 + n * cw + (n - 1.0) * GAP;
-        let h = PAD * 2.0 + TITLE_H + ch;
+        let n = windows.len().max(1);
+        let max_w = ((m.right - m.left - 16) as f32 / scale).max(1.0);
+        let max_h = ((bottom - m.top - 8) as f32 / scale).max(1.0);
+        let (columns, k) = grid(n, max_w, max_h);
+        let (cw, tile_h, pad, gap) = (CELL_W * k, (CELL_H + TITLE_H) * k, PAD * k, GAP * k);
+        let w = 2.0 * pad + columns as f32 * (cw + gap) - gap;
+        let h = 2.0 * pad + n.div_ceil(columns) as f32 * (tile_h + gap) - gap;
         let (wp, hp) = ((w * scale) as i32, (h * scale) as i32);
-        let left = (anchor_x - wp / 2).clamp(m.left + 8, (m.right - wp - 8).max(m.left));
+        let left = (anchor_x - wp / 2).clamp(m.left + 8, (m.right - wp - 8).max(m.left + 8));
         let top = (bottom - hp).max(m.top);
         let rc = RECT { left, top, right: left + wp, bottom: top + hp };
         let win = GlassWin::new(gpu, rc, scale, false, prints, panel_params(14.0))?;
         let mut thumbs = Vec::new();
         for (i, &hw) in windows.iter().enumerate() {
-            let x = PAD + i as f32 * (cw + GAP);
-            let cell = rect(x, PAD, cw, TITLE_H + ch);
-            let close = rect(x + cw - 22.0, PAD + 2.0, 20.0, 20.0);
+            let x = pad + (i % columns) as f32 * (cw + gap);
+            let y = pad + (i / columns) as f32 * (tile_h + gap);
+            let title_h = TITLE_H * k;
+            let cell = rect(x, y, cw, tile_h);
+            let close = rect(x + cw - 22.0 * k, y + 2.0 * k, 20.0 * k, 20.0 * k);
             let thumb = unsafe { DwmRegisterThumbnail(win.hwnd, hw).unwrap_or(0) };
-            thumbs.push(Thumb { hwnd: hw, thumb, title: apps::window_title(hw), cell, close });
+            thumbs.push(Thumb { hwnd: hw, thumb, title: apps::window_title(hw), cell, close, title_h });
         }
         let mut p = Self { win, thumbs, windows: windows.to_vec(), item, mouse: None, tracking: false, dirty: true };
         p.place_thumbs();
@@ -115,7 +141,8 @@ impl Preview {
             }
             let src = unsafe { DwmQueryThumbnailSourceSize(t.thumb).unwrap_or(SIZE { cx: 16, cy: 9 }) };
             let (sw, sh) = (src.cx.max(1) as f32, src.cy.max(1) as f32);
-            let area = rect(t.cell.left + 4.0, t.cell.top + TITLE_H, t.cell.right - t.cell.left - 8.0, t.cell.bottom - t.cell.top - TITLE_H - 4.0);
+            let pad = 4.0 * t.title_h / TITLE_H;
+            let area = rect(t.cell.left + pad, t.cell.top + t.title_h, t.cell.right - t.cell.left - 2.0 * pad, t.cell.bottom - t.cell.top - t.title_h - pad);
             let (aw, ah) = (area.right - area.left, area.bottom - area.top);
             let f = (aw / sw).min(ah / sh);
             let (dw, dh) = (sw * f, sh * f);
@@ -150,34 +177,23 @@ impl Preview {
         let s = self.win.scale;
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
-        let cells: Vec<(D2D_RECT_F, D2D_RECT_F, String)> = self.thumbs.iter().map(|t| (t.cell, t.close, t.title.clone())).collect();
+        let thumbs = &self.thumbs;
         self.win.draw(gpu, capture, quality, ShapeRect { x: 0.0, y: 0.0, w, h }, cursor, |c| {
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
-            for (i, (cell, close, title)) in cells.iter().enumerate() {
+            for (i, t) in thumbs.iter().enumerate() {
+                let (cell, close) = (t.cell, t.close);
                 let hovered = hover.map(|h| h.0) == Some(i);
-                if hovered {
-                    c.white(0.13);
-                    c.fill_round(sr(*cell), c.s(10.0));
-                }
+                c.white(if hovered { 0.13 } else { 0.055 });
+                c.fill_round(sr(cell), c.s(10.0));
                 c.white(0.92);
-                let tr = rect(cell.left + 8.0, cell.top + 2.0, cell.right - cell.left - if hovered { 34.0 } else { 14.0 }, TITLE_H - 4.0);
-                let t: Vec<u16> = title.encode_utf16().collect();
-                unsafe {
-                    c.d2d.DrawText(
-                        &t,
-                        &c.fonts.small,
-                        &sr(tr),
-                        c.brush,
-                        windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                let tr = rect(cell.left + 8.0, cell.top, (cell.right - cell.left - if hovered { 32.0 } else { 14.0 }).max(0.0), t.title_h);
+                text::draw(c.d2d, &c.fonts.small, c.brush, &t.title, sr(tr));
                 if hovered {
                     let on_close = hover.is_some_and(|h| h.1);
                     c.color(1.0, 0.36, 0.32, if on_close { 0.95 } else { 0.55 });
-                    c.fill_round(sr(*close), c.s(10.0));
+                    c.fill_round(sr(close), c.s((close.right - close.left) * 0.5));
                     c.white(1.0);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "×", sr(rect(close.left, close.top - 1.0, 20.0, 20.0)));
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "×", sr(close));
                 }
             }
         })?;
