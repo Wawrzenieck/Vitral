@@ -53,6 +53,11 @@ pub fn panel_params(radius: f32) -> GlassParams {
 impl GlassWin {
     /// `activate`: a janela recebe o foco (painéis que fecham ao clicar fora).
     pub fn new(gpu: &Gpu, rect: RECT, scale: f32, activate: bool, prints: bool, params: GlassParams) -> windows_core::Result<Self> {
+        Self::new_class(CLASS_NAME, gpu, rect, scale, activate, prints, params)
+    }
+
+    /// Igual a `new`, com outra classe de janela (o menu usa a sua).
+    pub fn new_class(class: PCWSTR, gpu: &Gpu, rect: RECT, scale: f32, activate: bool, prints: bool, params: GlassParams) -> windows_core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
             let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
@@ -60,7 +65,7 @@ impl GlassWin {
                 ex |= WS_EX_NOACTIVATE;
             }
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            let hwnd = CreateWindowExW(ex, CLASS_NAME, w!("Vitral"), WS_POPUP, rect.left, rect.top, w, h, None, None, Some(hinst.into()), None)?;
+            let hwnd = CreateWindowExW(ex, class, w!("Vitral"), WS_POPUP, rect.left, rect.top, w, h, None, None, Some(hinst.into()), None)?;
             if !prints {
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }

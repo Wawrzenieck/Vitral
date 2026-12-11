@@ -1470,6 +1470,7 @@ impl TopBar {
                         }
                     }
                     Some((Hit::More, r)) if msg == WM_LBUTTONUP => req = self.open_overflow(r, gpu, tray),
+                    Some((Hit::Start, r)) if msg == WM_RBUTTONUP => self.system_menu(r),
                     Some((h, r)) if msg == WM_LBUTTONUP => req = self.activate_hit(h, r, gpu),
                     _ if msg == WM_RBUTTONUP => req = self.menu(settings),
                     _ => {}
@@ -1592,10 +1593,10 @@ impl TopBar {
                 }
             }
             let _ = SetForegroundWindow(self.hwnd);
-            let selected = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, self.hwnd, None);
+            let selected = crate::menu::track(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, self.hwnd);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
-            selected.0 as usize
+            selected
         };
         match command.checked_sub(1).and_then(|id| choices.get(id)).copied() {
             Some(Choice::Icon(owner, id, guid, button)) => Request::TrayOverflow(owner, id, guid, button, POINT { x, y }),
@@ -1615,6 +1616,79 @@ impl TopBar {
     fn cursor_screen(&self) -> POINT {
         let (x, y) = self.cursor_screen_xy();
         POINT { x, y }
+    }
+
+    /// Menu do sistema (botão direito no logo): atalhos do Windows e energia, em vidro.
+    fn system_menu(&mut self, r: D2D_RECT_F) {
+        const ITEMS: &[(&str, &str, char)] = &[
+            ("Sobre este computador", "ms-settings:about", '\u{E7F4}'),
+            ("Configurações do Windows", "ms-settings:", '\u{E713}'),
+            ("Apps instalados", "ms-settings:appsfeatures", '\u{E71D}'),
+            ("Windows Update", "ms-settings:windowsupdate", '\u{E895}'),
+            ("", "", ' '),
+            ("Explorador de Arquivos\tWin+E", "explorer.exe", '\u{EC50}'),
+            ("Gerenciador de Tarefas\tCtrl+Shift+Esc", "taskmgr.exe", '\u{E9D9}'),
+            ("Terminal", "terminal", '\u{E756}'),
+            ("Executar…\tWin+R", "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}", '\u{E7C4}'),
+            ("Gerenciamento do computador", "compmgmt.msc", '\u{E7EF}'),
+            ("", "", ' '),
+            ("Bloquear\tWin+L", "bloquear", '\u{E72E}'),
+            ("Sair da conta", "sair", '\u{F3B1}'),
+            ("Suspender", "suspender", '\u{E708}'),
+            ("Reiniciar", "reiniciar", '\u{E777}'),
+            ("Desligar", "desligar", '\u{E7E8}'),
+        ];
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (label, _, icon)) in ITEMS.iter().enumerate() {
+                if label.is_empty() {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                } else {
+                    let (text, accel) = label.split_once('\t').unwrap_or((label, ""));
+                    let full = if accel.is_empty() { vitral_core::i18n::tr(text).into_owned() } else { format!("{}\t{accel}", vitral_core::i18n::tr(text)) };
+                    let _ = AppendMenuW(menu, MF_STRING, i + 1, &HSTRING::from(full));
+                    crate::menu::set_icon(menu, i + 1, *icon);
+                }
+            }
+            let x = self.win.rect.left + (r.left as i32);
+            let y = self.win.rect.top + (r.bottom as i32) + (4.0 * self.scale) as i32;
+            let _ = SetForegroundWindow(self.hwnd);
+            let c = crate::menu::track(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, self.hwnd);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            c
+        };
+        let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) else { return };
+        log::info!("menu do sistema: {what}");
+        let run = |file: &str, args: &str| unsafe {
+            let a = HSTRING::from(args);
+            ShellExecuteW(None, w!("open"), &HSTRING::from(file), if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) }, PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32
+        };
+        match *what {
+            "bloquear" => unsafe {
+                let _ = windows::Win32::System::Shutdown::LockWorkStation();
+            },
+            "sair" => {
+                run("shutdown.exe", "/l");
+            }
+            "suspender" => unsafe {
+                let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+            },
+            "reiniciar" => {
+                run("shutdown.exe", "/r /t 0");
+            }
+            "desligar" => {
+                run("shutdown.exe", "/s /t 0");
+            }
+            "terminal" => {
+                if !run("wt.exe", "") {
+                    run("powershell.exe", "");
+                }
+            }
+            other => {
+                run(other, "");
+            }
+        }
     }
 
     fn menu(&mut self, settings: &mut Settings) -> Request {
@@ -1650,7 +1724,9 @@ impl TopBar {
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             let _ = AppendMenuW(menu, MF_STRING, C_PREFS, &crate::text::tw("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            crate::menu::set_icon(menu, C_PREFS, '\u{E713}');
             let _ = AppendMenuW(menu, MF_STRING, C_PHONE, &crate::text::tw("Conectar o celular (QR Code)…"));
+            crate::menu::set_icon(menu, C_PHONE, '\u{E8EA}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU e memória"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
@@ -1729,16 +1805,19 @@ impl TopBar {
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Jogos e microfone"));
             }
             let _ = AppendMenuW(menu, MF_STRING, C_DATE, &crate::text::tw("Ajustar data e hora…"));
+            crate::menu::set_icon(menu, C_DATE, '\u{E787}');
             let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, &crate::text::tw("Gerenciador de Tarefas"));
+            crate::menu::set_icon(menu, C_TASKMGR, '\u{E9D9}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar a barra superior"));
+            crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let _ = SetForegroundWindow(self.hwnd);
-            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, self.win.rect.bottom, None, self.hwnd, None);
+            let c = crate::menu::track(menu, TPM_RIGHTBUTTON, p.x, self.win.rect.bottom, self.hwnd);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
-            c.0 as usize
+            c
         };
         match cmd {
             C_PREFS => return Request::Preferences,

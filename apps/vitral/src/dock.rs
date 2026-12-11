@@ -1754,14 +1754,17 @@ impl Dock {
                 }
                 let new_label = if it.windows.is_empty() { crate::text::trf("Abrir {}", &it.app.name) } else { "Nova janela".to_string() };
                 let _ = AppendMenuW(menu, MF_STRING, C_NEW, &crate::text::tw(&new_label));
+                crate::menu::set_icon(menu, C_NEW, '\u{E710}');
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 match it.windows.len() {
                     0 => {}
                     1 => {
                         let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &crate::text::tw("Fechar janela"));
+                        crate::menu::set_icon(menu, C_CLOSE, '\u{E711}');
                     }
                     n => {
                         let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &crate::text::tw(&format!("Fechar as {n} janelas")));
+                        crate::menu::set_icon(menu, C_CLOSE, '\u{E711}');
                     }
                 }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1782,6 +1785,7 @@ impl Dock {
             let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
             let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar o dock"));
+            crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             // O menu abre acima do dock, sem cobrir os ícones.
@@ -1792,11 +1796,11 @@ impl Dock {
             crate::watchdog::busy(crate::watchdog::Ui::Menu);
             // No mini dock (topo da tela), o menu abre embaixo dele.
             let (flags, y) = if self.mini_now() { (TPM_TOPALIGN, p.y.max(below)) } else { (TPM_BOTTOMALIGN, p.y.min(top)) };
-            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | flags, p.x, y, None, self.hwnd, None);
+            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_CENTERALIGN | flags, p.x, y, self.hwnd);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             self.menu_open = false;
-            c.0 as usize
+            c
         };
         self.dirty = true;
         let it = item.filter(|i| *i < self.items.len());

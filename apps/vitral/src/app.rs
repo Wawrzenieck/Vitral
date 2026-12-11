@@ -140,6 +140,19 @@ fn app<'a>() -> Option<&'a mut App> {
     if p.is_null() { None } else { Some(unsafe { &mut *p }) }
 }
 
+/// Placa de vídeo, captura e qualidade da ilha, para o menu em vidro. Lido de novo a
+/// cada uso (a ilha pode trocar a captura enquanto o menu está aberto).
+pub fn menu_env<'a>() -> Option<crate::menu::Env<'a>> {
+    let p = APP.load(Ordering::Relaxed);
+    if p.is_null() {
+        return None;
+    }
+    unsafe {
+        let gfx = (*p).gfx.as_ref()?;
+        Some(crate::menu::Env { gpu: &gfx.gpu, capture: (*p).capture.as_ref(), quality: (*p).quality, prints: (*p).print_visible })
+    }
+}
+
 struct Gfx {
     gpu: Gpu,
     surface: Surface,
@@ -2594,8 +2607,11 @@ impl App {
             let _ = AppendMenuW(menu, pf, CMD_PRINT, &crate::text::tw("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_PREFERENCES, &crate::text::tw("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            crate::menu::set_icon(menu, CMD_PREFERENCES, '\u{E713}');
             let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, &crate::text::tw("Esconder a ilha\tCtrl+Alt+Shift+I"));
+            crate::menu::set_icon(menu, CMD_HIDE, '\u{ED1A}');
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, &crate::text::tw("Sair do Vitral\tCtrl+Alt+Shift+Q"));
+            crate::menu::set_icon(menu, CMD_QUIT, '\u{E7E8}');
             // O menu abre logo abaixo da ilha (na mesma direção do mouse), nunca por cima dela.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
@@ -2609,11 +2625,11 @@ impl App {
             let y = p.y.max(below);
             self.menu_open = true;
             let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_TOPALIGN, p.x, y, None, self.hwnd, None);
+            let cmd = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_CENTERALIGN | TPM_TOPALIGN, p.x, y, self.hwnd);
             self.menu_open = false;
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
-            self.on_command(cmd.0 as usize);
+            self.on_command(cmd);
         }
     }
 

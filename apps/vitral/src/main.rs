@@ -19,6 +19,7 @@ mod glasswin;
 mod game_overlay;
 mod island;
 mod launcher;
+mod menu;
 mod shelf;
 mod everything;
 mod keyhook;
