@@ -611,4 +611,6 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Claude e GPT (semana)", "Claude and GPT (week)", "Claude y GPT (semana)", "Claude 和 GPT（每周）"),
     ("Chat do Gemini", "Gemini chat", "Chat de Gemini", "Gemini 聊天"),
     ("O Google só mostra no Gemini", "Google only shows it in Gemini", "Google solo lo muestra en Gemini", "Google 只在 Gemini 中显示"),
+    ("Outros modelos (5 h)", "Other models (5 h)", "Otros modelos (5 h)", "其他模型（5 小时）"),
+    ("Outros modelos (semana)", "Other models (week)", "Otros modelos (semana)", "其他模型（每周）"),
 ];

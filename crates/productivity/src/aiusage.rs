@@ -235,7 +235,7 @@ pub fn metrics(v: &[Usage], now: i64) -> Vec<Metric> {
         // ChatGPT: os dois limites que a OpenAI informa são os do Codex (o do chat só aparece no ChatGPT).
         let (sl, wl, sub) = match u.provider {
             GEMINI => ("Modelos Gemini (5 h)", "Modelos Gemini (semana)", "gemini_"),
-            AG_OTHERS => ("Claude e GPT (5 h)", "Claude e GPT (semana)", ""),
+            AG_OTHERS => ("Outros modelos (5 h)", "Outros modelos (semana)", ""),
             _ if short == "ChatGPT" => ("Codex (5 h)", "Semanal", ""),
             _ => ("Sessão (5 h)", "Semana", ""),
         };
@@ -428,7 +428,9 @@ fn claude(home: &Path, online: bool) -> Usage {
     let plan = o.get("subscriptionType").and_then(|p| p.str()).map(capitalize);
     let expires = o.get("expiresAt").and_then(|e| e.num()).map_or(0, |ms| (ms / 1000.0) as i64);
     let token = o.get("accessToken").and_then(|t| t.str()).unwrap_or_default();
-    let previous = LAST.lock().unwrap().as_ref().map(|(_, u)| u.clone());
+    // Sem leitura nesta abertura: usa a última guardada em disco (o servidor pode recusar
+    // consultas seguidas com 429, e o Claude não pode sumir da barra por isso).
+    let previous = LAST.lock().unwrap().as_ref().map(|(_, u)| u.clone()).or_else(|| load_claude_cache(now));
     let keep_old = |st: Status| -> Usage {
         match previous.clone() {
             Some(mut u) if u.session.is_some() || u.week.is_some() => {
@@ -453,7 +455,11 @@ fn claude(home: &Path, online: bool) -> Usage {
             256 * 1024,
         ) {
             Ok((200, body)) => match parse_claude(&String::from_utf8_lossy(&body)) {
-                Some((session, week)) => Usage { provider: "Claude", plan: plan.clone(), session, week, sampled_at: now, status: Status::Ok },
+                Some((session, week)) => {
+                    let u = Usage { provider: "Claude", plan: plan.clone(), session, week, sampled_at: now, status: Status::Ok };
+                    save_claude_cache(&u);
+                    u
+                }
                 None => keep_old(Status::Offline),
             },
             Ok((401 | 403, _)) => keep_old(Status::Expired),
@@ -466,6 +472,37 @@ fn claude(home: &Path, online: bool) -> Usage {
     };
     *LAST.lock().unwrap() = Some((now, u.clone()));
     u
+}
+
+/// Arquivo com a última leitura do Claude (só os números e o plano; nunca o login).
+fn claude_cache_path() -> PathBuf {
+    vitral_core::paths::data_dir().join("uso-claude.txt")
+}
+
+fn save_claude_cache(u: &Usage) {
+    let w = |w: &Option<Window>| w.as_ref().map_or("-".to_string(), |w| format!("{} {} {}", w.used, w.resets_at, w.minutes));
+    let text = format!("{}\n{}\n{}\n{}\n", u.sampled_at, u.plan.as_deref().unwrap_or(""), w(&u.session), w(&u.week));
+    let _ = std::fs::write(claude_cache_path(), text);
+}
+
+fn load_claude_cache(now: i64) -> Option<Usage> {
+    parse_claude_cache(&std::fs::read_to_string(claude_cache_path()).ok()?, now)
+}
+
+/// Lê o arquivo guardado; vale por até um dia (depois disso os números já não dizem nada).
+fn parse_claude_cache(text: &str, now: i64) -> Option<Usage> {
+    let mut l = text.lines();
+    let sampled_at: i64 = l.next()?.trim().parse().ok()?;
+    if now - sampled_at > 86_400 || sampled_at > now + 60 {
+        return None;
+    }
+    let plan = l.next().map(str::trim).filter(|p| !p.is_empty()).map(String::from);
+    let win = |s: Option<&str>| -> Option<Window> {
+        let mut p = s?.split_whitespace();
+        Some(Window { used: p.next()?.parse().ok()?, resets_at: p.next()?.parse().ok()?, minutes: p.next()?.parse().ok()? })
+    };
+    let (session, week) = (win(l.next()), win(l.next()));
+    (session.is_some() || week.is_some()).then(|| Usage { provider: "Claude", plan, session, week, sampled_at, status: Status::Ok })
 }
 
 // ---------- Gemini / Antigravity ----------
@@ -896,6 +933,18 @@ mod tests {
     }
 
     #[test]
+    fn claude_cache() {
+        let u = Usage { provider: "Claude", plan: Some("Pro".into()), session: None, week: Some(Window { used: 55.0, resets_at: 2000, minutes: 10080 }), sampled_at: 1000, status: Status::Ok };
+        let text = format!("{}\n{}\n-\n55 2000 10080\n", u.sampled_at, "Pro");
+        let r = parse_claude_cache(&text, 1500).unwrap();
+        assert_eq!(r.plan.as_deref(), Some("Pro"));
+        assert!(r.session.is_none());
+        assert_eq!(r.week.unwrap().resets_at, 2000);
+        assert!(parse_claude_cache(&text, 1000 + 90_000).is_none());
+        assert!(parse_claude_cache("lixo", 1500).is_none());
+    }
+
+    #[test]
     fn antigravity_usage() {
         let out = r#"Atualização disponível
 {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
@@ -915,7 +964,7 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].key, "antigravity");
         let labels: Vec<_> = g[0].metrics.iter().map(|m| m.label).collect();
-        assert_eq!(labels, ["Modelos Gemini (5 h)", "Modelos Gemini (semana)", "Claude e GPT (semana)"]);
+        assert_eq!(labels, ["Modelos Gemini (5 h)", "Modelos Gemini (semana)", "Outros modelos (semana)"]);
         let mut keys: Vec<_> = g[0].metrics.iter().map(|m| m.key.clone()).collect();
         keys.dedup();
         assert_eq!(keys.len(), 3);
