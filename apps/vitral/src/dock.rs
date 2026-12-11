@@ -195,6 +195,8 @@ struct Item {
     windows: Vec<HWND>,
     icon: Option<ID2D1Bitmap1>,
     icon_tried: bool,
+    /// Grupo de apps: ícones pequenos dos primeiros apps, desenhados como uma pasta.
+    minis: Vec<ID2D1Bitmap1>,
     size: Spring,
     appear: Spring,
     /// Pulinho ao abrir (até a primeira janela aparecer).
@@ -216,6 +218,7 @@ impl Item {
             windows: Vec::new(),
             icon: None,
             icon_tried: false,
+            minis: Vec::new(),
             size: Spring::new(icon, 0.16, 0.92).with_epsilon(0.05),
             appear,
             bounce_until: None,
@@ -969,6 +972,10 @@ impl Dock {
                         crate::apps::make_shortcut(f, target);
                     }
                     log::info!("dock: {} app(s) no grupo {}", files.len(), it.app.name);
+                    if let Some(g) = on.and_then(|i| self.items.get_mut(i)) {
+                        g.icon_tried = false;
+                    }
+                    self.dirty = true;
                     return;
                 }
                 log::info!("dock: copiando {} arquivo(s) para a pasta {}", files.len(), it.app.name);
@@ -1527,6 +1534,13 @@ impl Dock {
                 // Ordem: o que a pessoa escolheu, o pacote de ícones, o do próprio app.
                 let custom = self.custom_icons.get(&icon_key(&it.app)).cloned();
                 let pack = self.icon_pack.as_deref().and_then(|p| apps::pack_icon(p, &it.app));
+                it.minis.clear();
+                if custom.is_none() && is_group(&it.app.launch) {
+                    let mut files = apps::folder_items(&it.app.launch, 40);
+                    files.sort_by_key(|f| f.0.to_lowercase());
+                    let mini_px = (px / 2).max(24);
+                    it.minis = files.iter().filter(|f| !f.2).filter_map(|f| apps::load_custom_icon(env.gpu, &f.1, mini_px)).take(4).collect();
+                }
                 it.icon = custom
                     .and_then(|p| apps::load_custom_icon(env.gpu, &p, px))
                     .or_else(|| pack.and_then(|p| apps::load_custom_icon(env.gpu, &p, px)))
@@ -1636,6 +1650,21 @@ impl Dock {
                 }
                 let bmp_alpha = alpha * if down { 0.82 } else { 1.0 };
                 match &it.icon {
+                    // Grupo de apps: quadrado de vidro com até 4 ícones dentro.
+                    _ if !it.minis.is_empty() => {
+                        ctx.white(0.22 * bmp_alpha);
+                        ctx.fill_round(r, sz * 0.24 * s);
+                        let (w, h) = (r.right - r.left, r.bottom - r.top);
+                        let pad = w * 0.12;
+                        let cell = (w - pad * 2.0) / 2.0;
+                        let inner = cell * 0.86;
+                        for (k, bmp) in it.minis.iter().enumerate() {
+                            let (cx0, cy0) = (r.left + pad + (k % 2) as f32 * cell, r.top + (h - w) * 0.5 + pad + (k / 2) as f32 * cell);
+                            let o = (cell - inner) * 0.5;
+                            let mr = D2D_RECT_F { left: cx0 + o, top: cy0 + o, right: cx0 + o + inner, bottom: cy0 + o + inner };
+                            d2d.DrawBitmap(bmp, Some(&mr), bmp_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                        }
+                    }
                     Some(bmp) => {
                         d2d.DrawBitmap(bmp, Some(&r), bmp_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                     }
@@ -2175,6 +2204,12 @@ impl Dock {
             }
             self.popup(menu)
         };
+        if group {
+            // A pasta pode ter mudado pelo Explorador: refaz o desenho do grupo.
+            if let Some(it) = self.items.get_mut(i) {
+                it.icon_tried = false;
+            }
+        }
         match cmd {
             C_OPEN => apps::launch(&dir),
             c if c >= C_FILE => {
@@ -2405,6 +2440,9 @@ impl Dock {
                 if let (Some(i), Some((_, dir))) = (it, groups.get(c - C_TO_GROUP)) {
                     let app = self.items[i].app.clone();
                     apps::add_to_group(&app, std::path::Path::new(dir));
+                    if let Some(g) = self.items.iter_mut().find(|g| g.app.launch == *dir) {
+                        g.icon_tried = false;
+                    }
                 }
             }
             C_ADD_GROUP => {
