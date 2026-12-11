@@ -307,6 +307,13 @@ dock ligados. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
   vidro estático próprio, sem captura. No Windows 11 o Acrylic do sistema precisa ser testado
   num PC com Windows 11.
 
+### Teste de 1 hora (memória estável), dia a dia do Thiago
+`medir.ps1 -Minutos 60 -Intervalo 10`, sem mexer no PC: início 24,6 MB → fim 26,8 MB (pico 27,1 MB),
+CPU média 0,05%, threads 30–34, handles 703–750.
+A única subida (+2 MB e +40 handles) foi um degrau entre os minutos 15 e 20, quando chegou a
+primeira notificação do Windows (o Windows carrega uma vez os componentes de notificação);
+depois disso ficou plano por 35 minutos (26,3–26,8 MB). **Sem vazamento.** ✅
+
 ### Comparação com os concorrentes
 Ainda não medida: Dock Productivity, NotchPixel e Seelen UI não estão instalados neste PC.
 Como medir do mesmo jeito: [docs/COMPARAR.md](docs/COMPARAR.md) (`scripts\medir-arvore.ps1`,
