@@ -343,3 +343,8 @@ CSV: `medicoes/vitral-2026-12-11_11-31-32.csv`.
 ### 11/12/2026 — depois dos testes com o mouse (arrastar até o dock escondido, grupo vazio)
 Vitral completo parado, 3 min (Win 10, 3 monitores): **RAM privada média 23,3 MB (pico 23,5 MB)**,
 CPU média 0,09% (pico 0,49%). Sem piora: o alvo de arrastar não custa memória perceptível.
+
+### 11/12/2026 — casinha, ícones das IAs, conectar o Claude, notch padrão
+Vitral recém-aberto, 2 min: **RAM privada média 20,9 MB** (pico 32,0 MB na abertura), CPU média 0,47%
+(inclui a abertura). Sem piora: os 3 ícones das IAs são carregados uma vez e o menu Iniciar é lido uma vez,
+fora da interface.
