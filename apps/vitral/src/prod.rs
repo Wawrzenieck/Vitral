@@ -37,6 +37,8 @@ pub struct Shared {
     pub agenda: Calendar,
     pub agenda_err: Option<String>,
     pub agenda_ok: bool,
+    /// Eventos do calendário do Windows (minutos locais); vazio fora do pacote MSIX.
+    pub system: Vec<Occurrence>,
 }
 
 pub struct Prod {
@@ -48,6 +50,7 @@ pub struct Prod {
     agenda_at: Option<Instant>,
     busy_weather: Arc<AtomicBool>,
     busy_agenda: Arc<AtomicBool>,
+    busy_system: Arc<AtomicBool>,
     day: i64,
     /// Já tentou a localização do Windows nesta execução.
     geo_tried: bool,
@@ -100,6 +103,7 @@ impl Prod {
             agenda_at: None,
             busy_weather: Arc::new(AtomicBool::new(false)),
             busy_agenda: Arc::new(AtomicBool::new(false)),
+            busy_system: Arc::new(AtomicBool::new(false)),
             day: now_min().div_euclid(1440),
             geo_tried: false,
             dirty_store: false,
@@ -216,6 +220,7 @@ impl Prod {
     }
 
     pub fn refresh_agenda(&mut self, settings: &Settings) {
+        self.refresh_system_calendar(settings.get_bool("agenda_windows", true));
         let urls: Vec<String> = settings.get("agenda_ics").unwrap_or("").split_whitespace().map(str::to_string).collect();
         self.agenda_at = Some(Instant::now());
         if urls.is_empty() {
@@ -253,6 +258,33 @@ impl Prod {
                 s.agenda_ok = err.is_none() || !cal.is_empty();
                 s.agenda = cal;
                 s.agenda_err = err;
+            }
+            busy.store(false, SeqCst);
+            unsafe {
+                let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PROD, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    /// Lê o calendário do Windows numa thread (só quando ligado; sem pacote o Windows nega).
+    fn refresh_system_calendar(&mut self, on: bool) {
+        if !on {
+            self.shared.lock().unwrap().system.clear();
+            return;
+        }
+        if self.busy_system.swap(true, SeqCst) {
+            return;
+        }
+        let (shared, busy, notify) = (self.shared.clone(), self.busy_system.clone(), self.notify);
+        std::thread::spawn(move || {
+            let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTime() };
+            let utc = time::to_min(now.wYear as i32, now.wMonth as u32, now.wDay as u32, now.wHour as u32, now.wMinute as u32);
+            match crate::wincal::upcoming(utc, 60, &utc_to_local) {
+                Some(v) => {
+                    log::info!("calendário do Windows: {} eventos", v.len());
+                    shared.lock().unwrap().system = v;
+                }
+                None => log::info!("calendário do Windows: sem acesso (precisa do Vitral instalado pelo pacote)"),
             }
             busy.store(false, SeqCst);
             unsafe {
@@ -312,7 +344,11 @@ impl Prod {
 
     /// Eventos entre `from` e `to` (minutos locais).
     pub fn events(&self, from: i64, to: i64) -> Vec<Occurrence> {
-        self.shared.lock().unwrap().agenda.between(from, to, &utc_to_local)
+        let sh = self.shared.lock().unwrap();
+        let mut v = sh.agenda.between(from, to, &utc_to_local);
+        v.extend(sh.system.iter().filter(|o| o.end > from && o.start < to).cloned());
+        v.sort_by_key(|o| (o.start, !o.all_day));
+        v
     }
 
     /// Lembretes que venceram agora (já marcados como avisados e gravados).

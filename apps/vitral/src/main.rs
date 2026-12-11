@@ -39,6 +39,7 @@ mod topbar;
 mod toasts;
 mod tray;
 mod watchdog;
+mod wincal;
 
 use std::time::Instant;
 

@@ -99,6 +99,7 @@ features = [
     "Storage_Streams",
     "Storage",
     "Media_Control",
+    "ApplicationModel_Appointments",
     "Media",
 ]
 
