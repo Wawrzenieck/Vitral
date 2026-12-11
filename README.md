@@ -4,7 +4,9 @@ Dock, barra superior e ilha dinâmica para Windows 10 e 11, com o efeito Vidro L
 feito para gastar pouca RAM e CPU. Plano completo em [docs/PLANO.md](docs/PLANO.md);
 regras do projeto em [CLAUDE.md](CLAUDE.md); medições em [BENCHMARKS.md](BENCHMARKS.md).
 
-**Situação:** Fase 0 (protótipo do Vidro Líquido). Ainda não substitui a barra do Windows.
+**Situação:** Fases 0 a 11 concluídas: dock, barra superior com bandeja, ilha dinâmica, produtividade, área de
+transferência, lançador, janelas, jogos, celular, área de trabalho, notificações, temas e pacote MSIX/winget.
+Veja [Novidades recentes](#novidades-recentes) e o empacotamento em [packaging/](packaging/).
 
 ## Compilar
 
@@ -119,7 +121,7 @@ Demonstração: `vitral.exe --prints --demo barra|barra-controles|barra-calendar
 
 ## Configurações do Vitral
 
-Abra com **Ctrl+Alt+Shift+S** ou com o botão direito na ilha ou na barra superior → **Configurações do Vitral**. As páginas são **Aparência**, **Ilha**, **Dock**, **Barra superior**, **Atalhos** e **Vibe Coding**.
+Abra com **Ctrl+Alt+Shift+S** ou com o botão direito na ilha ou na barra superior → **Configurações do Vitral**. As páginas são **Aparência**, **Ilha**, **Dock**, **Barra superior**, **Atalhos**, **Vibe Coding**, **Celular**, **Área de trabalho**, **Vidro** e **Geral**.
 
 - Em **Aparência**, alterne o contraste e a redução de movimento. A prévia acompanha a aparência escolhida. Em **Ilha**, teste o tamanho e o formato na mesma prévia.
 - Em **Dock**, ajuste ampliação e tamanho, experimente os modos de ocultação, ou ligue o mini dock no topo. O atalho de emergência da barra do Windows continua em **Ctrl+Alt+Shift+F12**.
@@ -133,6 +135,30 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 - **Ctrl+Alt+Shift+B** abre ou fecha o navegador rápido. Digite o endereço e pressione **Enter**. Use **Ctrl+L** na página para voltar à barra de endereço ou **Esc** para fechar. O WebView2 é carregado ao abrir a janela e encerrado ao fechar. O perfil de navegação fica em `%APPDATA%\Vitral\navegador`.
 - Se o Windows restringir o acesso ao contador de FPS, a faixa informa **FPS sem permissão** e ainda mostra CPU e GPU quando os contadores estão disponíveis. Quando o jogo não envia quadros pelo DirectX monitorado, o FPS aparece como **—**. Jogos em tela cheia exclusiva podem ocultar as duas janelas. Para sobrepor, use o modo janela sem bordas do jogo.
 
+## Novidades recentes
+
+- **Dock em qualquer borda** (embaixo, em cima, à esquerda, à direita) e **estilo barra** ocupando a borda toda:
+  botão direito no dock → "Posição na tela".
+- **Pilhas de pastas**: "Fixar uma pasta (pilha de arquivos)…" mostra os arquivos mais recentes num menu.
+- **Perfis do dock** (3 conjuntos de apps fixados) e **perfis do navegador** (Chrome, Edge, Brave, Vivaldi, Firefox):
+  abrir ou fixar um perfil específico.
+- **Trocar o ícone** de um app e **pacotes de ícones** (pasta `%APPDATA%\Vitral\pacotes-de-icones`, com LEIA-ME).
+- **Executar como administrador** e **Abrir o local do arquivo** no menu de cada app (o pedido de admin é do Windows).
+- **Ilha em 5 posições**: no meio do topo, nos cantos (abaixo da barra) ou nas laterais da tela.
+- **Temas instaláveis**: arquivos `.ini` em `%APPDATA%\Vitral\temas` (cor, opacidade, cantos, refração, brilho,
+  granulado, saturação e destaque). Menu da ilha → Tema → "Abrir a pasta dos temas…" cria um exemplo comentado.
+- **Vidro ao vivo por parte** (dock, barra, ilha, painéis, widgets): Configurações → Vidro.
+- **Idioma do teclado** na barra (só com 2 ou mais layouts): clique troca o layout do app em uso.
+- **Calendário do Windows** somado aos links ICS (só no Vitral instalado pelo pacote MSIX).
+- **Menu próprio de vidro** no clique direito e **menu do sistema** no botão Iniciar da barra.
+
+## Pacote e instalação
+
+- Ícone próprio: `packaging\icone\gerar_icone.py` (gera o `.ico` e as imagens do pacote).
+- MSIX: `powershell -ExecutionPolicy Bypass -File packaging\msix\montar.ps1` gera `target\msix\Vitral.msix`.
+  Para testar instalado neste PC (Modo de desenvolvedor): `packaging\msix\instalar-teste.ps1`.
+- winget: manifestos em `packaging\winget\manifesto` e passo a passo em `packaging\winget\LEIA-ME.md`.
+
 ## Medir
 
 ```powershell
@@ -140,3 +166,5 @@ powershell -ExecutionPolicy Bypass -File scripts\medir.ps1 -Processo glass-lab -
 ```
 
 Os resultados ficam em `medicoes\` (CSV + `resumos.jsonl`).
+
+Comparar com os concorrentes (soma todos os processos, inclusive WebView2): veja [docs/COMPARAR.md](docs/COMPARAR.md).

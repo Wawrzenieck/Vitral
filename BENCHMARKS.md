@@ -280,3 +280,41 @@ dock ligados. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
   Teste de ponta a ponta com um cliente que usa o mesmo JavaScript da página: arquivo de
   2,5 MB ida e volta idêntico; pedido repetido, chave errada e relógio fora recusados.
 
+
+## 11/12/2026 — Fases 9, 10 e 11 (área de trabalho, notificações, acabamento), Windows 10, release
+
+| Cenário | Ferramenta | RAM privada (média / pico) | CPU (média / pico) | Meta |
+|---|---|---|---|---|
+| Núcleo, módulos extras desligados, 1 min | medir.ps1 | 22,9 / 23,2 MB | 0,007% / 0,16% | ≤ 40 MB, < 0,5% ✅ |
+| Dia a dia do Thiago (ilha, barra, dock, bandeja, IAs), 5 min | medir.ps1 | 22,8 / 23,1 MB | 0,013% / 0,33% | ≤ 40 MB ✅ |
+| Todos os módulos (Aurora, widgets, CPU/memória, barrinhas, celular, faixa de FPS), 5 min | medir-arvore.ps1 (só o Vitral; o vigia soma ≈1 MB) | 32,5 / 33,0 MB | 0,39% / 1,38% | ≤ 80 MB, < 1% ✅ |
+| Papel de parede Aurora + widgets (Fase 9), 1 min | medir.ps1 | 28,8 / 29,3 MB | 0,043% / 0,32% | — |
+| Papel de parede em vídeo + widgets (Fase 9), 2 min | medir.ps1 | 66,1 / 71,8 MB | 0,65% / 1,78% | + até 40 MB ✅ (+37 MB) |
+| Menu de vidro aberto | Gerenciador de Tarefas | +≈1 MB enquanto aberto | — | volta ao fechar |
+
+- Com todos os módulos, a maior parte da CPU vem das barrinhas que dançam com o som e da
+  Aurora animada; as duas são opcionais e ficam desligadas por padrão.
+- O vídeo pausa quando fica coberto por janelas e em tela cheia; os 0,65% de CPU são com o
+  vídeo visível, decodificado pela placa de vídeo.
+- Itens novos sem custo medido parado: dock nas bordas e estilo barra, pilhas de pastas,
+  perfis, pacotes de ícones, temas instaláveis, ilha nas laterais e indicador do teclado
+  (só desenham quando mudam; o teclado é conferido junto do relógio da barra, a cada 2 s).
+- O calendário do Windows só funciona no Vitral instalado pelo pacote. Neste PC o serviço de
+  agenda do Windows está desligado (erro 0x80070422), então a agenda segue pelos links ICS.
+- Desfoque do próprio Windows atrás do vidro (modo Economia): testado e **não adotado** no
+  Windows 10, porque o desfoque do sistema cobre o retângulo inteiro da janela (não só a forma
+  do dock/barra/ilha) e borrava partes da área de trabalho. O modo Economia continua com o
+  vidro estático próprio, sem captura. No Windows 11 o Acrylic do sistema precisa ser testado
+  num PC com Windows 11.
+
+### Comparação com os concorrentes
+Ainda não medida: Dock Productivity, NotchPixel e Seelen UI não estão instalados neste PC.
+Como medir do mesmo jeito: [docs/COMPARAR.md](docs/COMPARAR.md) (`scripts\medir-arvore.ps1`,
+que soma também os processos do WebView2).
+
+| Programa | RAM privada (soma dos processos) | CPU parado |
+|---|---|---|
+| Vitral (dia a dia) | 23,6 MB (Vitral + vigia) | 0,06% |
+| Seelen UI | a medir | a medir |
+| Dock Productivity | a medir | a medir |
+| NotchPixel | a medir | a medir |

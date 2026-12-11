@@ -51,7 +51,7 @@ $fim = (Get-Date).AddMinutes($Minutos)
 Write-Host "Medindo '$Processo' e os processos filhos por $Minutos min..."
 while ((Get-Date) -lt $fim) {
     Start-Sleep -Milliseconds ([int]($Intervalo * 1000))
-    $arvore = Get-Arvore
+    $arvore = @(Get-Arvore)
     if ($arvore.Count -eq 0) { Write-Warning "O programa fechou."; break }
     $t = $relogio.Elapsed.TotalMilliseconds
     $ram = 0.0; $cpuMs = 0.0
