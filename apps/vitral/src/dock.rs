@@ -2239,11 +2239,15 @@ impl Dock {
         const C_PACK: usize = 60;
         const C_ADD_FOLDER: usize = 70;
         const C_ADD_GROUP: usize = 74;
+        const C_TO_GROUP: usize = 300;
         const C_PROFILE: usize = 71;
         const C_BROWSER_OPEN: usize = 100;
         const C_BROWSER_PIN: usize = 150;
         let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         let packs = apps::icon_packs();
+        // Grupos de apps fixados no dock: (nome, pasta).
+        let groups: Vec<(String, String)> =
+            self.items.iter().filter(|g| g.pinned && is_group(&g.app.launch)).map(|g| (g.app.name.clone(), g.app.launch.clone())).collect();
         let browser = item
             .and_then(|i| self.items.get(i))
             .and_then(|it| it.app.exe.clone().map(|e| (e, it.app.name.clone())))
@@ -2284,6 +2288,14 @@ impl Dock {
                 crate::menu::set_icon(menu, C_ICON, '\u{E790}');
                 if self.custom_icons.contains_key(&icon_key(&it.app)) {
                     let _ = AppendMenuW(menu, MF_STRING, C_ICON_RESET, &crate::text::tw("Voltar ao ícone original"));
+                }
+                if !groups.is_empty() && !std::path::Path::new(&it.app.launch).is_dir() {
+                    if let Ok(gm) = CreatePopupMenu() {
+                        for (k, (name, _)) in groups.iter().enumerate().take(20) {
+                            let _ = AppendMenuW(gm, MF_STRING, C_TO_GROUP + k, &windows_core::HSTRING::from(name.replace('&', "&&")));
+                        }
+                        let _ = AppendMenuW(menu, MF_POPUP, gm.0 as usize, &crate::text::tw("Adicionar a um grupo"));
+                    }
                 }
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 match it.windows.len() {
@@ -2387,6 +2399,12 @@ impl Dock {
                         self.items.push(x);
                     }
                     self.save_pins(settings);
+                }
+            }
+            c if (C_TO_GROUP..C_TO_GROUP + 20).contains(&c) => {
+                if let (Some(i), Some((_, dir))) = (it, groups.get(c - C_TO_GROUP)) {
+                    let app = self.items[i].app.clone();
+                    apps::add_to_group(&app, std::path::Path::new(dir));
                 }
             }
             C_ADD_GROUP => {

@@ -314,18 +314,56 @@ pub fn link_target(lnk: &std::path::Path) -> Option<String> {
 /// Cria um atalho (.lnk) em `dir` apontando para `target`.
 pub fn make_shortcut(target: &std::path::Path, dir: &std::path::Path) -> bool {
     let name = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Atalho".into());
-    let lnk = dir.join(format!("{name}.lnk"));
+    shortcut(&target.to_string_lossy(), "", &name, dir)
+}
+
+/// Atalho `nome.lnk` em `dir` para um programa, pasta ou app da loja (`shell:AppsFolder\…`).
+fn shortcut(target: &str, args: &str, name: &str, dir: &std::path::Path) -> bool {
+    let clean: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let lnk = dir.join(format!("{clean}.lnk"));
     unsafe {
         let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
-        if link.SetPath(&HSTRING::from(target.as_os_str())).is_err() {
-            return false;
+        if target.starts_with("shell:") {
+            let mut pidl = std::ptr::null_mut();
+            if windows::Win32::UI::Shell::SHParseDisplayName(&HSTRING::from(target), None, &mut pidl, 0, None).is_err() {
+                return false;
+            }
+            let ok = link.SetIDList(pidl).is_ok();
+            CoTaskMemFree(Some(pidl as *const _));
+            if !ok {
+                return false;
+            }
+        } else {
+            if link.SetPath(&HSTRING::from(target)).is_err() {
+                return false;
+            }
+            if let Some(parent) = std::path::Path::new(target).parent() {
+                let _ = link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()));
+            }
         }
-        if let Some(parent) = target.parent() {
-            let _ = link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()));
+        if !args.is_empty() {
+            let _ = link.SetArguments(&HSTRING::from(args));
         }
         let Ok(file) = link.cast::<IPersistFile>() else { return false };
         file.Save(&HSTRING::from(lnk.as_os_str()), true).is_ok()
     }
+}
+
+/// Põe um app do dock num grupo de apps (pasta de atalhos).
+pub fn add_to_group(app: &AppRef, dir: &std::path::Path) -> bool {
+    let launch = app.launch.as_str();
+    let ok = if let Some((program, rest)) = launch.split_once('?') {
+        // Perfil de navegador: programa?argumentos?nome
+        let args = rest.split_once('?').map_or(rest, |r| r.0);
+        shortcut(program, args, &app.name, dir)
+    } else if launch.to_lowercase().ends_with(".lnk") {
+        let file = std::path::Path::new(launch).file_name().map(|f| dir.join(f));
+        file.is_some_and(|f| std::fs::copy(launch, f).is_ok())
+    } else {
+        shortcut(launch, "", &app.name, dir)
+    };
+    log::info!("dock: {} {} no grupo", app.name, if ok { "posto" } else { "não pôde ser posto" });
+    ok
 }
 
 /// Alvo e ID de app de um atalho (.lnk).

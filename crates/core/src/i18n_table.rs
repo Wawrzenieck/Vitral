@@ -553,4 +553,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Grupo vazio: solte atalhos de apps aqui no dock", "Empty group: drop app shortcuts on it in the dock", "Grupo vacío: suelta accesos directos de apps sobre él en el dock", "空组：在程序坞中把应用快捷方式拖到这里"),
     ("CPU, memória e rede", "CPU, memory and network", "CPU, memoria y red", "CPU、内存和网络"),
     ("Mostrar uso de CPU, memória e rede", "Show CPU, memory and network usage", "Mostrar uso de CPU, memoria y red", "显示 CPU、内存和网络使用情况"),
+    ("Adicionar a um grupo", "Add to a group", "Añadir a un grupo", "添加到组"),
 ];

@@ -14,6 +14,7 @@ Abrir o Vitral:
 - [ ] Arraste um arquivo de texto e solte em cima do Bloco de Notas no dock: o arquivo abre nele.
 - [ ] Botão direito no dock → "Novo grupo de apps". Solte 2 ou 3 atalhos em cima do grupo.
       Clique no grupo: aparecem os apps; escolha um e ele abre.
+- [ ] Botão direito num app fixado (inclusive um app da Loja) → "Adicionar a um grupo" → o grupo: ele aparece na lista do grupo.
 - [ ] Fixe uma pasta (botão direito → "Fixar uma pasta…"). Solte um arquivo em cima dela:
       o arquivo é copiado para a pasta (Ctrl+Z no Explorador desfaz).
 - [ ] Botão direito → "Posição na tela": troque a borda (esquerda, direita, em cima) e volte para embaixo.

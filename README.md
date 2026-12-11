@@ -143,7 +143,7 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
   num espaço do dock para fixar. Soltos em cima de um app, abrem com ele; em cima de uma pasta fixada, são
   copiados para ela (com "Desfazer" do Windows).
 - **Grupos de apps**: botão direito no dock → "Novo grupo de apps". Solte atalhos ou programas em cima do grupo
-  para adicioná-los; o clique mostra a lista dos apps do grupo.
+  para adicioná-los (ou botão direito num app → "Adicionar a um grupo"); o clique mostra a lista dos apps do grupo.
 - **Dock em outro monitor**: botão direito no dock → "Posição na tela" → Monitor 1, 2, 3…
 - **Aviso de atualização**: quando a Loja ou o winget atualizam o Vitral, a ilha avisa a versão nova
   (sem consultar a internet).
