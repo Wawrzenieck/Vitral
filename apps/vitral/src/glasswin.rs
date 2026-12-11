@@ -34,6 +34,8 @@ pub struct GlassWin {
     pub last_bg: Instant,
     region: Option<(i32, i32, i32, i32, i32)>,
     region_many: Option<u64>,
+    /// De qual parte do Vitral é este vidro (cada parte liga ou desliga o fundo ao vivo).
+    pub kind: crate::appearance::Surface,
 }
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
@@ -96,6 +98,7 @@ impl GlassWin {
                 last_bg: Instant::now() - std::time::Duration::from_secs(1),
                 region: None,
                 region_many: None,
+            kind: crate::appearance::Surface::Panels,
             })
         }
     }
@@ -177,6 +180,7 @@ impl GlassWin {
         content: impl FnOnce(&draw::Ctx),
     ) -> windows_core::Result<()> {
         self.apply_region_many(shapes);
+        let capture = capture.filter(|_| crate::appearance::live_glass(self.kind));
         let live = capture.is_some();
         // O fundo desfocado cobre a área de todas as formas juntas.
         let l = shapes.iter().map(|s| s.x).fold(f32::MAX, f32::min);
@@ -257,6 +261,7 @@ impl GlassWin {
         content: impl FnOnce(&draw::Ctx),
     ) -> windows_core::Result<()> {
         self.apply_region(shape);
+        let capture = capture.filter(|_| crate::appearance::live_glass(self.kind));
         let live = capture.is_some();
         if let (true, Some(cap)) = (self.bg_dirty, capture) {
             if let Some((srv, mapping)) = cap.mirror() {

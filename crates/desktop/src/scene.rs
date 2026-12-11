@@ -350,7 +350,7 @@ impl Screen {
     }
 
     /// Widgets por cima (relógio, data, clima, sistema, música), no canto direito do principal.
-    pub fn widgets(&self, gfx: &Gfx, lines: &Lines) {
+    pub fn widgets(&self, gfx: &Gfx, lines: &Lines, card_on: bool) {
         let Some(layer) = &self.layer else { return };
         let s = self.dpi;
         let (sw, sh) = ((self.rect.right - self.rect.left) as f32, (self.rect.bottom - self.rect.top) as f32);
@@ -392,10 +392,12 @@ impl Screen {
                     radiusX: 16.0 * s,
                     radiusY: 16.0 * s,
                 };
-                brush.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.26 });
-                d.FillRoundedRectangle(&card, &brush);
-                brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 });
-                d.DrawRoundedRectangle(&card, &brush, 1.0, None);
+                if card_on {
+                    brush.SetColor(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.26 });
+                    d.FillRoundedRectangle(&card, &brush);
+                    brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 });
+                    d.DrawRoundedRectangle(&card, &brush, 1.0, None);
+                }
                 let inner_right = right - 16.0 * s;
                 let mut ly = y + 9.0 * s;
                 for line in rest {

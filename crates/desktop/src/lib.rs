@@ -35,6 +35,8 @@ pub enum Mode {
 pub struct Config {
     pub mode: Mode,
     pub widgets: bool,
+    /// Widgets sobre um cartão de vidro translúcido (desligado: só o texto com sombra).
+    pub card: bool,
 }
 
 impl Config {
@@ -215,14 +217,14 @@ mod tests {
 
     #[test]
     fn buffers_never_bigger_than_needed() {
-        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false };
+        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, card: true };
         // Vídeo 1920×1080 numa tela 2560×1080: usa 1920×810 do vídeo.
         assert_eq!(buffer_size(&video, true, (2560, 1080), Some((1920, 1080))), (1920, 810));
         // Tela 1080×1920 em pé: usa 608×1080 do vídeo.
         assert_eq!(buffer_size(&video, false, (1080, 1920), Some((1920, 1080))), (608, 1080));
         // Vídeo maior que a tela: a tela manda.
         assert_eq!(buffer_size(&video, false, (1920, 1080), Some((3840, 2160))), (1920, 1080));
-        let aurora = Config { mode: Mode::Aurora, widgets: true };
+        let aurora = Config { mode: Mode::Aurora, widgets: true, card: true };
         assert_eq!(buffer_size(&aurora, true, (2560, 1080), None), (1280, 540));
         assert_eq!(buffer_size(&aurora, false, (1920, 1080), None), (960, 540));
     }
@@ -242,7 +244,7 @@ fn run(shared: Arc<Shared>) {
     };
     let event = HANDLE(shared.event as *mut _);
     let start = Instant::now();
-    let mut config = Config { mode: Mode::Windows, widgets: false };
+    let mut config = Config { mode: Mode::Windows, widgets: false, card: true };
     let mut info = Info::default();
     let mut screens: Vec<scene::Screen> = Vec::new();
     let mut parent: Option<HWND> = None;
@@ -277,6 +279,9 @@ fn run(shared: Arc<Shared>) {
             let video_changed = c.mode != config.mode;
             // A Aurora usa meia resolução onde não há widgets: mudar o modo refaz as janelas.
             need_build |= c.mode != config.mode || c.widgets != config.widgets;
+            if c.card != config.card {
+                screens.iter_mut().for_each(|s| s.widgets_dirty = true);
+            }
             config = c;
             if video_changed {
                 video = None;
@@ -389,7 +394,7 @@ fn run(shared: Arc<Shared>) {
                 Mode::Windows => s.dirty,
             };
             if s.widgets_dirty && config.widgets && s.primary {
-                s.widgets(&gfx, &lines);
+                s.widgets(&gfx, &lines, config.card);
                 s.present_widgets();
                 s.widgets_dirty = false;
             }

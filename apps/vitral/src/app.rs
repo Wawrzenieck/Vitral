@@ -687,7 +687,7 @@ impl App {
     }
 
     fn live(&self) -> bool {
-        self.visible() && self.glass_live()
+        self.visible() && self.glass_live() && crate::appearance::live_glass(crate::appearance::Surface::Island)
     }
 
     /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
@@ -697,7 +697,14 @@ impl App {
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
     fn capture_wanted(&self) -> bool {
-        self.glass_live() && (self.visible() || self.dock.is_some() || self.topbar.is_some())
+        use crate::appearance::{Surface, live_glass};
+        let anything = self.visible() || self.dock.is_some() || self.topbar.is_some();
+        // Só captura a tela se alguma parte visível usa o vidro ao vivo (todas desligadas: 0 captura).
+        self.glass_live()
+            && ((self.visible() && live_glass(Surface::Island))
+                || (self.dock.is_some() && live_glass(Surface::Dock))
+                || (self.topbar.is_some() && live_glass(Surface::Bar))
+                || (anything && live_glass(Surface::Panels)))
     }
 
     fn effective_quality(&self) -> Quality {
@@ -776,8 +783,9 @@ impl App {
         let island = if self.visible() && self.gfx.is_some() { self.island_action(now) } else { Action::Idle };
         let min = Duration::from_millis(self.quality.min_capture_interval_ms());
         let live = self.capture.is_some();
+        let dock_live = live && crate::appearance::live_glass(crate::appearance::Surface::Dock);
         let dock = match (&mut self.dock, &self.gfx) {
-            (Some(d), Some(_)) => d.next_wake(now, min, live),
+            (Some(d), Some(_)) => d.next_wake(now, min, dock_live),
             _ => None,
         };
         let bar = match (&mut self.topbar, &self.gfx) {
@@ -1202,7 +1210,7 @@ impl App {
             },
             _ => Mode::Windows,
         };
-        vitral_desktop::Config { mode, widgets: self.settings.get_bool("widgets_mesa", false) }
+        vitral_desktop::Config { mode, widgets: self.settings.get_bool("widgets_mesa", false), card: self.settings.get_bool("vidro_widgets", true) }
     }
 
     fn desktop_info(&self) -> vitral_desktop::Info {
@@ -1501,7 +1509,8 @@ impl App {
 
     fn dock_frame(&mut self) {
         let (Some(d), Some(g)) = (&mut self.dock, &self.gfx) else { return };
-        let env = dock::Env { gpu: &g.gpu, capture: self.capture.as_ref(), live: self.capture.is_some(), quality: self.quality };
+        let live = self.capture.is_some() && crate::appearance::live_glass(crate::appearance::Surface::Dock);
+        let env = dock::Env { gpu: &g.gpu, capture: self.capture.as_ref(), live, quality: self.quality };
         if let Err(e) = d.frame(&env) {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
                 log::warn!("placa de vídeo reiniciou (dock); recriando tudo");
@@ -2801,6 +2810,12 @@ impl App {
             (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("aurora") => "Aurora", Some("video") => "Vídeo", _ => "Do Windows" }),
             (Action::WallpaperVideo, video_name.as_str()),
             (Action::Widgets, state(flag("widgets_mesa", false))),
+            (Action::GlassDock, state(flag("vidro_dock", true))),
+            (Action::GlassBar, state(flag("vidro_barra", true))),
+            (Action::GlassIsland, state(flag("vidro_ilha", true))),
+            (Action::GlassPanels, state(flag("vidro_paineis", true))),
+            (Action::GlassWidgets, state(flag("vidro_widgets", true))),
+            (Action::PrintVisible, state(self.print_visible)),
             (Action::Notifications, state(self.toasts.is_some())),
             (Action::Language, match self.settings.get("idioma") {
                 Some("auto") => "Do Windows (automático)",
@@ -3169,6 +3184,41 @@ impl App {
                 self.settings.set_bool("notificacoes_ilha", on);
                 self.save_settings();
                 self.sync_toasts();
+                self.sync_preferences();
+                return;
+            }
+            GlassDock | GlassBar | GlassIsland | GlassPanels | GlassWidgets => {
+                use crate::appearance::Surface;
+                let surface = match action {
+                    GlassDock => Surface::Dock,
+                    GlassBar => Surface::Bar,
+                    GlassIsland => Surface::Island,
+                    GlassPanels => Surface::Panels,
+                    _ => Surface::Widgets,
+                };
+                self.toggle_preference(surface.key(), true);
+                self.save_settings();
+                crate::appearance::refresh_look(&self.settings);
+                log::info!("vidro ao vivo em {}: {}", surface.key(), crate::appearance::live_glass(surface));
+                self.update_capture();
+                self.bg_dirty = true;
+                self.dirty = true;
+                if let Some(dock) = &mut self.dock {
+                    dock.dirty = true;
+                    dock.bg_dirty = true;
+                }
+                if let Some(bar) = &mut self.topbar {
+                    bar.dirty = true;
+                    bar.mark_bg_dirty();
+                }
+                if surface == Surface::Widgets {
+                    self.sync_desktop();
+                }
+                self.sync_preferences();
+                return;
+            }
+            PrintVisible => {
+                self.on_command(CMD_PRINT);
                 self.sync_preferences();
                 return;
             }

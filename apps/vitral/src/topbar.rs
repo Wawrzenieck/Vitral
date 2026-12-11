@@ -375,7 +375,8 @@ impl TopBar {
         params.tint = [0.04, 0.045, 0.06, 0.42];
         params.edge_width = 6.0;
         params.refraction = 6.0;
-        let win = GlassWin::new(gpu, r, scale, false, prints, params)?;
+        let mut win = GlassWin::new(gpu, r, scale, false, prints, params)?;
+        win.kind = crate::appearance::Surface::Bar;
         let mut b = Self {
             overflow: Vec::new(),
             hwnd: win.hwnd,

@@ -2030,7 +2030,8 @@ impl Dock {
             drop(self.preview.take());
             self.hover_item = None;
             if let Some(e) = crate::app::menu_env() {
-                let env = Env { gpu: e.gpu, capture: e.capture, live: e.capture.is_some(), quality: e.quality };
+                let live = e.capture.is_some() && crate::appearance::live_glass(crate::appearance::Surface::Dock);
+                let env = Env { gpu: e.gpu, capture: e.capture, live, quality: e.quality };
                 let _ = self.frame(&env);
             }
             crate::watchdog::busy(crate::watchdog::Ui::Menu);

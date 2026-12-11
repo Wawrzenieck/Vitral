@@ -59,6 +59,12 @@ pub enum Action {
     Widgets,
     Notifications,
     Language,
+    GlassDock,
+    GlassBar,
+    GlassIsland,
+    GlassPanels,
+    GlassWidgets,
+    PrintVisible,
     Theme,
     Mode,
     Accent,
@@ -70,7 +76,7 @@ pub enum Action {
 struct Row(Action, &'static str, &'static str);
 struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 9] = [
+const PAGES: [Page; 10] = [
     Page(
         "Aparência",
         "Vidro Líquido, contraste e movimento.",
@@ -244,6 +250,18 @@ const PAGES: [Page; 9] = [
             Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
             Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
             Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
+        ],
+    ),
+    Page(
+        "Vidro",
+        "Ligue ou desligue o vidro ao vivo em cada parte.",
+        &[
+            Row(Action::GlassDock, "Vidro ao vivo no dock", "Desligado: vidro fixo, sem ler o fundo da tela."),
+            Row(Action::GlassBar, "Vidro ao vivo na barra superior", "Desligado: vidro fixo, sem ler o fundo da tela."),
+            Row(Action::GlassIsland, "Vidro ao vivo na ilha", "Desligado: vidro fixo, sem ler o fundo da tela."),
+            Row(Action::GlassPanels, "Vidro ao vivo nos painéis e menus", "Calendário, som, rede, menus, busca e Alt+Tab."),
+            Row(Action::GlassWidgets, "Cartão de vidro nos widgets", "Desligado: só o texto sobre o papel de parede."),
+            Row(Action::PrintVisible, "Aparecer nos prints", "Troca para o vidro fixo para sair em prints e gravações."),
         ],
     ),
     Page(
@@ -564,7 +582,7 @@ impl SettingsWindow {
             .collect();
         unsafe {
             for (i, &tab) in self.tabs.iter().enumerate() {
-                let _ = MoveWindow(tab, px(12.0), px(69.0 + i as f32 * 43.0), px(158.0), px(37.0), true);
+                let _ = MoveWindow(tab, px(12.0), px(69.0 + i as f32 * 40.0), px(158.0), px(37.0), true);
                 let _ = InvalidateRect(Some(tab), None, false);
             }
             for (i, &button) in self.rows.iter().enumerate() {

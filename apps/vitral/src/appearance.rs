@@ -18,6 +18,36 @@ static THEME: AtomicU8 = AtomicU8::new(0);
 static LIGHT: AtomicBool = AtomicBool::new(false);
 /// Cor de destaque em 0xRRGGBB.
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(0x4A8FFF);
+/// Superfícies com o vidro ao vivo desligado (um bit por `Surface`).
+static GLASS_OFF: AtomicU8 = AtomicU8::new(0);
+
+/// Partes do Vitral cujo vidro ao vivo (com o fundo capturado) pode ser desligado.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Surface {
+    Dock = 0,
+    Bar = 1,
+    Island = 2,
+    Panels = 3,
+    Widgets = 4,
+}
+
+impl Surface {
+    pub const ALL: [Surface; 5] = [Surface::Dock, Surface::Bar, Surface::Island, Surface::Panels, Surface::Widgets];
+    pub fn key(self) -> &'static str {
+        match self {
+            Surface::Dock => "vidro_dock",
+            Surface::Bar => "vidro_barra",
+            Surface::Island => "vidro_ilha",
+            Surface::Panels => "vidro_paineis",
+            Surface::Widgets => "vidro_widgets",
+        }
+    }
+}
+
+/// O vidro desta parte usa o fundo ao vivo? (Desligado: vidro estático, sem captura.)
+pub fn live_glass(s: Surface) -> bool {
+    GLASS_OFF.load(Relaxed) & (1 << s as u8) == 0
+}
 
 /// Temas do vidro. A ordem é a do botão nas configurações.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -154,6 +184,8 @@ fn vivid(r: f32, g: f32, b: f32) -> u32 {
 /// Lê tema, modo e destaque das configurações (chamar ao abrir e quando mudarem).
 pub fn refresh_look(settings: &Settings) {
     THEME.store(Theme::from_key(settings.get("tema")) as u8, Relaxed);
+    let off = Surface::ALL.iter().filter(|s| !settings.get_bool(s.key(), true)).fold(0u8, |m, s| m | 1 << *s as u8);
+    GLASS_OFF.store(off, Relaxed);
     LIGHT.store(
         match settings.get("modo") {
             Some("claro") => true,
