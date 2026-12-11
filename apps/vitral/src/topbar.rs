@@ -1749,7 +1749,7 @@ impl TopBar {
     fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
         match h {
         Hit::Start => return Request::Start,
-        Hit::Desktop => sys::toggle_desktop(),
+        Hit::Desktop => sys::toggle_desktop(self.hmon),
         Hit::Desk(i) => {
             if let Some((_, cur)) = self.desks {
                 vitral_shell::vdesk::switch(i as i32 - cur as i32);

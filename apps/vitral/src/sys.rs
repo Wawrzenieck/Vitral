@@ -390,12 +390,14 @@ mod keyboard_tests {
     }
 }
 
-/// Mostra a área de trabalho (como Win+D); clicar de novo traz as janelas de volta.
-pub fn toggle_desktop() {
+/// Mostra a área de trabalho só deste monitor (as janelas dos outros ficam como estão);
+/// clicar de novo traz de volta as janelas que estavam nele.
+pub fn toggle_desktop(hmon: HMONITOR) {
     // Feito pela própria Vitral: o "mostrar a área de trabalho" do Windows passa pela barra de
     // tarefas e não funciona com ela escondida. 1º clique minimiza as janelas; 2º traz de volta.
     use std::sync::Mutex;
-    static HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    // Janelas minimizadas por monitor: (monitor, janelas).
+    static HIDDEN: Mutex<Vec<(isize, Vec<isize>)>> = Mutex::new(Vec::new());
     struct S {
         own: u32,
         out: Vec<HWND>,
@@ -411,12 +413,21 @@ pub fn toggle_desktop() {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize));
     }
-    // Da de cima para a de baixo; só as que estão à mostra.
-    let shown: Vec<HWND> = s.out.into_iter().filter(|h| unsafe { !IsIconic(*h).as_bool() }).collect();
-    let mut hidden = HIDDEN.lock().unwrap();
+    // Da de cima para a de baixo; só as que estão à mostra neste monitor.
+    let shown: Vec<HWND> = s.out.into_iter().filter(|h| unsafe { !IsIconic(*h).as_bool() && MonitorFromWindow(*h, MONITOR_DEFAULTTONEAREST) == hmon }).collect();
+    let mut all = HIDDEN.lock().unwrap();
+    let key = hmon.0 as isize;
+    let k = match all.iter().position(|(m, _)| *m == key) {
+        Some(k) => k,
+        None => {
+            all.push((key, Vec::new()));
+            all.len() - 1
+        }
+    };
+    let hidden = &mut all[k].1;
     if shown.is_empty() && !hidden.is_empty() {
         // Área de trabalho à mostra: devolve as janelas, a de baixo primeiro (a de cima fica na frente).
-        let list = std::mem::take(&mut *hidden);
+        let list = std::mem::take(hidden);
         let mut top = None;
         for h in list.iter().rev().map(|h| HWND(*h as *mut _)) {
             if unsafe { IsWindow(Some(h)).as_bool() && IsIconic(h).as_bool() } {
