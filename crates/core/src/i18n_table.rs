@@ -533,4 +533,12 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Calendário, som, rede, menus, busca e Alt+Tab.", "Calendar, sound, network, menus, search and Alt+Tab.", "Calendario, sonido, red, menús, búsqueda y Alt+Tab.", "日历、声音、网络、菜单、搜索和 Alt+Tab。"),
     ("Desligado: só o texto sobre o papel de parede.", "Off: only the text over the wallpaper.", "Desactivado: solo el texto sobre el fondo.", "关闭：仅在壁纸上显示文字。"),
     ("Troca para o vidro fixo para sair em prints e gravações.", "Switches to static glass so it shows in screenshots and recordings.", "Cambia al vidrio fijo para salir en capturas y grabaciones.", "切换为静态玻璃，以便出现在截图和录屏中。"),
+    ("No topo, no meio", "Top, centered", "Arriba, en el centro", "顶部居中"),
+    ("No topo, à esquerda", "Top left", "Arriba a la izquierda", "左上"),
+    ("No topo, à direita", "Top right", "Arriba a la derecha", "右上"),
+    ("Na lateral esquerda", "Left side", "En el lateral izquierdo", "左侧边"),
+    ("Na lateral direita", "Right side", "En el lateral derecho", "右侧边"),
+    ("Posição", "Position", "Posición", "位置"),
+    ("Posição da ilha", "Island position", "Posición de la isla", "灵动岛位置"),
+    ("No meio do topo, nos cantos ou nas laterais da tela.", "Top center, the corners or the sides of the screen.", "En el centro superior, en las esquinas o a los lados.", "顶部中间、角落或屏幕两侧。"),
 ];

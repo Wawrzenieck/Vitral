@@ -28,6 +28,7 @@ pub enum Action {
     Quality,
     Autostart,
     Shape,
+    IslandPos,
     Size,
     IslandOpen,
     Slim,
@@ -105,6 +106,7 @@ const PAGES: [Page; 10] = [
         &[
             Row(Action::Size, "Tamanho", "Ajusta a escala da ilha em relação ao monitor."),
             Row(Action::Shape, "Formato", "Flutuante ou encostada na borda superior."),
+            Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
             Row(Action::IslandOpen, "Abrir a ilha", "Escolha entre passar o mouse e clicar."),
             Row(
                 Action::Slim,

@@ -108,6 +108,7 @@ const HK_PREFERENCES: i32 = 7;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
+const CMD_POS_BASE: usize = 3400;
 const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
@@ -301,13 +302,19 @@ fn island_params() -> GlassParams {
     p
 }
 
-/// Retângulo da janela: centralizada no topo do monitor (área inteira, não só a útil).
-fn place_on(hmon: HMONITOR, scale: f32) -> RECT {
+/// Retângulo da janela da ilha: no topo do monitor (área inteira, não só a útil), no meio
+/// ou num canto; nas laterais, encostada na borda um pouco acima do meio da tela.
+fn place_on(hmon: HMONITOR, scale: f32, pos: island::Pos, below: i32) -> RECT {
     let m = sys::monitor_info(hmon).rcMonitor;
     let w = (island::WIN_W * scale).round() as i32;
     let h = (island::WIN_H * scale).round() as i32;
-    let cx = (m.left + m.right) / 2;
-    RECT { left: cx - w / 2, top: m.top, right: cx - w / 2 + w, bottom: m.top + h }
+    let left = match pos {
+        island::Pos::Center => (m.left + m.right) / 2 - w / 2,
+        island::Pos::TopLeft | island::Pos::SideLeft => m.left,
+        island::Pos::TopRight | island::Pos::SideRight => m.right - w,
+    };
+    let top = if pos.side() { m.top + ((m.bottom - m.top - h) as f32 * 0.38) as i32 } else { m.top + below };
+    RECT { left, top, right: left + w, bottom: top + h }
 }
 
 pub fn run(opts: Options, start: Instant) -> i32 {
@@ -346,7 +353,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             Some(i) if i < all.len() => all[i],
             _ => sys::primary_monitor(),
         };
-        let r = place_on(hmon, 1.0);
+        let r = place_on(hmon, 1.0, island::Pos::Center, 0);
         let hwnd = match CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             CLASS_NAME,
@@ -369,7 +376,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         };
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let r = place_on(hmon, scale);
+        let r = place_on(hmon, scale, island::Pos::Center, 0);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         if !opts.prints {
             if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
@@ -481,6 +488,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
         app.island.open_on_click_only = app.settings.get("abrir_com") == Some("clique");
         app.island.notch = app.settings.get("formato") == Some("notch");
+        app.island.pos = island::Pos::from_key(app.settings.get("ilha_posicao"));
+        if app.island.pos != island::Pos::Center {
+            app.reposition();
+        }
         app.bars_on = app.settings.get_bool("barras_animadas", false);
         app.size_k = SIZES.iter().find(|s| Some(s.2) == app.settings.get("tamanho")).map(|s| s.1).unwrap_or(1.0);
         app.power = power_status();
@@ -1693,6 +1704,9 @@ impl App {
                 }
                 self.update_capture();
                 self.sync_regions();
+                if self.island_below() > 0 {
+                    self.reposition();
+                }
                 // A ilha fica por cima da barra.
                 self.raise();
             }
@@ -1704,6 +1718,9 @@ impl App {
         if let Some(mut b) = self.topbar.take() {
             log::info!("barra superior desligada");
             b.destroy();
+            if self.island.below_bar {
+                self.reposition();
+            }
             self.tray = None;
             self.net = None;
             if let Some(mut p) = self.prod.take() {
@@ -2190,8 +2207,26 @@ impl App {
         }
     }
 
+    fn set_island_pos(&mut self, pos: island::Pos) {
+        log::info!("ilha: posição {}", pos.key());
+        self.island.pos = pos;
+        self.settings.set("ilha_posicao", pos.key());
+        self.save_settings();
+        self.region = None;
+        self.reposition();
+        self.bg_dirty = true;
+        self.dirty = true;
+    }
+
+    /// Nos cantos de cima, a ilha fica logo abaixo da barra superior (para não cobrir os ícones dela).
+    fn island_below(&self) -> i32 {
+        let corner = matches!(self.island.pos, island::Pos::TopLeft | island::Pos::TopRight);
+        if corner && self.topbar.is_some() { (crate::topbar::BAR_H * self.scale).round() as i32 } else { 0 }
+    }
+
     fn reposition(&mut self) {
-        let r = place_on(self.hmon, self.scale);
+        self.island.below_bar = self.island_below() > 0;
+        let r = place_on(self.hmon, self.scale, self.island.pos, self.island_below());
         self.move_window(r);
     }
 
@@ -2201,7 +2236,7 @@ impl App {
             return;
         }
         log::info!("ilha indo para o monitor {:?}", sys::monitor_info(hmon).rcMonitor);
-        let r = place_on(hmon, self.scale);
+        let r = place_on(hmon, self.scale, self.island.pos, self.island_below());
         self.move_window(r);
     }
 
@@ -2575,6 +2610,12 @@ impl App {
                 let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, &crate::text::tw("Notch (colada no topo da tela)"));
                 let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, &crate::text::tw("Formato"));
             }
+            if let Ok(place) = CreatePopupMenu() {
+                for (i, p) in island::Pos::ALL.iter().enumerate() {
+                    let _ = AppendMenuW(place, check(*p == self.island.pos), CMD_POS_BASE + i, &crate::text::tw(p.label()));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, place.0 as usize, &crate::text::tw("Posição"));
+            }
             if let Ok(size) = CreatePopupMenu() {
                 for (i, (label, k, _)) in SIZES.iter().enumerate() {
                     let _ = AppendMenuW(size, check((self.size_k - k).abs() < 0.001), CMD_SIZE_BASE + i, &crate::text::tw(&*label));
@@ -2718,6 +2759,9 @@ impl App {
                 self.settings.set("abrir_com", if cmd == CMD_OPEN_CLICK { "clique" } else { "mouse" });
                 self.save_settings();
             }
+            c if (CMD_POS_BASE..CMD_POS_BASE + island::Pos::ALL.len()).contains(&c) => {
+                self.set_island_pos(island::Pos::ALL[c - CMD_POS_BASE]);
+            }
             CMD_SHAPE_ISLAND | CMD_SHAPE_NOTCH => {
                 self.island.notch = cmd == CMD_SHAPE_NOTCH;
                 self.settings.set("formato", if self.island.notch { "notch" } else { "ilha" });
@@ -2771,6 +2815,7 @@ impl App {
             (Action::Quality, self.quality.label()),
             (Action::Autostart, state(flag("abrir_com_windows", true))),
             (Action::Shape, if self.island.notch { "Colada ao topo" } else { "Flutuante" }),
+            (Action::IslandPos, self.island.pos.label()),
             (Action::Size, island_size),
             (Action::IslandOpen, if self.island.open_on_click_only { "Clique" } else { "Mouse" }),
             (Action::Slim, state(self.island.slim_idle)),
@@ -2936,6 +2981,10 @@ impl App {
         let command = match action {
             Autostart => Some(CMD_AUTOSTART),
             Shape => Some(if self.island.notch { CMD_SHAPE_ISLAND } else { CMD_SHAPE_NOTCH }),
+            IslandPos => {
+                let i = island::Pos::ALL.iter().position(|p| *p == self.island.pos).unwrap_or(0);
+                Some(CMD_POS_BASE + (i + 1) % island::Pos::ALL.len())
+            }
             Size => {
                 let current = SIZES.iter().position(|item| (item.1 - self.size_k).abs() < 0.001).unwrap_or(1);
                 Some(CMD_SIZE_BASE + (current + 1) % SIZES.len())

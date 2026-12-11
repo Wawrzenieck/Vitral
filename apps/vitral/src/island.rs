@@ -15,6 +15,53 @@ pub const AGENT_PAGE: usize = 4;
 /// Distância do topo da tela até a ilha (DIP).
 pub const TOP: f32 = 8.0;
 
+/// Onde a ilha fica na tela.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pos {
+    Center,
+    TopLeft,
+    TopRight,
+    SideLeft,
+    SideRight,
+}
+
+impl Pos {
+    pub const ALL: [Pos; 5] = [Pos::Center, Pos::TopLeft, Pos::TopRight, Pos::SideLeft, Pos::SideRight];
+    pub fn key(self) -> &'static str {
+        match self {
+            Pos::Center => "centro",
+            Pos::TopLeft => "esquerda",
+            Pos::TopRight => "direita",
+            Pos::SideLeft => "lateral_esquerda",
+            Pos::SideRight => "lateral_direita",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Pos::Center => "No topo, no meio",
+            Pos::TopLeft => "No topo, à esquerda",
+            Pos::TopRight => "No topo, à direita",
+            Pos::SideLeft => "Na lateral esquerda",
+            Pos::SideRight => "Na lateral direita",
+        }
+    }
+    pub fn from_key(k: Option<&str>) -> Pos {
+        Pos::ALL.into_iter().find(|p| Some(p.key()) == k).unwrap_or(Pos::Center)
+    }
+    /// 0 = encosta à esquerda da janela, 0,5 = no meio, 1 = à direita.
+    pub fn anchor(self) -> f32 {
+        match self {
+            Pos::Center => 0.5,
+            Pos::TopLeft | Pos::SideLeft => 0.0,
+            Pos::TopRight | Pos::SideRight => 1.0,
+        }
+    }
+    /// Na lateral da tela (sem notch: o notch só existe no topo).
+    pub fn side(self) -> bool {
+        matches!(self, Pos::SideLeft | Pos::SideRight)
+    }
+}
+
 /// Depois de pausar, a ilha compacta continua por este tempo antes de fechar.
 pub const PAUSE_LINGER: Duration = Duration::from_secs(8);
 
@@ -109,6 +156,10 @@ pub struct Island {
     clicked: bool,
     /// Formato notch: colada na borda de cima da tela, sem cantos arredondados em cima.
     pub notch: bool,
+    /// Onde a ilha fica (no meio do topo, nos cantos ou nas laterais).
+    pub pos: Pos,
+    /// Num canto, abaixo da barra superior: sem notch (não encosta na borda da tela).
+    pub below_bar: bool,
     /// Sempre aberta (só para demonstração e fotos).
     pub pinned: bool,
     /// Temporizador: (fim, duração total).
@@ -173,6 +224,8 @@ impl Island {
             open_on_click_only: false,
             clicked: false,
             notch: false,
+            pos: Pos::Center,
+            below_bar: false,
             pinned: false,
             timer: None,
         }
@@ -354,20 +407,31 @@ impl Island {
     pub fn shape(&self, win_w: f32, scale: f32) -> ShapeRect {
         let w = self.w.value.max(20.0) * scale;
         let h = self.h.value.max(4.0) * scale;
-        if self.notch {
+        // Nos cantos e nas laterais, a ilha cresce a partir da borda (com uma folga pequena).
+        let a = self.pos.anchor();
+        let gap = if a == 0.5 { 0.0 } else if self.pos.side() { 0.0 } else { TOP * 2.0 * scale };
+        let x = (gap + (win_w - w - 2.0 * gap) * a).round();
+        if self.notch && !self.pos.side() && !self.below_bar {
             // Notch: a forma sobe além da borda da tela; os cantos de cima ficam escondidos.
             let r = self.corner_radius() * scale;
-            return ShapeRect { x: ((win_w - w) * 0.5).round(), y: -r.round(), w: w.round(), h: (h + r).round() };
+            return ShapeRect { x, y: -r.round(), w: w.round(), h: (h + r).round() };
+        }
+        if self.pos.side() {
+            // Lateral: a forma passa da borda da tela (só o lado de dentro fica arredondado).
+            let r = self.corner_radius() * scale;
+            let x = if a == 0.0 { -r.round() } else { (win_w - w).round() };
+            return ShapeRect { x, y: 0.0, w: (w + r).round(), h: h.round() };
         }
         // A linha fina encosta no topo da tela (fácil de achar com o mouse); maior, desce até TOP.
         let top = TOP * ((self.h.value - 5.0) / 25.0).clamp(0.0, 1.0);
-        ShapeRect { x: ((win_w - w) * 0.5).round(), y: (top * scale).round(), w: w.round(), h: h.round() }
+        ShapeRect { x, y: (top * scale).round(), w: w.round(), h: h.round() }
     }
 
     /// Parte visível da forma (no notch, sem o pedaço escondido acima da tela).
     pub fn visible(&self, win_w: f32, scale: f32) -> ShapeRect {
         let s = self.shape(win_w, scale);
-        if s.y < 0.0 { ShapeRect { y: 0.0, h: s.h + s.y, ..s } } else { s }
+        let s = if s.y < 0.0 { ShapeRect { y: 0.0, h: s.h + s.y, ..s } } else { s };
+        if s.x < 0.0 { ShapeRect { x: 0.0, w: s.w + s.x, ..s } } else if s.x + s.w > win_w { ShapeRect { w: win_w - s.x, ..s } } else { s }
     }
 
     /// Raio dos cantos em DIP: pílula quando baixa, cantos maiores quando alta.
