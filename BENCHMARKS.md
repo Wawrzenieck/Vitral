@@ -348,3 +348,9 @@ CPU média 0,09% (pico 0,49%). Sem piora: o alvo de arrastar não custa memória
 Vitral recém-aberto, 2 min: **RAM privada média 20,9 MB** (pico 32,0 MB na abertura), CPU média 0,47%
 (inclui a abertura). Sem piora: os 3 ícones das IAs são carregados uma vez e o menu Iniciar é lido uma vez,
 fora da interface.
+
+### 11/12/2026 — IAs em um bloco só por IA; Gemini/Antigravity pelo Antigravity CLI
+Vitral aberto há 5 min, 3 min de medição: **RAM privada média 23,6 MB, final 18,9 MB** (o pico de 39 MB
+logo depois de abrir foi devolvido pelo Windows), CPU média 0,43% (mediana 0,32%). Sem piora no estado parado.
+A consulta do Gemini roda o `agy` à parte, no máximo uma vez a cada 3 min e só com a opção ligada; a memória
+dele não entra na do Vitral e some quando ele termina.
