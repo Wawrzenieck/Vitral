@@ -110,6 +110,10 @@ pub enum PanelKind {
 #[derive(Default)]
 struct PanelData {
     radios: Option<Radios>,
+    /// O Windows recusou ligar/desligar o Bluetooth (privacidade dos rádios).
+    bt_denied: bool,
+    /// Abrir as configurações de Bluetooth (na thread da interface).
+    open_bt_settings: bool,
     /// Brilho do monitor externo (DDC/CI), se ele aceitar.
     ext_brightness: Option<u32>,
 }
@@ -704,6 +708,9 @@ impl TopBar {
     pub fn on_panel_data(&mut self) {
         if let Some(p) = &mut self.panel {
             p.dirty = true;
+            if std::mem::take(&mut p.data.lock().unwrap().open_bt_settings) {
+                open_uri("ms-settings:bluetooth");
+            }
         }
         self.dirty = true;
     }
@@ -1485,7 +1492,7 @@ impl TopBar {
         let hover = mouse.and_then(|(x, y)| phits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
         let mut hits: Vec<(PHit, D2D_RECT_F)> = Vec::new();
         let d = data.lock().unwrap();
-        let (radios, ext) = (d.radios, d.ext_brightness);
+        let (radios, ext, bt_denied) = (d.radios, d.ext_brightness, d.bt_denied);
         drop(d);
         let bright = bright_self.or(ext);
         let (pw, ph) = (w / s, h / s);
@@ -1497,7 +1504,7 @@ impl TopBar {
         let mut ch = 0.0;
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
-            PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net),
+            PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net, bt_denied),
             PanelKind::Sound => ch = draw_sound(c, pw, &mut hits, hover, vol, audio),
             PanelKind::Power => ch = draw_power(c, pw, &mut hits, hover, bat, bright),
             PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys),
@@ -2251,7 +2258,29 @@ impl TopBar {
                 let mut close = false;
                 let h = hit(p, pt.0, pt.1).map(|(h, _)| h);
                 match h {
-                    Some(PHit::Wifi) | Some(PHit::Bluetooth) => {
+                    Some(PHit::Bluetooth) => {
+                        let data = p.data.clone();
+                        let cur = data.lock().unwrap().radios.and_then(|r| r.bluetooth);
+                        if let Some(on) = cur {
+                            let notify = self.notify.0 as isize;
+                            std::thread::spawn(move || {
+                                let out = vitral_system::radios::set_bluetooth(!on);
+                                log::info!("bluetooth: {} → {out:?}", if on { "desligar" } else { "ligar" });
+                                let r = vitral_system::radios::query();
+                                {
+                                    let mut d = data.lock().unwrap();
+                                    d.radios = Some(r);
+                                    d.bt_denied = out == vitral_system::radios::Outcome::Denied;
+                                    // Bloqueado: o botão do próprio Windows funciona.
+                                    d.open_bt_settings = d.bt_denied;
+                                }
+                                unsafe {
+                                    let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PANEL_DATA, WPARAM(0), LPARAM(0));
+                                }
+                            });
+                        }
+                    }
+                    Some(PHit::Wifi) => {
                         let wifi = h == Some(PHit::Wifi);
                         let data = p.data.clone();
                         let cur = data.lock().unwrap().radios.and_then(|r| if wifi { r.wifi } else { r.bluetooth });
@@ -3058,7 +3087,7 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
 }
 
 /// Painel da rede: só o que é conexão. Devolve a altura do conteúdo.
-fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState) -> f32 {
+fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState, bt_denied: bool) -> f32 {
     let pad = 14.0;
     let tw = (pw - pad * 3.0) * 0.5;
     let th = 74.0;
@@ -3073,6 +3102,7 @@ fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
     };
     let bt = radios.and_then(|r| r.bluetooth);
     let bt_sub = match bt {
+        _ if bt_denied => "Bloqueado pelo Windows",
         Some(true) => "Ligado",
         Some(false) => "Desligado",
         None if radios.is_none() => "…",

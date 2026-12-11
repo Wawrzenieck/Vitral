@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Foundation::{AsyncStatus, IAsyncOperation};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +44,43 @@ pub fn query() -> Radios {
         }
     }
     r
+}
+
+/// Resultado de ligar ou desligar o Bluetooth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// A privacidade do Windows ("Permitir que os apps controlem rádios") não deixa.
+    Denied,
+    Failed,
+}
+
+/// Liga/desliga o Bluetooth e diz se o Windows deixou. Espera o rádio mudar de fato (até 3 s).
+pub fn set_bluetooth(on: bool) -> Outcome {
+    let want = if on { RadioState::On } else { RadioState::Off };
+    let radios: Vec<Radio> = all().into_iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::Bluetooth)).collect();
+    if radios.is_empty() {
+        return Outcome::Failed;
+    }
+    let mut out = Outcome::Failed;
+    for radio in &radios {
+        match radio.SetStateAsync(want).and_then(wait) {
+            Ok(RadioAccessStatus::Allowed) => out = Outcome::Done,
+            Ok(RadioAccessStatus::DeniedByUser) | Ok(RadioAccessStatus::DeniedBySystem) => {
+                if out != Outcome::Done {
+                    out = Outcome::Denied;
+                }
+            }
+            _ => {}
+        }
+    }
+    if out == Outcome::Done {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(3) && radios.iter().any(|r| r.State().is_ok_and(|s| s != want)) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    out
 }
 
 /// Liga/desliga o Wi-Fi (`wifi = true`) ou o Bluetooth.

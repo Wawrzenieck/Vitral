@@ -35,6 +35,9 @@ Abrir o Vitral:
       Clique no som: só som. Clique na bateria: bateria e brilho.
 - [ ] O "</> 2" dos servidores locais não aparece mais. Botão direito na barra →
       "Mostrar servidores locais (localhost)" traz de volta; desligue de novo.
+- [ ] Clique no Wi-Fi → botão Bluetooth. Se o Windows deixar, ele desliga de verdade (fica cinza e
+      continua cinza). Se o Windows bloquear, aparece "Bloqueado pelo Windows" e abre a página de Bluetooth
+      das Configurações.
 - [ ] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
       Clique no clima e nas IAs: o painel abre alinhado à esquerda, embaixo do botão.
       Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo.
