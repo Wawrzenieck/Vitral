@@ -35,6 +35,9 @@ Abrir o Vitral:
       Clique no som: só som. Clique na bateria: bateria e brilho.
 - [ ] O "</> 2" dos servidores locais não aparece mais. Botão direito na barra →
       "Mostrar servidores locais (localhost)" traz de volta; desligue de novo.
+- [ ] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
+      Clique no clima e nas IAs: o painel abre alinhado à esquerda, embaixo do botão.
+      Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo.
 - [ ] Clique em "IAs": cartões com o selo de cada IA, a porcentagem e a barra. O alfinete fixa na barra, o X oculta.
 
 ## Ilha

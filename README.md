@@ -103,8 +103,8 @@ Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 Ícones em grupos de vidro nas laterais do monitor da ilha, com a ilha independente no centro. Em telas estreitas, **Mais** abre os controles e ícones que ficaram sem espaço. O botão **IAs** abre os limites e horários de renovação. A barra é ligada por padrão, e as janelas maximizadas param embaixo dela.
 
-- **Esquerda**: a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso e as **áreas de trabalho** (quando há mais de uma; clique para trocar).
-- **Direita**: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
+- **Esquerda**: a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso, as **áreas de trabalho** (quando há mais de uma; clique para trocar) e, numa cápsula própria, as **informações**: uso das IAs, foco (Pomodoro), clima e, se ligado, CPU e memória. Para devolver as informações à direita: botão direito na barra → "Informações do lado esquerdo".
+- **Direita**: o sistema: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
 - **Clique na rede**: só conexões: Wi-Fi e Bluetooth (liga/desliga), Projetar (Win+K), modo avião, ponto de acesso, VPN e atalhos.
 - **Clique no som**: só som: volume, mudo, saída de áudio e volume por app.
 - **Clique na bateria**: bateria, brilho (tela do notebook ou monitor externo com DDC/CI) e energia.

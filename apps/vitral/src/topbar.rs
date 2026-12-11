@@ -321,6 +321,8 @@ pub struct TopBar {
     weather_on: bool,
     /// Indicador dos servidores de desenvolvimento (localhost). Desligado por padrão.
     dev_on: bool,
+    /// Informações (IAs, foco, clima, CPU) do lado esquerdo da barra.
+    info_left: bool,
     dwrite: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     /// Minutos do Pomodoro mostrados na barra.
     pomo_shown: Option<u64>,
@@ -446,6 +448,7 @@ impl TopBar {
             frames: 0,
             weather_on: settings.get_bool("clima", true),
             dev_on: settings.get_bool("barra_servidores", false),
+            info_left: settings.get_bool("barra_info_esquerda", true),
             floating,
             pills: Vec::new(),
             dwrite: gpu.dwrite.clone(),
@@ -964,12 +967,117 @@ impl TopBar {
         let dev_n = if self.dev_on { self.dev.lock().unwrap().len() } else { 0 };
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
+        let info_left = self.info_left;
+        // CPU, memória e rede: texto e largura (arredondada para não mudar a cada número).
+        let stats_txt = stats.map(|(cpu, mem, speed)| {
+            let mut t = format!("CPU {:>2.0}%   RAM {}%", cpu.unwrap_or(0.0), mem.unwrap_or(0));
+            if let Some(sp) = &speed {
+                t.push_str("   ");
+                t.push_str(sp);
+            }
+            t
+        });
+        let stats_w = stats_txt.as_ref().map(|t| ((measure(&self.win.fonts.small, t) + 14.0) / 20.0).ceil() * 20.0).unwrap_or(0.0);
+        // Informações, da esquerda para a direita, na ordem do lado em que ficam.
+        let mut info: Vec<Info> = Vec::new();
+        let ai: Vec<Info> = if !self.ai_on {
+            Vec::new()
+        } else if ai_chips.is_empty() {
+            vec![Info::AiLabel]
+        } else {
+            (0..ai_chips.len()).map(Info::AiChip).collect()
+        };
+        if info_left {
+            info.extend(ai);
+            if stats_txt.is_some() {
+                info.push(Info::Stats);
+            }
+            info.push(Info::Focus);
+            if weather.is_some() {
+                info.push(Info::Weather);
+            }
+            if dev_n > 0 {
+                info.push(Info::Dev);
+            }
+        } else {
+            if stats_txt.is_some() {
+                info.push(Info::Stats);
+            }
+            info.extend(ai);
+            if dev_n > 0 {
+                info.push(Info::Dev);
+            }
+            info.push(Info::Focus);
+            if weather.is_some() {
+                info.push(Info::Weather);
+            }
+        }
+        let info_w = |it: &Info| -> f32 {
+            match it {
+                Info::Weather => 58.0,
+                Info::Focus => if pomo.is_some() { 80.0 } else { 30.0 },
+                Info::Dev => 52.0,
+                Info::AiLabel => 40.0,
+                Info::AiChip(i) => ai_chips[*i].2,
+                Info::Stats => stats_w,
+            }
+        };
         self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
             let cy = bh * 0.5;
             let hl = |c: &Ctx, r: D2D_RECT_F, id: Hit| {
                 if hover == Some(id) {
                     c.white(0.13);
                     c.fill_round(sr(c, r), c.s(6.0));
+                }
+            };
+            let draw_info = |c: &Ctx, it: Info, r: D2D_RECT_F| {
+                hl(c, r, it.hit());
+                match it {
+                    Info::Weather => {
+                        if let Some((temp, code, day)) = weather {
+                            prodpanel::draw_sky(c, r.left + 14.0, cy, 17.0, vitral_productivity::weather::sky(code), day);
+                            c.white(0.92);
+                            text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{temp:.0}°"), sr(c, rect(r.left + 27.0, 0.0, r.right - r.left - 27.0, bh)));
+                        }
+                    }
+                    Info::Focus => match pomo {
+                        Some((left, phase, running)) => {
+                            let col = if phase == vitral_productivity::pomodoro::Phase::Focus { draw::TIMER_COLOR } else { prodpanel::GREEN };
+                            c.color(col.0, col.1, col.2, if running { 1.0 } else { 0.55 });
+                            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TIMER, sr(c, rect(r.left + 2.0, 0.0, 26.0, bh)));
+                            c.white(if running { 0.95 } else { 0.6 });
+                            let mins = (left.as_millis() as u64).div_ceil(60_000);
+                            text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{mins} min"), sr(c, rect(r.left + 28.0, 0.0, r.right - r.left - 28.0, bh)));
+                        }
+                        None => {
+                            c.white(0.88);
+                            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TASKS, sr(c, r));
+                        }
+                    },
+                    Info::Dev => {
+                        c.color(0.36, 0.82, 0.52, 1.0);
+                        c.fill_round(sr(c, rect(r.left + 7.0, cy - 3.0, 6.0, 6.0)), c.s(3.0));
+                        c.white(0.92);
+                        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("</> {dev_n}"), sr(c, rect(r.left + 17.0, 0.0, r.right - r.left - 17.0, bh)));
+                    }
+                    Info::AiLabel => {
+                        c.white(0.94);
+                        text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
+                    }
+                    Info::AiChip(i) => {
+                        let (label, used, _) = &ai_chips[i];
+                        let col = ai_color(*used);
+                        c.color(col.0, col.1, col.2, 0.95);
+                        c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
+                        c.white(0.92);
+                        text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, r.right - r.left - 19.0, bh)));
+                    }
+                    Info::Stats => {
+                        if let Some(t) = &stats_txt {
+                            c.white(0.8);
+                            text::draw(c.d2d, &c.fonts.small, c.brush, t, sr(c, rect(r.left + 6.0, 0.0, r.right - r.left - 6.0, bh)));
+                        }
+                    }
                 }
             };
             // --- esquerda ---
@@ -1007,6 +1115,38 @@ impl TopBar {
                     text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
                     hits.push((id, r));
                     x += dw + 4.0;
+                }
+            }
+            // Informações à esquerda (IAs, foco, clima, CPU e memória), num grupo próprio.
+            if info_left && !info.is_empty() {
+                let mut lx = if floating {
+                    x + 14.0
+                } else {
+                    c.white(0.18);
+                    c.fill_round(sr(c, rect(x + 2.0, 9.0, 1.0, bh - 18.0)), 0.0);
+                    x + 8.0
+                };
+                let limit = left_edge - 6.0;
+                for it in &info {
+                    let iw = info_w(it);
+                    if lx + iw > limit {
+                        if !overflow.contains(&it.hit()) {
+                            overflow.push(it.hit());
+                        }
+                        continue;
+                    }
+                    let r = rect(lx, 3.0, iw, bh - 6.0);
+                    draw_info(c, *it, r);
+                    hits.push((it.hit(), r));
+                    lx += iw + 4.0;
+                }
+                if overflow.contains(&Hit::Ai) && !hits.iter().any(|(h, _)| *h == Hit::Ai) && lx + 40.0 <= limit {
+                    let r = rect(lx, 3.0, 40.0, bh - 6.0);
+                    draw_info(c, Info::AiLabel, r);
+                    hits.push((Hit::Ai, r));
+                }
+                if hits.iter().any(|(h, _)| *h == Hit::Ai) {
+                    overflow.retain(|h| *h != Hit::Ai);
                 }
             }
             // --- direita ---
@@ -1086,113 +1226,29 @@ impl TopBar {
             hits.push((Hit::Net, r));
             x -= 34.0;
             }
-            // Clima.
-            if let Some((temp, code, day)) = weather {
-                let ww = 58.0;
-                if x - ww < floor { overflow.push(Hit::Weather); } else {
-                let r = rect(x - ww, 3.0, ww, bh - 6.0);
-                hl(c, r, Hit::Weather);
-                prodpanel::draw_sky(c, r.left + 14.0, cy, 17.0, vitral_productivity::weather::sky(code), day);
-                c.white(0.92);
-                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{temp:.0}°"), sr(c, rect(r.left + 27.0, 0.0, ww - 27.0, bh)));
-                hits.push((Hit::Weather, r));
-                x -= ww + 4.0;
-                }
-            }
-            // Foco (Pomodoro, tarefas, notas, lembretes).
-            {
-                let fw = if pomo.is_some() { 80.0 } else { 30.0 };
-                if x - fw < floor { overflow.push(Hit::Focus); } else {
-                let r = rect(x - fw, 3.0, fw, bh - 6.0);
-                hl(c, r, Hit::Focus);
-                match pomo {
-                    Some((left, phase, running)) => {
-                        let col = if phase == vitral_productivity::pomodoro::Phase::Focus { draw::TIMER_COLOR } else { prodpanel::GREEN };
-                        c.color(col.0, col.1, col.2, if running { 1.0 } else { 0.55 });
-                        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TIMER, sr(c, rect(r.left + 2.0, 0.0, 26.0, bh)));
-                        c.white(if running { 0.95 } else { 0.6 });
-                        let mins = (left.as_millis() as u64).div_ceil(60_000);
-                        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{mins} min"), sr(c, rect(r.left + 28.0, 0.0, fw - 28.0, bh)));
+            // Informações (se não estiverem à esquerda), da direita para a esquerda.
+            if !info_left {
+                for it in info.iter().rev() {
+                    let iw = info_w(it);
+                    if x - iw < floor {
+                        if !overflow.contains(&it.hit()) {
+                            overflow.push(it.hit());
+                        }
+                        continue;
                     }
-                    None => {
-                        c.white(0.88);
-                        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::TASKS, sr(c, r));
-                    }
+                    let r = rect(x - iw, 3.0, iw, bh - 6.0);
+                    draw_info(c, *it, r);
+                    hits.push((it.hit(), r));
+                    x -= iw + 4.0;
                 }
-                hits.push((Hit::Focus, r));
-                x -= fw + 4.0;
-                }
-            }
-            // Servidores de desenvolvimento abertos.
-            if dev_n > 0 {
-                let dw = 52.0;
-                if x - dw < floor { overflow.push(Hit::Dev); } else {
-                let r = rect(x - dw, 3.0, dw, bh - 6.0);
-                hl(c, r, Hit::Dev);
-                c.color(0.36, 0.82, 0.52, 1.0);
-                c.fill_round(sr(c, rect(r.left + 7.0, cy - 3.0, 6.0, 6.0)), c.s(3.0));
-                c.white(0.92);
-                text::draw(c.d2d, &c.fonts.body, c.brush, &format!("</> {dev_n}"), sr(c, rect(r.left + 17.0, 0.0, dw - 17.0, bh)));
-                hits.push((Hit::Dev, r));
-                x -= dw + 4.0;
-                }
-            }
-            // Uso das IAs: os limites mais perto de acabar (e os fixados), como "Codex 5h 42%".
-            if self.ai_on && ai_chips.is_empty() {
-                if x - 40.0 >= floor {
+                if overflow.contains(&Hit::Ai) && !hits.iter().any(|(h, _)| *h == Hit::Ai) && x - 40.0 >= floor {
                     let r = rect(x - 40.0, 3.0, 40.0, bh - 6.0);
-                    hl(c, r, Hit::Ai);
-                    c.white(0.94);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
-                    hits.push((Hit::Ai, r));
-                    x -= 44.0;
-                } else {
-                    overflow.push(Hit::Ai);
-                }
-            }
-            for (label, used, aw) in ai_chips.iter().rev() {
-                let aw = *aw;
-                if x - aw < floor {
-                    if !overflow.contains(&Hit::Ai) { overflow.push(Hit::Ai); }
-                    continue;
-                }
-                let r = rect(x - aw, 3.0, aw, bh - 6.0);
-                hl(c, r, Hit::Ai);
-                let col = ai_color(*used);
-                c.color(col.0, col.1, col.2, 0.95);
-                c.fill_round(sr(c, rect(r.left + 7.0, cy - 4.0, 8.0, 8.0)), c.s(4.0));
-                c.white(0.92);
-                text::draw(c.d2d, &c.fonts.body, c.brush, label, sr(c, rect(r.left + 19.0, 0.0, aw - 19.0, bh)));
-                hits.push((Hit::Ai, r));
-                x -= aw + 4.0;
-            }
-            if overflow.contains(&Hit::Ai) {
-                if !hits.iter().any(|(h, _)| *h == Hit::Ai) && x - 40.0 >= floor {
-                    let r = rect(x - 40.0, 3.0, 40.0, bh - 6.0);
-                    hl(c, r, Hit::Ai);
-                    c.white(0.94);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, "IAs", sr(c, r));
+                    draw_info(c, Info::AiLabel, r);
                     hits.push((Hit::Ai, r));
                     x -= 44.0;
                 }
-                if hits.iter().any(|(h, _)| *h == Hit::Ai) { overflow.retain(|h| *h != Hit::Ai); }
-            }
-            // CPU e memória.
-            if let Some((cpu, mem, speed)) = stats {
-                let mut t = format!("CPU {:>2.0}%   RAM {}%", cpu.unwrap_or(0.0), mem.unwrap_or(0));
-                if let Some(sp) = &speed {
-                    t.push_str("   ");
-                    t.push_str(sp);
-                }
-                // Largura do texto, arredondada para não ficar mudando a cada número.
-                let sw = ((measure(&c.fonts.small, &t) + 14.0) / 20.0).ceil() * 20.0;
-                if x - sw < floor { overflow.push(Hit::Stats); } else {
-                let r = rect(x - sw, 3.0, sw, bh - 6.0);
-                hl(c, r, Hit::Stats);
-                c.white(0.8);
-                text::draw(c.d2d, &c.fonts.small, c.brush, &t, sr(c, rect(r.left + 6.0, 0.0, sw - 6.0, bh)));
-                hits.push((Hit::Stats, r));
-                x -= sw + 4.0;
+                if hits.iter().any(|(h, _)| *h == Hit::Ai) {
+                    overflow.retain(|h| *h != Hit::Ai);
                 }
             }
             // Bandeja (da direita para a esquerda, na ordem em que os programas abriram).
@@ -1334,11 +1390,14 @@ impl TopBar {
         };
         let m = sys::monitor_info(self.hmon).rcMonitor;
         let ax = self.win.rect.left as f32 + anchor.right * s;
+        // Itens da metade esquerda: o painel abre alinhado pela borda esquerda do botão.
+        let ax_left = (anchor.left + anchor.right) * 0.5 < self.win.size_px().0 / s * 0.5;
+        let ax_l = self.win.rect.left as f32 + anchor.left * s;
         let top = self.win.rect.bottom + (6.0 * s) as i32;
         let s = s.min((m.right - m.left - 12).max(1) as f32 / pw)
             .min((m.bottom - top - 6).max(1) as f32 / ph);
         let min_left = m.left as f32 + 6.0;
-        let left = (ax - pw * s).clamp(min_left, (m.right as f32 - pw * s - 6.0).max(min_left)) as i32;
+        let left = (if ax_left { ax_l } else { ax - pw * s }).clamp(min_left, (m.right as f32 - pw * s - 6.0).max(min_left)) as i32;
         let rc = RECT { left, top, right: left + (pw * s).round().max(1.0) as i32, bottom: top + (ph * s).round().max(1.0) as i32 };
         let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
         win.show(true);
@@ -1823,6 +1882,7 @@ impl TopBar {
         const C_FPS_PERM: usize = 69;
         const C_PHONE: usize = 68;
         const C_DEV: usize = 70;
+        const C_INFO_LEFT: usize = 71;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -1836,6 +1896,7 @@ impl TopBar {
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU, memória e rede"));
             let _ = AppendMenuW(menu, if self.dev_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_DEV, &crate::text::tw("Mostrar servidores locais (localhost)"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
+            let _ = AppendMenuW(menu, if self.info_left { MF_STRING | MF_CHECKED } else { MF_STRING }, C_INFO_LEFT, &crate::text::tw("Informações do lado esquerdo"));
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
                 let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, &crate::text::tw("Consultar o uso do Claude na internet (com o login do Claude Code)"));
@@ -1939,6 +2000,12 @@ impl TopBar {
                 self.netm = Default::default();
                 self.netm.sample();
                 self.net_speed = None;
+            }
+            C_INFO_LEFT => {
+                self.info_left = !self.info_left;
+                settings.set_bool("barra_info_esquerda", self.info_left);
+                let _ = settings.save();
+                self.dirty = true;
             }
             C_DEV => {
                 self.dev_on = !self.dev_on;
@@ -2388,6 +2455,29 @@ impl TopBar {
     }
 }
 
+/// Itens de informação da barra (podem ficar à esquerda ou à direita).
+#[derive(Clone, Copy)]
+enum Info {
+    Weather,
+    Focus,
+    Dev,
+    AiLabel,
+    AiChip(usize),
+    Stats,
+}
+
+impl Info {
+    fn hit(self) -> Hit {
+        match self {
+            Info::Weather => Hit::Weather,
+            Info::Focus => Hit::Focus,
+            Info::Dev => Hit::Dev,
+            Info::AiLabel | Info::AiChip(_) => Hit::Ai,
+            Info::Stats => Hit::Stats,
+        }
+    }
+}
+
 /// Junta os itens da barra em grupos (cápsulas de vidro soltas).
 fn bar_edges(width: f32) -> (f32, f32) {
     let half = 263.0f32.min(((width - 246.0) * 0.5).max(0.0));
@@ -2399,9 +2489,10 @@ fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D
         Hit::Start | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock => 3,
+        Hit::Weather | Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,
         _ => 2,
     };
-    let mut boxes: [Option<(f32, f32)>; 4] = [None; 4];
+    let mut boxes: [Option<(f32, f32)>; 5] = [None; 5];
     let mut add = |g: usize, r: &D2D_RECT_F| {
         boxes[g] = Some(match boxes[g] {
             Some((l, rr)) => (l.min(r.left), rr.max(r.right)),

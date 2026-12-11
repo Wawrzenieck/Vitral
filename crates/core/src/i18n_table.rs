@@ -570,4 +570,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Só na ilha", "Island only", "Solo en la isla", "仅在灵动岛"),
     ("Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações.", "Hides the Windows banners and volume pop-up; they still go to the action center.", "Quita de la pantalla los avisos y el volumen de Windows; siguen en el centro de actividades.", "隐藏 Windows 的通知横幅和音量提示；通知仍保留在操作中心。"),
     ("O que acaba antes aparece primeiro", "What runs out first comes first", "Lo que se acaba antes aparece primero", "最先用完的排在前面"),
+    ("Informações do lado esquerdo", "Info on the left side", "Información a la izquierda", "信息显示在左侧"),
 ];
