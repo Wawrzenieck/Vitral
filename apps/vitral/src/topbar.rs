@@ -1643,6 +1643,7 @@ impl TopBar {
         const C_GAME: usize = 55;
         const C_FPS: usize = 56;
         const C_BROWSER: usize = 57;
+        const C_FPS_PERM: usize = 69;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -1707,6 +1708,14 @@ impl TopBar {
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_GAME, w!("Modo jogo: esconder e pausar tudo em tela cheia"));
                 let on = settings.get_bool("faixa_fps", false);
                 let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FPS, w!("Faixa de FPS, CPU e GPU nos jogos (Ctrl+Alt+Shift+F)"));
+                if !vitral_system::fps::allowed() {
+                    let label = if settings.get_bool("fps_permissao_pedida", false) {
+                        w!("Permitir medir o FPS (já pedido: saia e entre no Windows)")
+                    } else {
+                        w!("Permitir medir o FPS… (pede confirmação de administrador uma vez)")
+                    };
+                    let _ = AppendMenuW(sub, MF_STRING, C_FPS_PERM, label);
+                }
                 let _ = AppendMenuW(sub, MF_STRING, C_BROWSER, w!("Abrir o navegador rápido (Ctrl+Alt+Shift+B)"));
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 let cur = settings.get("tecla_microfone").unwrap_or(crate::app::MIC_KEYS[0].2).to_string();
@@ -1812,6 +1821,21 @@ impl TopBar {
                 return Request::GameKeys;
             }
             C_BROWSER => return Request::Browser,
+            C_FPS_PERM => {
+                if vitral_system::fps::request_permission() {
+                    settings.set_bool("fps_permissao_pedida", true);
+                    let _ = settings.save();
+                    log::info!("fps: permissão pedida ao Windows");
+                    unsafe {
+                        let _ = MessageBoxW(
+                            Some(self.hwnd),
+                            w!("Pronto. Para o FPS aparecer, saia da sua conta do Windows e entre de novo (ou reinicie o computador) uma vez."),
+                            w!("Vitral"),
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                    }
+                }
+            }
             C_RULE => return Request::RuleToggle(fg),
             C_RULES_CLEAR => return Request::ClearRules,
             C_TASKVIEW => vitral_shell::vdesk::open_task_view(),

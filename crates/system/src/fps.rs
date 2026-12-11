@@ -108,6 +108,38 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
     }
 }
 
+/// O Windows deixa este usuário medir FPS agora? (administrador com elevação ou
+/// membro do grupo "Usuários de log de desempenho" já valendo nesta sessão do Windows).
+pub fn allowed() -> bool {
+    use windows::Win32::Security::{AllocateAndInitializeSid, CheckTokenMembership, FreeSid, PSID, SECURITY_NT_AUTHORITY};
+    use windows::Win32::UI::Shell::IsUserAnAdmin;
+    if unsafe { IsUserAnAdmin() }.as_bool() {
+        return true;
+    }
+    let mut sid = PSID::default();
+    // S-1-5-32-559 = BUILTIN\Performance Log Users.
+    if unsafe { AllocateAndInitializeSid(&SECURITY_NT_AUTHORITY, 2, 32, 559, 0, 0, 0, 0, 0, 0, &mut sid) }.is_err() {
+        return false;
+    }
+    let mut member = windows_core::BOOL(0);
+    let ok = unsafe { CheckTokenMembership(None, sid, &mut member) }.is_ok();
+    unsafe {
+        FreeSid(sid);
+    }
+    ok && member.as_bool()
+}
+
+/// Pede ao Windows (com a tela de confirmação de administrador) para pôr este usuário no
+/// grupo "Usuários de log de desempenho". Vale depois de sair e entrar de novo no Windows.
+pub fn request_permission() -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let cmd = "-NoProfile -Command \"Add-LocalGroupMember -SID 'S-1-5-32-559' -Member ([Security.Principal.WindowsIdentity]::GetCurrent().User) -ErrorAction SilentlyContinue\"";
+    let args: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+    let r = unsafe { ShellExecuteW(None, w!("runas"), w!("powershell.exe"), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_HIDE) };
+    r.0 as isize > 32
+}
+
 impl FpsMeter {
     pub fn start() -> Result<Self, FpsError> {
         let lease = SessionLease::acquire()?;

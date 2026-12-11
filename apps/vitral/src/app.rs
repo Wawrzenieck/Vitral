@@ -182,6 +182,8 @@ pub struct App {
     game_mode: bool,
     game_overlay: crate::game_overlay::GameOverlay,
     game_overlay_timer: bool,
+    /// Jogo em janela escolhido com Ctrl+Alt+Shift+F: a faixa acompanha essa janela.
+    game_overlay_pin: Option<HWND>,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -382,6 +384,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             game_mode: false,
             game_overlay: Default::default(),
             game_overlay_timer: false,
+            game_overlay_pin: None,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -1109,13 +1112,14 @@ impl App {
         let target = if !self.safe_mode && self.settings.get_bool("faixa_fps", false) && !sys::is_game_fullscreen() {
             let foreground = unsafe { GetForegroundWindow() };
             let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
-            sys::foreground_fullscreen_on(monitor, self.hwnd).map(|hwnd| (hwnd, monitor))
+            sys::foreground_fullscreen_on(monitor, self.hwnd).map(|hwnd| (hwnd, monitor, None)).or_else(|| self.pinned_game_target(foreground))
         } else {
             None
         };
-        if target.is_some() != self.game_overlay_timer {
+        let want_timer = target.is_some() || self.game_overlay_pin.is_some();
+        if want_timer != self.game_overlay_timer {
             unsafe {
-                if target.is_some() {
+                if want_timer {
                     self.game_overlay_timer = SetTimer(Some(self.hwnd), TIMER_GAME_OVERLAY, 1000, None) != 0;
                 } else {
                     let _ = KillTimer(Some(self.hwnd), TIMER_GAME_OVERLAY);
@@ -1124,6 +1128,54 @@ impl App {
             }
         }
         self.game_overlay.update(target, self.print_visible);
+    }
+
+    /// O jogo em janela escolhido, se ele estiver na frente: a faixa vai no canto da área útil dele.
+    fn pinned_game_target(&mut self, foreground: HWND) -> Option<(HWND, HMONITOR, Option<RECT>)> {
+        let pin = self.game_overlay_pin?;
+        unsafe {
+            if !IsWindow(Some(pin)).as_bool() {
+                self.game_overlay_pin = None;
+                return None;
+            }
+            if foreground != pin || IsIconic(pin).as_bool() {
+                return None;
+            }
+            let mut rc = RECT::default();
+            GetClientRect(pin, &mut rc).ok()?;
+            let mut tl = POINT { x: rc.left, y: rc.top };
+            let mut br = POINT { x: rc.right, y: rc.bottom };
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(pin, &mut tl);
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(pin, &mut br);
+            let monitor = MonitorFromWindow(pin, MONITOR_DEFAULTTONEAREST);
+            Some((pin, monitor, Some(RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y })))
+        }
+    }
+
+    /// Ctrl+Alt+Shift+F: liga a faixa (e, com um jogo em janela na frente, prende nela) ou desliga.
+    fn toggle_game_overlay(&mut self) {
+        let on = !self.settings.get_bool("faixa_fps", false);
+        self.settings.set_bool("faixa_fps", on);
+        self.save_settings();
+        self.game_overlay_pin = None;
+        if on {
+            let fg = unsafe { GetForegroundWindow() };
+            let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(fg, Some(&mut pid));
+            }
+            if !fg.is_invalid() && pid != std::process::id() && sys::foreground_fullscreen_on(monitor, self.hwnd).is_none() {
+                let mut cls = [0u16; 64];
+                let n = unsafe { GetClassNameW(fg, &mut cls) } as usize;
+                let cls = String::from_utf16_lossy(&cls[..n]);
+                if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                    log::info!("faixa de jogos: acompanhando a janela da frente ({cls})");
+                    self.game_overlay_pin = Some(fg);
+                }
+            }
+        }
+        self.update_game_overlay();
     }
 
     /// Modo jogo: enquanto algo está em tela cheia, o Vitral fica com prioridade baixa,
@@ -3078,12 +3130,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_MIC => a.toggle_mic(),
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),
-                    HK_GAME_OVERLAY => {
-                        let on = !a.settings.get_bool("faixa_fps", false);
-                        a.settings.set_bool("faixa_fps", on);
-                        a.save_settings();
-                        a.update_game_overlay();
-                    }
+                    HK_GAME_OVERLAY => a.toggle_game_overlay(),
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
                         a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);

@@ -120,8 +120,10 @@ impl Default for GameOverlay {
 }
 
 impl GameOverlay {
-    pub fn update(&mut self, target: Option<(HWND, HMONITOR)>, prints: bool) {
-        let Some((foreground, monitor)) = target else {
+    /// `area`: onde ancorar a faixa (canto superior direito). `None` = o monitor inteiro
+    /// (jogo em tela cheia); `Some` = a área útil de um jogo em janela.
+    pub fn update(&mut self, target: Option<(HWND, HMONITOR, Option<RECT>)>, prints: bool) {
+        let Some((foreground, monitor, area)) = target else {
             self.hide();
             return;
         };
@@ -148,8 +150,15 @@ impl GameOverlay {
             self.show_sample(Sample::LOADING);
         }
 
-        let bounds = crate::sys::monitor_info(monitor).rcMonitor;
         let scale = crate::sys::monitor_scale(monitor);
+        let bounds = match area {
+            // Jogo em janela: abaixo da faixa de título desenhada pelo próprio jogo, se houver.
+            Some(mut r) => {
+                r.top += (36.0 * scale).round() as i32;
+                r
+            }
+            None => crate::sys::monitor_info(monitor).rcMonitor,
+        };
         let pad = (12.0 * scale).round() as i32;
         let width = ((340.0 * scale).round() as i32).min(bounds.right - bounds.left - 2 * pad);
         let height = (34.0 * scale).round() as i32;

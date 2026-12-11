@@ -163,6 +163,7 @@ fn write_out(text: &str) {
 }
 
 fn measure_fps() {
+    write_out(&format!("permissão para FPS: {}\n", vitral_system::fps::allowed()));
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut fps = match vitral_system::fps::FpsMeter::start() {
         Ok(m) => Some(m),
