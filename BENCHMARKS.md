@@ -193,3 +193,27 @@ uso das IAs, servidores abertos), parado:
 - Corrigida a conta interna de memória de vídeo: superfícies fechadas não eram descontadas (o monitor de
   consumo subia 3,6 MB a cada Alt+Tab, sem a memória real subir).
 - Regras de janela: o vigia de janelas novas só existe quando há pelo menos uma regra.
+
+## 10/12/2026 — Fase 7: faixa de jogos e navegador rápido (Windows 10, release)
+
+Comparação com `scripts\medir.ps1`, cerca de 36 segundos por versão após 5 segundos de
+aquecimento. Ilha, dock e barra superior ativos. Bandeja, clima, consulta de uso de IAs,
+faixa de jogos e navegador desligados para comparar as duas versões no mesmo cenário.
+
+| Versão | RAM privada (média / pico) | CPU média |
+|---|---|---|
+| Anterior à faixa e ao navegador | 18,4 / 18,6 MB | 0,00% |
+| Com a faixa e o navegador disponíveis | 18,5 / 19,2 MB | 0,00% |
+
+- A média subiu 0,1 MB no teste curto. Os dois resultados ficaram abaixo da meta de
+  40 MB e 0,5% de CPU do núcleo.
+- Em um teste separado, só com a ilha e uma página local, o Vitral usou 10,32 MB antes
+  de abrir o navegador, 11,21 MB com ele aberto e 11,30 MB após fechar. Os seis
+  processos do WebView2 somaram 68,83 MB com a página aberta e todos encerraram ao
+  fechar. Uma reabertura seguida de fechamento imediato também manteve o Vitral ativo.
+- A faixa abriu em uma janela de teste sem bordas, atualizou os números sem pegar o
+  foco e fechou ao sair de tela cheia. O laboratório DirectX registrou uma amostra de
+  65 FPS, CPU 13% e GPU 5%. A janela de teste sem DirectX exibiu um traço no campo de FPS.
+- O build release e os testes do workspace passaram. Os testes gráficos foram executados
+  no Windows 10 (build 19045). Windows 11, jogos em produção e o comportamento de
+  memória por uma hora ficam para uma rodada posterior.
