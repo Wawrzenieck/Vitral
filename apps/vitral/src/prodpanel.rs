@@ -17,11 +17,10 @@ use crate::draw::{Ctx, TIMER_COLOR, rect};
 use crate::prod::{Prod, now_min};
 use crate::text::{self, glyph};
 use crate::textedit::TextEdit;
-use crate::topbar::{ACCENT, PHit, link, sr};
+use crate::topbar::{PHit, link, sr};
 
 pub const GREEN: (f32, f32, f32) = (0.40, 0.85, 0.50);
 pub const ABAS: [&str; 4] = ["Foco", "Tarefas", "Notas", "Lembretes"];
-const MESES_CURTOS: [&str; 12] = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
 /// Campos de texto do painel de Foco.
 pub const F_TASK: usize = 0;
@@ -212,7 +211,7 @@ fn focus_tab(c: &Ctx, pw: f32, top: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hov
     for (k, (id, l)) in [(PHit::PomoStart, main), (PHit::PomoSkip, "Pular"), (PHit::PomoStop, "Parar")].into_iter().enumerate() {
         let r = rect(bx + k as f32 * (bw + 10.0), by, bw, 32.0);
         if k == 0 {
-            c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover == Some(id) { 0.95 } else { 0.8 });
+            c.accent(if hover == Some(id) { 0.95 } else { 0.8 });
             c.fill_round(sr(c, r), c.s(9.0));
             c.white(1.0);
             text::draw(c.d2d, &c.fonts.button, c.brush, l, sr(c, r));
@@ -295,7 +294,7 @@ fn tasks_tab(c: &Ctx, dw: &IDWriteFactory, pw: f32, ph: f32, top: f32, hits: &mu
                     ring(c, bx, by, 7.0, 1.4);
                 }
                 1 => {
-                    c.color(ACCENT.0, ACCENT.1, ACCENT.2, 1.0);
+                    c.accent(1.0);
                     ring(c, bx, by, 7.0, 1.4);
                     circle(c, bx, by, 3.8);
                 }
@@ -490,7 +489,7 @@ fn day_title(day: i64, today: i64) -> String {
         0 => "Hoje".into(),
         1 => "Amanhã".into(),
         -1 => "Ontem".into(),
-        _ => format!("{} {d} de {}", time::DIAS[time::weekday(day) as usize], MESES_CURTOS[(m - 1) as usize]),
+        _ => vitral_core::i18n::short_date(time::weekday(day) as usize, d as u32, m as u32),
     }
 }
 
@@ -532,7 +531,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         text::draw(c.d2d, &c.fonts.body, c.brush, "Mostrar o clima", sr(c, rect(pad + 6.0, y, 200.0, 28.0)));
         let sw = rect(pw - pad - 46.0, y + 5.0, 38.0, 18.0);
         if v.weather_on {
-            c.color(ACCENT.0, ACCENT.1, ACCENT.2, 0.95);
+            c.accent(0.95);
         } else {
             c.white(0.2);
         }
@@ -543,7 +542,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         y += 38.0;
         let bw = (pw - pad * 2.0 - 10.0) * 0.5;
         let save = rect(pad, y, bw, 32.0);
-        c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover == Some(PHit::SetupSave) { 0.95 } else { 0.8 });
+        c.accent(if hover == Some(PHit::SetupSave) { 0.95 } else { 0.8 });
         c.fill_round(sr(c, save), c.s(9.0));
         c.white(1.0);
         text::draw(c.d2d, &c.fonts.button, c.brush, "Salvar", sr(c, save));
@@ -576,7 +575,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
                 text::draw(c.d2d, &c.fonts.small, c.brush, &place, sr(c, rect(pad + 48.0, y + 47.0, tw, 16.0)));
                 for d in cols {
                     c.white(0.6);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, time::DIAS[time::weekday(d.day) as usize].trim_end_matches('.'), sr(c, rect(x, y, cw, 14.0)));
+                    text::draw(c.d2d, &c.fonts.body_center, c.brush, vitral_core::i18n::weekday_short(time::weekday(d.day) as usize).trim_end_matches('.'), sr(c, rect(x, y, cw, 14.0)));
                     draw_sky(c, x + cw * 0.5, y + 24.0, 16.0, weather::sky(d.code), true);
                     c.white(0.92);
                     text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.max), sr(c, rect(x, y + 36.0, cw, 15.0)));
@@ -630,7 +629,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
     }
     let shown = events.len().min(5);
     for o in &events[..shown] {
-        let col = if o.all_day { GREEN } else { ACCENT };
+        let col = if o.all_day { GREEN } else { crate::appearance::accent() };
         c.color(col.0, col.1, col.2, 1.0);
         c.fill_round(sr(c, rect(pad + 2.0, y + 6.0, 3.0, 14.0)), c.s(1.5));
         c.white(0.75);

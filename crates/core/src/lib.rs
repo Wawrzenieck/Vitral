@@ -2,6 +2,7 @@
 
 pub mod alloc;
 pub mod http;
+pub mod i18n;
 pub mod logging;
 pub mod paths;
 pub mod process_stats;

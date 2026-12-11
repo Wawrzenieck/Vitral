@@ -18,7 +18,7 @@ const CLASS: PCWSTR = w!("VitralConfiguracoes");
 pub const WM_APP_PREFERENCE: u32 = WM_APP + 47;
 const CATEGORY_BASE: usize = 100;
 const ROW_BASE: usize = 200;
-const MAX_ROWS: usize = 6;
+const MAX_ROWS: usize = 7;
 const PREVIEW_TIMER: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,12 +53,23 @@ pub enum Action {
     Phone,
     PhonePair,
     PhoneKey,
+    Wallpaper,
+    WallpaperVideo,
+    Widgets,
+    Notifications,
+    Language,
+    Theme,
+    Mode,
+    Accent,
+    Usage,
+    Export,
+    Import,
 }
 
 struct Row(Action, &'static str, &'static str);
 struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 7] = [
+const PAGES: [Page; 9] = [
     Page(
         "Aparência",
         "Vidro Líquido, contraste e movimento.",
@@ -97,6 +108,11 @@ const PAGES: [Page; 7] = [
                 Action::Lyrics,
                 "Letras sincronizadas",
                 "Consulta o LRCLIB para a música atual.",
+            ),
+            Row(
+                Action::Notifications,
+                "Notificações na ilha",
+                "Repete na ilha os avisos dos apps (o texto não sai do PC).",
             ),
         ],
     ),
@@ -215,6 +231,28 @@ const PAGES: [Page; 7] = [
             Row(Action::PhoneKey, "Trocar a chave", "Desconecta os celulares pareados antes."),
         ],
     ),
+    Page(
+        "Área de trabalho",
+        "Papel de parede animado ou em vídeo e widgets atrás dos ícones.",
+        &[
+            Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
+            Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
+            Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
+        ],
+    ),
+    Page(
+        "Geral",
+        "Idioma, consumo e cópia das configurações.",
+        &[
+            Row(Action::Language, "Idioma", "Português, English, Español ou 简体中文."),
+            Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave."),
+            Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo."),
+            Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
+            Row(Action::Usage, "Consumo", "Memória e processador de cada parte do Vitral."),
+            Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
+            Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
+        ],
+    ),
 ];
 
 impl Action {
@@ -304,6 +342,19 @@ pub fn is_open() -> bool {
     current().is_some()
 }
 
+/// O idioma mudou: título e abas da janela aberta.
+pub fn relabel() {
+    if let Some(window) = current() {
+        unsafe {
+            let _ = SetWindowTextW(window.hwnd, &crate::text::tw("Configurações do Vitral"));
+            for &tab in &window.tabs {
+                let _ = InvalidateRect(Some(tab), None, false);
+            }
+            let _ = InvalidateRect(Some(window.hwnd), None, true);
+        }
+    }
+}
+
 pub fn sync(snapshot: Snapshot) {
     if let Some(window) = current() {
         let before = window.preview_size();
@@ -343,7 +394,7 @@ fn create(owner: HWND, snapshot: Snapshot) -> windows_core::Result<SettingsWindo
         let hwnd = CreateWindowExW(
             WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW,
             CLASS,
-            w!("Configurações do Vitral"),
+            &crate::text::tw("Configurações do Vitral"),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
             (area.left + area.right - width) / 2,
             (area.top + area.bottom - height) / 2,
@@ -480,7 +531,7 @@ fn label(dc: HDC, value: &str, mut r: RECT, size: i32, weight: FONT_WEIGHT, colo
         let previous = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, color);
-        let mut u: Vec<u16> = value.encode_utf16().collect();
+        let mut u: Vec<u16> = vitral_core::i18n::tr(value).encode_utf16().collect();
         DrawTextW(
             dc,
             &mut u,
@@ -502,7 +553,7 @@ impl SettingsWindow {
             .iter()
             .map(|row| {
                 let v = self.snapshot.borrow().text(row.0).to_string();
-                HSTRING::from(format!("{} · {v}", row.1))
+                HSTRING::from(format!("{} · {}", vitral_core::i18n::tr(row.1), vitral_core::i18n::tr(&v)))
             })
             .collect();
         unsafe {
@@ -749,7 +800,7 @@ impl SettingsWindow {
             MUTED,
             DT_LEFT,
         );
-        let value = format!("{}  ›", v.text(row.0));
+        let value = format!("{}  ›", vitral_core::i18n::tr(v.text(row.0)));
         label(
             dc,
             &value,

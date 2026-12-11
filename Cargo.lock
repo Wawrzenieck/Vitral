@@ -94,6 +94,7 @@ version = "0.0.1"
 dependencies = [
  "log",
  "vitral-core",
+ "vitral-desktop",
  "vitral-glass",
  "vitral-lyrics",
  "vitral-media",
@@ -116,6 +117,17 @@ dependencies = [
  "log",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "vitral-desktop"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "vitral-core",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
 ]
 
 [[package]]

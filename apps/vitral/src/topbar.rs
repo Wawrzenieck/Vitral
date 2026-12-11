@@ -39,13 +39,10 @@ pub const WM_APP_BAR_APPBAR: u32 = WM_APP + 42;
 /// Dados do painel chegaram (rádios, brilho de monitor externo).
 pub const WM_APP_PANEL_DATA: u32 = WM_APP + 43;
 
-pub(crate) const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
 /// Raio dos grupos de ícones soltos (meia altura: cápsula).
 const PILL_RADIUS: f32 = 13.0;
 const TIP_DELAY: Duration = Duration::from_millis(550);
 
-const DIAS: [&str; 7] = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."];
-const MESES: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
@@ -646,7 +643,7 @@ impl TopBar {
         m.sort_by_key(|x| self.ai_pinned.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
         let pinned = m.iter().filter(|x| self.ai_pinned.contains(&x.key)).count();
         m.truncate(self.ai_count.max(pinned));
-        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, x.tag, x.used(now)), x.used(now))).collect()
+        m.iter().map(|x| (format!("{} {} {:.0}%", x.short, vitral_core::i18n::tr(&format!("ia:{}", x.tag)).trim_start_matches("ia:"), x.used(now)), x.used(now))).collect()
     }
 
     /// A saída de som mudou: o painel relê saídas e programas.
@@ -861,7 +858,7 @@ impl TopBar {
         let dw = self.dwrite.clone();
         // Largura real de um texto (DIP), para os grupos não sobrarem vazios.
         let measure = |fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, t: &str| -> f32 {
-            let u: Vec<u16> = t.encode_utf16().collect();
+            let u: Vec<u16> = vitral_core::i18n::tr(t).encode_utf16().collect();
             unsafe {
                 dw.CreateTextLayout(&u, fmt, 4000.0, 100.0)
                     .and_then(|l| {
@@ -875,7 +872,7 @@ impl TopBar {
         let (left_edge, right_edge) = bar_edges(width);
         let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - 84.0).max(0.0));
         let clock = if width >= 1050.0 {
-            format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)
+            format!("{}  {:02}:{:02}", vitral_core::i18n::short_date(t.wDayOfWeek as usize, t.wDay as u32, t.wMonth as u32), t.wHour, t.wMinute)
         } else {
             format!("{:02}:{:02}", t.wHour, t.wMinute)
         };
@@ -1575,7 +1572,7 @@ impl TopBar {
                     Hit::Ai => Some("Uso das IAs".into()),
                     Hit::Stats => Some("CPU e memória".into()),
                     Hit::Tray(i) => tray.and_then(|t| t.icons.get(i)).map(|icon| {
-                        icon.tip.lines().next().filter(|tip| !tip.is_empty()).map_or_else(|| format!("Ícone da bandeja {}", i + 1), str::to_owned)
+                        icon.tip.lines().next().filter(|tip| !tip.is_empty()).map_or_else(|| crate::text::trf("Ícone da bandeja {}", &(i + 1).to_string()), str::to_owned)
                     }),
                     _ => None,
                 };
@@ -1585,13 +1582,13 @@ impl TopBar {
                     let Some(icon) = tray.and_then(|t| t.icons.get(index)) else { continue };
                     let Ok(sub) = CreatePopupMenu() else { continue };
                     choices.push(Choice::Icon(icon.owner, icon.id, icon.guid, tray::Button::Left));
-                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), w!("Abrir ícone"));
+                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), &crate::text::tw("Abrir ícone"));
                     choices.push(Choice::Icon(icon.owner, icon.id, icon.guid, tray::Button::Right));
-                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), w!("Menu do ícone"));
-                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(label));
+                    let _ = AppendMenuW(sub, MF_STRING, choices.len(), &crate::text::tw("Menu do ícone"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw(&label));
                 } else {
                     choices.push(Choice::Control(h));
-                    let _ = AppendMenuW(menu, MF_STRING, choices.len(), &HSTRING::from(label));
+                    let _ = AppendMenuW(menu, MF_STRING, choices.len(), &crate::text::tw(&label));
                 }
             }
             let _ = SetForegroundWindow(self.hwnd);
@@ -1652,66 +1649,66 @@ impl TopBar {
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
-            let _ = AppendMenuW(menu, MF_STRING, C_PREFS, w!("Configurações do Vitral\tCtrl+Alt+Shift+S"));
-            let _ = AppendMenuW(menu, MF_STRING, C_PHONE, w!("Conectar o celular (QR Code)…"));
+            let _ = AppendMenuW(menu, MF_STRING, C_PREFS, &crate::text::tw("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            let _ = AppendMenuW(menu, MF_STRING, C_PHONE, &crate::text::tw("Conectar o celular (QR Code)…"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, w!("Mostrar uso de CPU e memória"));
-            let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, w!("Ícones soltos (sem faixa inteira)"));
-            let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, w!("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
+            let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU e memória"));
+            let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
+            let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
-                let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, w!("Consultar o uso do Claude na internet (com o login do Claude Code)"));
+                let _ = AppendMenuW(menu, if self.ai_claude { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI_CLAUDE, &crate::text::tw("Consultar o uso do Claude na internet (com o login do Claude Code)"));
                 if let Ok(sub) = CreatePopupMenu() {
                     for n in [1usize, 2, 3, 5] {
                         let f = if n == self.ai_count { MF_STRING | MF_CHECKED } else { MF_STRING };
                         let t = if n == 1 { "1 limite (o que acaba antes)".to_string() } else { format!("{n} limites") };
-                        let _ = AppendMenuW(sub, f, C_AI_N + n, &HSTRING::from(t));
+                        let _ = AppendMenuW(sub, f, C_AI_N + n, &crate::text::tw(&t));
                     }
-                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Limites das IAs na barra"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Limites das IAs na barra"));
                 }
             }
             if vitral_productivity::agenthooks::claude_present() {
                 let on = vitral_productivity::agenthooks::claude_installed();
-                let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_HOOKS, w!("Avisos do Claude Code na ilha"));
+                let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_HOOKS, &crate::text::tw("Avisos do Claude Code na ilha"));
             }
             if !self.search_key.is_empty() || settings.get_bool("busca_rapida", true) {
                 if let Ok(sub) = CreatePopupMenu() {
                     for (i, (_, name)) in crate::app::SEARCH_KEYS.iter().enumerate() {
                         let f = if *name == self.search_key { MF_STRING | MF_CHECKED } else { MF_STRING };
-                        let _ = AppendMenuW(sub, f, C_KEY + i, &HSTRING::from(format!("Atalho: {name}")));
+                        let _ = AppendMenuW(sub, f, C_KEY + i, &HSTRING::from(crate::text::trf("Atalho: {}", &vitral_core::i18n::tr(name))));
                     }
                     let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                     let on = settings.get_bool("iniciar_do_vitral", true);
-                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_START, w!("Botão Iniciar abre o menu do Vitral"));
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_START, &crate::text::tw("Botão Iniciar abre o menu do Vitral"));
                     let on = settings.get_bool("historico_imagens", true);
-                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_IMAGES, w!("Guardar imagens copiadas no histórico"));
-                    let _ = AppendMenuW(sub, MF_STRING, C_SHELF, w!("Esvaziar a prateleira de arquivos"));
-                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Busca rápida"));
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_IMAGES, &crate::text::tw("Guardar imagens copiadas no histórico"));
+                    let _ = AppendMenuW(sub, MF_STRING, C_SHELF, &crate::text::tw("Esvaziar a prateleira de arquivos"));
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Busca rápida"));
                 }
             }
             if let Ok(sub) = CreatePopupMenu() {
                 let on = settings.get_bool("alt_tab_vitral", true);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_ALTTAB, w!("Alt+Tab do Vitral (miniaturas ao vivo)"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_ALTTAB, &crate::text::tw("Alt+Tab do Vitral (miniaturas ao vivo)"));
                 let on = settings.get_bool("janelas_teclado", true);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, w!("Atalhos Win+Alt: organizar janelas e F1–F9 para ir às áreas"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_TILE, &crate::text::tw("Atalhos Win+Alt: organizar janelas e F1–F9 para ir às áreas"));
                 let on = settings.get_bool("minimizar_no_dock", true);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MINDOCK, w!("Minimizar voando para o ícone do dock"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MINDOCK, &crate::text::tw("Minimizar voando para o ícone do dock"));
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 if let Some((key, name)) = &fg_app {
                     let on = self.rule_keys.contains(key);
-                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_RULE, &HSTRING::from(format!("Sempre abrir “{name}” neste lugar")));
+                    let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_RULE, &HSTRING::from(crate::text::trf("Sempre abrir “{}” neste lugar", &name)));
                 }
                 if !self.rule_keys.is_empty() {
-                    let _ = AppendMenuW(sub, MF_STRING, C_RULES_CLEAR, &HSTRING::from(format!("Apagar as regras de posição ({})", self.rule_keys.len())));
+                    let _ = AppendMenuW(sub, MF_STRING, C_RULES_CLEAR, &crate::text::tw(&format!("Apagar as regras de posição ({})", self.rule_keys.len())));
                 }
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
-                let _ = AppendMenuW(sub, MF_STRING, C_TASKVIEW, w!("Criar ou dar nome às áreas de trabalho (Win+Tab)"));
-                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Janelas"));
+                let _ = AppendMenuW(sub, MF_STRING, C_TASKVIEW, &crate::text::tw("Criar ou dar nome às áreas de trabalho (Win+Tab)"));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Janelas"));
             }
             if let Ok(sub) = CreatePopupMenu() {
                 let on = settings.get_bool("modo_jogo", true);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_GAME, w!("Modo jogo: esconder e pausar tudo em tela cheia"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_GAME, &crate::text::tw("Modo jogo: esconder e pausar tudo em tela cheia"));
                 let on = settings.get_bool("faixa_fps", false);
-                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FPS, w!("Faixa de FPS, CPU e GPU nos jogos (Ctrl+Alt+Shift+F)"));
+                let _ = AppendMenuW(sub, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FPS, &crate::text::tw("Faixa de FPS, CPU e GPU nos jogos (Ctrl+Alt+Shift+F)"));
                 if !vitral_system::fps::allowed() {
                     let label = if settings.get_bool("fps_permissao_pedida", false) {
                         w!("Permitir medir o FPS (já pedido: saia e entre no Windows)")
@@ -1720,21 +1717,21 @@ impl TopBar {
                     };
                     let _ = AppendMenuW(sub, MF_STRING, C_FPS_PERM, label);
                 }
-                let _ = AppendMenuW(sub, MF_STRING, C_BROWSER, w!("Abrir o navegador rápido (Ctrl+Alt+Shift+B)"));
+                let _ = AppendMenuW(sub, MF_STRING, C_BROWSER, &crate::text::tw("Abrir o navegador rápido (Ctrl+Alt+Shift+B)"));
                 let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
                 let cur = settings.get("tecla_microfone").unwrap_or(crate::app::MIC_KEYS[0].2).to_string();
                 for (i, (_, _, name)) in crate::app::MIC_KEYS.iter().enumerate() {
                     let f = if cur == *name { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    let _ = AppendMenuW(sub, f, C_MIC + i, &HSTRING::from(format!("Tecla do microfone: {name}")));
+                    let _ = AppendMenuW(sub, f, C_MIC + i, &HSTRING::from(crate::text::trf("Tecla do microfone: {}", &vitral_core::i18n::tr(name))));
                 }
                 let off = !crate::app::MIC_KEYS.iter().any(|k| k.2 == cur);
-                let _ = AppendMenuW(sub, if off { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MIC + 3, w!("Tecla do microfone: desligada"));
-                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Jogos e microfone"));
+                let _ = AppendMenuW(sub, if off { MF_STRING | MF_CHECKED } else { MF_STRING }, C_MIC + 3, &crate::text::tw("Tecla do microfone: desligada"));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Jogos e microfone"));
             }
-            let _ = AppendMenuW(menu, MF_STRING, C_DATE, w!("Ajustar data e hora…"));
-            let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, w!("Gerenciador de Tarefas"));
+            let _ = AppendMenuW(menu, MF_STRING, C_DATE, &crate::text::tw("Ajustar data e hora…"));
+            let _ = AppendMenuW(menu, MF_STRING, C_TASKMGR, &crate::text::tw("Gerenciador de Tarefas"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, C_OFF, w!("Desligar a barra superior"));
+            let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar a barra superior"));
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let _ = SetForegroundWindow(self.hwnd);
@@ -2277,7 +2274,7 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                             pr.store.add_reminder(&text, at);
                             pr.dirty_store = true;
                             p.edits[i].take();
-                            p.hint = Some(format!("Combinado: aviso {}.", vitral_productivity::time::describe(at, prod::now_min())));
+                            p.hint = Some(crate::text::trf("Combinado: aviso {}.", &vitral_core::i18n::tr(&vitral_productivity::time::describe(at, prod::now_min()))));
                             Request::Reminders
                         }
                         Some(_) => {
@@ -2440,7 +2437,7 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
 
 fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
     match on {
-        Some(true) => c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover { 0.95 } else { 0.85 }),
+        Some(true) => c.accent(if hover { 0.95 } else { 0.85 }),
         _ => c.white(if hover { 0.17 } else { 0.1 }),
     }
     c.fill_round(sr(c, r), c.s(12.0));
@@ -2567,7 +2564,7 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
             "Já renovou".to_string()
         } else {
             let local = prod::utc_to_local(m.win.resets_at.div_euclid(60));
-            format!("Renova {} · {}", vitral_productivity::time::describe(local, prod::now_min()), ai_in(m.win.resets_at - now))
+            format!("{} · {}", crate::text::trf("Renova {}", &vitral_core::i18n::tr(&vitral_productivity::time::describe(local, prod::now_min()))), vitral_core::i18n::tr(&ai_in(m.win.resets_at - now)))
         };
         c.white(0.55);
         text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(pad, by + 10.0, w, 16.0)));
@@ -2576,7 +2573,7 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         let (txt, warn) = match m.pace(now) {
             Some(p) => match p.runs_out_at {
                 Some(t) if t <= now => ("Acabou: espere renovar".to_string(), true),
-                Some(t) => (format!("No ritmo atual acaba em {}", ai_in(t - now)), true),
+                Some(t) => (crate::text::trf("No ritmo atual acaba em {}", &vitral_core::i18n::tr(&ai_in(t - now))), true),
                 None => (format!("No ritmo atual: ~{:.0}% ao renovar", p.at_reset.min(100.0)), false),
             },
             None if now >= m.win.resets_at => ("Sem uso registrado desde que renovou".to_string(), false),
@@ -2797,7 +2794,7 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
     let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
     let pad = 14.0;
     // Cabeçalho.
-    let title = format!("{} de {y}", MESES[(m - 1) as usize]);
+    let title = vitral_core::i18n::month_year(m as u32, y);
     let r = rect(pad, pad, pw - pad * 2.0 - 64.0, 28.0);
     c.white(0.95);
     text::draw(c.d2d, &c.fonts.title, c.brush, &title, sr(c, r));
@@ -2815,7 +2812,7 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
     let cw = (pw - pad * 2.0) / 7.0;
     let mut yy = pad + 36.0;
     c.white(0.5);
-    for (i, d) in ["D", "S", "T", "Q", "Q", "S", "S"].iter().enumerate() {
+    for (i, d) in (0..7).map(vitral_core::i18n::weekday_letter).enumerate() {
         text::draw(c.d2d, &c.fonts.body_center, c.brush, d, sr(c, rect(pad + i as f32 * cw, yy, cw, 20.0)));
     }
     yy += 24.0;
@@ -2832,7 +2829,7 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
         let dn = day0 + d as i64 - 1;
         let cx = (r.left + r.right) * 0.5;
         if dn == today {
-            c.color(ACCENT.0, ACCENT.1, ACCENT.2, 0.95);
+            c.accent(0.95);
             c.fill_round(sr(c, rect(cx - 14.0, r.top + 1.0, 28.0, 28.0)), c.s(14.0));
         } else if dn == sel {
             c.white(0.2);
@@ -2847,7 +2844,7 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
             if dn == today {
                 c.white(0.95);
             } else {
-                c.color(ACCENT.0, ACCENT.1, ACCENT.2, 1.0);
+                c.accent(1.0);
             }
             c.fill_round(sr(c, rect(cx - 2.0, r.top + 23.0, 4.0, 4.0)), c.s(2.0));
         }

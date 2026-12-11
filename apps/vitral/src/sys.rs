@@ -119,3 +119,53 @@ pub fn foreground_fullscreen_on(hmon: HMONITOR, ours: HWND) -> Option<HWND> {
 pub fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
     unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
 }
+
+/// Janela "Abrir" do Windows para escolher um vídeo. `None` se a pessoa cancelar.
+/// Escolhe onde salvar (ou qual abrir) a cópia das configurações.
+pub fn choose_settings_file(owner: HWND, save: bool) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FOS_OVERWRITEPROMPT, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, SIGDN_FILESYSPATH};
+    use windows_core::{Interface, w};
+    unsafe {
+        let d: IFileDialog = if save {
+            CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
+        } else {
+            CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
+        };
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Vitral (*.ini)"), pszSpec: w!("*.ini") }];
+        d.SetFileTypes(&filters).ok()?;
+        let _ = d.SetDefaultExtension(w!("ini"));
+        if save {
+            let _ = d.SetFileName(w!("vitral-configuracoes.ini"));
+        }
+        let _ = d.SetTitle(&crate::text::tw(if save { "Exportar configurações" } else { "Importar configurações" }));
+        let options = d.GetOptions().ok()?;
+        let _ = d.SetOptions(options | if save { FOS_OVERWRITEPROMPT } else { FOS_FILEMUSTEXIST });
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+}
+
+pub fn choose_video(owner: HWND) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows_core::w;
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Vídeos"), pszSpec: w!("*.mp4;*.m4v;*.mov;*.wmv;*.mkv;*.webm;*.avi") }];
+        d.SetFileTypes(&filters).ok()?;
+        let _ = d.SetTitle(&crate::text::tw("Escolha o vídeo do papel de parede"));
+        let options = d.GetOptions().ok()?;
+        let _ = d.SetOptions(options | FOS_FILEMUSTEXIST);
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+}

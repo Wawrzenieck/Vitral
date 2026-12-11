@@ -553,9 +553,57 @@ pub fn close(h: HWND) {
     }
 }
 
+/// Número de "não lidas" que muitos apps põem no título da janela: "(3) WhatsApp",
+/// "Telegram (5)", "Caixa de entrada (12) - … - Gmail". Só conta formatos que não se
+/// confundem com nomes de arquivo ("relatório (2).docx", "Nova pasta (2)").
+pub fn badge_count(title: &str, app: &str) -> Option<u32> {
+    let t = title.trim();
+    let num = |s: &str| s.trim().parse::<u32>().ok().filter(|n| (1..=99_999).contains(n));
+    if let Some(rest) = t.strip_prefix('(') {
+        if let Some(end) = rest.find(')') {
+            if let Some(n) = num(&rest[..end]) {
+                return Some(n);
+            }
+        }
+    }
+    const WORDS: [&str; 8] = ["inbox", "caixa de entrada", "entrada", "bandeja de entrada", "unread", "não lidas", "mensagens", "bandeja"];
+    let app = app.trim().to_lowercase();
+    for (i, _) in t.match_indices('(') {
+        let rest = &t[i + 1..];
+        let Some(end) = rest.find(')') else { continue };
+        let Some(n) = num(&rest[..end]) else { continue };
+        let before = t[..i].trim_end().to_lowercase();
+        let after = rest[end + 1..].trim_start();
+        // Logo depois do número vem o fim, um separador ou nada de extensão de arquivo.
+        let clean_after = after.is_empty() || after.starts_with(['-', '|', '•', '–', '—', ':']);
+        if !clean_after {
+            continue;
+        }
+        if (!app.is_empty() && before == app) || WORDS.iter().any(|w| before.ends_with(w)) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badge_from_titles() {
+        assert_eq!(badge_count("(3) WhatsApp", "WhatsApp"), Some(3));
+        assert_eq!(badge_count("(1) Discord | #geral | Servidor", "Discord"), Some(1));
+        assert_eq!(badge_count("Telegram (5)", "Telegram"), Some(5));
+        assert_eq!(badge_count("Caixa de entrada (12) - fulano@gmail.com - Gmail - Google Chrome", "Google Chrome"), Some(12));
+        assert_eq!(badge_count("Inbox (7) - Outlook", "Outlook"), Some(7));
+        assert_eq!(badge_count("Nova pasta (2)", "Explorador de Arquivos"), None);
+        assert_eq!(badge_count("relatório (2).docx - Word", "Word"), None);
+        assert_eq!(badge_count("documento (2).txt - Bloco de Notas", "Bloco de Notas"), None);
+        assert_eq!(badge_count("(0) Algo", "Algo"), None);
+        assert_eq!(badge_count("Vídeo (2024) - YouTube", "YouTube"), None);
+        assert_eq!(badge_count("", ""), None);
+    }
 
     #[test]
     fn premultiply_only_when_straight() {

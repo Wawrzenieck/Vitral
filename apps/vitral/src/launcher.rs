@@ -515,9 +515,9 @@ impl Launcher {
                 }
                 None => (String::new(), String::new(), G_PASTE),
             },
-            Item::SavePrompt(t) => (format!("Guardar como prompt: {}", one(t)), "Fica na lista de prompts prontos".into(), G_ADD),
+            Item::SavePrompt(t) => (crate::text::trf("Guardar como prompt: {}", &one(t)), "Fica na lista de prompts prontos".into(), G_ADD),
             Item::Calc(r) => (format!("= {}", calc::format(*r)), "Conta · Enter copia o resultado".into(), G_CALC),
-            Item::Web(t) => (format!("Pesquisar na web: {}", one(t)), "Abre no navegador".into(), G_WEB),
+            Item::Web(t) => (crate::text::trf("Pesquisar na web: {}", &one(t)), "Abre no navegador".into(), G_WEB),
             Item::Snip => ("Recortar a tela para a IA".into(), "Escolha a área; a imagem fica pronta para colar (Ctrl+V)".into(), G_CLIP),
             Item::Settings(label, _) => ((*label).into(), "Configurações do Windows".into(), "\u{E713}"),
             Item::File(p) => {
@@ -597,7 +597,7 @@ impl Launcher {
         let sel = self.sel.saturating_sub(self.first);
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
         let hint = match self.power_armed.filter(|(_, t)| t.elapsed() < Duration::from_secs(4)) {
-            Some((k, _)) => format!("Clique de novo para {}", POWER[k as usize].1),
+            Some((k, _)) => crate::text::trf("Clique de novo para {}", &vitral_core::i18n::tr(POWER[k as usize].1)),
             None => self.hint.clone().unwrap_or_else(|| self.hint_for(self.items.get(self.sel).map(|x| &x.0)).to_string()),
         };
         let dw = gpu.dwrite.clone();

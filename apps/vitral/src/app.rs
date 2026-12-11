@@ -100,6 +100,8 @@ const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_GAME_OVERLAY: usize = 12;
 /// Alguns segundos depois de fechar o navegador: devolve ao Windows a memória que ele deixou solta.
 pub(crate) const TIMER_TRIM: usize = 13;
+/// Confere de vez em quando se o processo dos balões do Windows ainda é o mesmo.
+const TIMER_TOASTS: usize = 14;
 const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
@@ -188,6 +190,14 @@ pub struct App {
     game_overlay_pin: Option<HWND>,
     /// Celular (servidor na rede local): só existe enquanto o módulo está ligado.
     phone: Option<crate::phone::Phone>,
+    /// Processador do Vitral entre duas leituras do monitor de consumo.
+    usage_cpu: std::cell::RefCell<process_stats::CpuMeter>,
+    /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
+    desktop: Option<vitral_desktop::Desktop>,
+    /// Observador dos balões de notificação do Windows (None = desligado).
+    toasts: Option<crate::toasts::Watcher>,
+    toast_read_at: Option<Instant>,
+    toast_last: Option<(String, Instant)>,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -355,7 +365,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
 
         let settings = Settings::load();
+        let lang = vitral_core::i18n::apply_setting(settings.get("idioma"));
+        log::info!("idioma: {}", lang.code());
         crate::appearance::refresh(&settings);
+        crate::appearance::refresh_look(&settings);
         let app = Box::new(App {
             hwnd,
             hmon,
@@ -363,6 +376,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             quality: if opts.quality_set { opts.quality } else { settings.get("qualidade").and_then(Quality::from_label).unwrap_or(opts.quality) },
             print_visible: opts.prints || settings.get_bool("aparecer_nos_prints", false),
             lyrics_on: settings.get_bool("letras", true),
+            usage_cpu: std::cell::RefCell::new(process_stats::CpuMeter::new()),
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -390,6 +404,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             game_overlay_timer: false,
             game_overlay_pin: None,
             phone: None,
+            desktop: None,
+            toasts: None,
+            toast_read_at: None,
+            toast_last: None,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -509,6 +527,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         if !tests && app.settings.get_bool("celular", false) {
             app.start_phone();
+        }
+        if !tests {
+            app.sync_desktop();
+            app.sync_toasts();
         }
         if !tests && app.settings.get_bool("busca_rapida", true) {
             app.search = Some(crate::launcher::SearchData::load());
@@ -1157,6 +1179,110 @@ impl App {
         self.sync_preferences();
     }
 
+    fn desktop_config(&self) -> vitral_desktop::Config {
+        use vitral_desktop::Mode;
+        let mode = match self.settings.get("papel_de_parede") {
+            Some("aurora") => Mode::Aurora,
+            Some("video") => match self.settings.get("papel_video").filter(|p| !p.is_empty()) {
+                Some(p) => Mode::Video(std::path::PathBuf::from(p)),
+                None => Mode::Aurora,
+            },
+            _ => Mode::Windows,
+        };
+        vitral_desktop::Config { mode, widgets: self.settings.get_bool("widgets_mesa", false) }
+    }
+
+    fn desktop_info(&self) -> vitral_desktop::Info {
+        let weather = self.prod.as_ref().and_then(|p| {
+            let s = p.shared.lock().unwrap();
+            s.weather.as_ref().map(|w| {
+                let desc = vitral_core::i18n::tr(vitral_productivity::weather::describe(w.code));
+                let place = s.place.split(',').next().unwrap_or("").trim();
+                if place.is_empty() || place == "Sua localização" {
+                    format!("{:.0}°  ·  {desc}", w.temp)
+                } else {
+                    format!("{:.0}°  ·  {desc}  ·  {place}", w.temp)
+                }
+            })
+        });
+        let music = self.media_info.as_ref().filter(|m| m.playing).map(|m| {
+            if m.artist.is_empty() { format!("♪  {}", m.title) } else { format!("♪  {}  —  {}", m.title, m.artist) }
+        });
+        vitral_desktop::Info { weather, music }
+    }
+
+    /// Liga, ajusta ou desliga o módulo da área de trabalho conforme a configuração.
+    fn sync_desktop(&mut self) {
+        let config = self.desktop_config();
+        if !config.active() || self.safe_mode {
+            if self.desktop.take().is_some() {
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_TRIM, 3000, None);
+                }
+            }
+            return;
+        }
+        let info = self.desktop_info();
+        match &mut self.desktop {
+            Some(d) => {
+                d.set_config(config);
+                d.set_info(info);
+            }
+            None => self.desktop = vitral_desktop::Desktop::start(config, info),
+        }
+    }
+
+    /// Liga ou desliga as notificações na ilha.
+    fn sync_toasts(&mut self) {
+        let on = self.settings.get_bool("notificacoes_ilha", true) && !self.safe_mode;
+        unsafe {
+            if on {
+                if self.toasts.is_none() {
+                    self.toasts = crate::toasts::watch(self.hwnd);
+                }
+                let _ = SetTimer(Some(self.hwnd), TIMER_TOASTS, 300_000, None);
+            } else {
+                self.toasts = None;
+                let _ = KillTimer(Some(self.hwnd), TIMER_TOASTS);
+            }
+        }
+    }
+
+    fn on_toast(&mut self, wp: WPARAM, lp: LPARAM) {
+        if lp.0 == 0 {
+            // Mostrar e "descobrir" chegam juntos: lê uma vez só.
+            let now = Instant::now();
+            if self.toasts.is_some() && wp.0 != 0 && self.toast_read_at.is_none_or(|t| now.duration_since(t) > Duration::from_millis(400)) {
+                self.toast_read_at = Some(now);
+                crate::toasts::read_async(self.hwnd, HWND(wp.0 as *mut _));
+            }
+            return;
+        }
+        let n = unsafe { Box::from_raw(lp.0 as *mut crate::toasts::Notification) };
+        if self.toasts.is_none() || self.game_mode {
+            return;
+        }
+        let key = format!("{}\n{}\n{}", n.app, n.title, n.body);
+        if self.toast_last.as_ref().is_some_and(|(k, t)| *k == key && t.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        self.toast_last = Some((key, Instant::now()));
+        let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+        log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
+        self.island.show_popup(Popup::Notice { app: cut(&n.app, 40), title: cut(&n.title, 80), body: cut(&n.body, 160) }, Instant::now());
+        self.set_visible_state();
+        self.dirty = true;
+    }
+
+    fn sync_desktop_info(&mut self) {
+        if self.desktop.is_some() {
+            let info = self.desktop_info();
+            if let Some(d) = &mut self.desktop {
+                d.set_info(info);
+            }
+        }
+    }
+
     fn set_phone(&mut self, on: bool) {
         self.settings.set_bool("celular", on);
         self.save_settings();
@@ -1186,7 +1312,7 @@ impl App {
         let events = self.phone.as_ref().map(|p| p.take_events()).unwrap_or_default();
         for e in events {
             let text = match e {
-                crate::phone::Event::Connected(ip) => format!("Conectado ({ip})"),
+                crate::phone::Event::Connected(ip) => crate::text::trf("Conectado ({})", &ip.to_string()),
                 crate::phone::Event::Received(path) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if let Some(d) = &mut self.search {
@@ -1194,7 +1320,7 @@ impl App {
                     } else {
                         crate::shelf::Shelf::load(&vitral_core::paths::data_dir()).add(vec![path]);
                     }
-                    format!("Recebido: {name}")
+                    crate::text::trf("Recebido: {}", &name)
                 }
             };
             self.island.show_popup(Popup::Agent { name: "Celular".into(), working: false, text }, Instant::now());
@@ -2016,6 +2142,12 @@ impl App {
             return;
         }
         log::info!("o Explorer reiniciou");
+        if self.toasts.take().is_some() {
+            self.sync_toasts();
+        }
+        if let Some(d) = &self.desktop {
+            d.rebuild();
+        }
         if let Some(t) = &self.tray {
             t.reassert();
         }
@@ -2095,6 +2227,7 @@ impl App {
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
         self.request_lyrics();
+        self.sync_desktop_info();
         self.dirty = true;
     }
 
@@ -2411,58 +2544,58 @@ impl App {
             let Ok(sub) = CreatePopupMenu() else { return };
             for (i, q) in [Quality::Baixo, Quality::Medio, Quality::Alto, Quality::Economia].into_iter().enumerate() {
                 let flags = if q == self.quality { MF_STRING | MF_CHECKED } else { MF_STRING };
-                let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &HSTRING::from(q.label()));
+                let _ = AppendMenuW(sub, flags, CMD_Q_BASE + i, &crate::text::tw(&q.label()));
             }
-            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Qualidade do vidro"));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Qualidade do vidro"));
             let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
             if let Ok(shape) = CreatePopupMenu() {
-                let _ = AppendMenuW(shape, check(!self.island.notch), CMD_SHAPE_ISLAND, w!("Ilha flutuante"));
-                let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, w!("Notch (colada no topo da tela)"));
-                let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, w!("Formato"));
+                let _ = AppendMenuW(shape, check(!self.island.notch), CMD_SHAPE_ISLAND, &crate::text::tw("Ilha flutuante"));
+                let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, &crate::text::tw("Notch (colada no topo da tela)"));
+                let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, &crate::text::tw("Formato"));
             }
             if let Ok(size) = CreatePopupMenu() {
                 for (i, (label, k, _)) in SIZES.iter().enumerate() {
-                    let _ = AppendMenuW(size, check((self.size_k - k).abs() < 0.001), CMD_SIZE_BASE + i, &HSTRING::from(*label));
+                    let _ = AppendMenuW(size, check((self.size_k - k).abs() < 0.001), CMD_SIZE_BASE + i, &crate::text::tw(&*label));
                 }
-                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, w!("Tamanho"));
+                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, &crate::text::tw("Tamanho"));
             }
             if let Ok(open) = CreatePopupMenu() {
-                let _ = AppendMenuW(open, check(!self.island.open_on_click_only), CMD_OPEN_HOVER, w!("Ao parar o mouse em cima"));
-                let _ = AppendMenuW(open, check(self.island.open_on_click_only), CMD_OPEN_CLICK, w!("Só ao clicar"));
-                let _ = AppendMenuW(menu, MF_POPUP, open.0 as usize, w!("Abrir a ilha"));
+                let _ = AppendMenuW(open, check(!self.island.open_on_click_only), CMD_OPEN_HOVER, &crate::text::tw("Ao parar o mouse em cima"));
+                let _ = AppendMenuW(open, check(self.island.open_on_click_only), CMD_OPEN_CLICK, &crate::text::tw("Só ao clicar"));
+                let _ = AppendMenuW(menu, MF_POPUP, open.0 as usize, &crate::text::tw("Abrir a ilha"));
             }
             let all = sys::monitors();
             if all.len() > 1 {
                 if let Ok(mons) = CreatePopupMenu() {
                     let saved = self.settings.get("monitor").and_then(|v| v.parse::<usize>().ok());
-                    let _ = AppendMenuW(mons, check(saved.is_none()), CMD_MON_PRIMARY, w!("Monitor principal"));
+                    let _ = AppendMenuW(mons, check(saved.is_none()), CMD_MON_PRIMARY, &crate::text::tw("Monitor principal"));
                     for (i, h) in all.iter().enumerate().take(8) {
                         let m = sys::monitor_info(*h).rcMonitor;
                         let label = format!("Monitor {} ({}×{})", i + 1, m.right - m.left, m.bottom - m.top);
-                        let _ = AppendMenuW(mons, check(saved == Some(i + 1)), CMD_MON_BASE + i, &HSTRING::from(label));
+                        let _ = AppendMenuW(mons, check(saved == Some(i + 1)), CMD_MON_BASE + i, &crate::text::tw(&label));
                     }
-                    let _ = AppendMenuW(menu, MF_POPUP, mons.0 as usize, w!("Monitor"));
+                    let _ = AppendMenuW(menu, MF_POPUP, mons.0 as usize, &crate::text::tw("Monitor"));
                 }
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let sf = if self.island.slim_idle { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, sf, CMD_SLIM, w!("Discreta quando parada (só uma linha fina)"));
+            let _ = AppendMenuW(menu, sf, CMD_SLIM, &crate::text::tw("Discreta quando parada (só uma linha fina)"));
             let bf = if self.bars_on { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, bf, CMD_BARS, w!("Barrinhas que dançam com o som"));
+            let _ = AppendMenuW(menu, bf, CMD_BARS, &crate::text::tw("Barrinhas que dançam com o som"));
             let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, lf, CMD_LYRICS, w!("Letras das músicas (busca no LRCLIB pela internet)"));
+            let _ = AppendMenuW(menu, lf, CMD_LYRICS, &crate::text::tw("Letras das músicas (busca no LRCLIB pela internet)"));
             let af = if self.settings.get_bool("abrir_com_windows", true) { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, af, CMD_AUTOSTART, w!("Abrir com o Windows"));
+            let _ = AppendMenuW(menu, af, CMD_AUTOSTART, &crate::text::tw("Abrir com o Windows"));
             let df = if self.dock.is_some() { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, df, CMD_DOCK, w!("Dock (barra de apps embaixo)"));
+            let _ = AppendMenuW(menu, df, CMD_DOCK, &crate::text::tw("Dock (barra de apps embaixo)"));
             let tf = if self.topbar.is_some() { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, tf, CMD_BAR, w!("Barra superior (relógio, bandeja, Wi-Fi, som)"));
+            let _ = AppendMenuW(menu, tf, CMD_BAR, &crate::text::tw("Barra superior (relógio, bandeja, Wi-Fi, som)"));
             let pf = if self.print_visible { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, pf, CMD_PRINT, w!("Aparecer nos prints"));
+            let _ = AppendMenuW(menu, pf, CMD_PRINT, &crate::text::tw("Aparecer nos prints"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, CMD_PREFERENCES, w!("Configurações do Vitral\tCtrl+Alt+Shift+S"));
-            let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, w!("Esconder a ilha\tCtrl+Alt+Shift+I"));
-            let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Sair do Vitral\tCtrl+Alt+Shift+Q"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_PREFERENCES, &crate::text::tw("Configurações do Vitral\tCtrl+Alt+Shift+S"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE, &crate::text::tw("Esconder a ilha\tCtrl+Alt+Shift+I"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, &crate::text::tw("Sair do Vitral\tCtrl+Alt+Shift+Q"));
             // O menu abre logo abaixo da ilha (na mesma direção do mouse), nunca por cima dela.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
@@ -2600,7 +2733,13 @@ impl App {
         let flag = |key, default| self.settings.get_bool(key, default);
         let dock_size = dock::ICON_SIZES.iter().find(|x| Some(x.2) == self.settings.get("dock_tamanho")).map_or("Médios", |x| x.0);
         let island_size = SIZES.iter().find(|x| (x.1 - self.size_k).abs() < 0.001).map_or("Normal", |x| x.0);
+        let video_name = self
+            .settings
+            .get("papel_video")
+            .and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Escolher".into());
         let find_key = if self.search_key.is_empty() { "Sem atalho" } else { self.search_key };
+        let usage = format!("{:.0} MB", process_stats::memory().private_working_set as f64 / 1048576.0);
         let values = [
             (Action::Contrast, if flag("contraste_alto", false) { "Alto" } else { "Automático" }),
             (Action::Motion, if flag("movimento_reduzido", false) { "Reduzido" } else { "Automático" }),
@@ -2629,6 +2768,20 @@ impl App {
             (Action::Phone, state(self.phone.is_some())),
             (Action::PhonePair, "Mostrar"),
             (Action::PhoneKey, "Trocar"),
+            (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("aurora") => "Aurora", Some("video") => "Vídeo", _ => "Do Windows" }),
+            (Action::WallpaperVideo, video_name.as_str()),
+            (Action::Widgets, state(flag("widgets_mesa", false))),
+            (Action::Notifications, state(self.toasts.is_some())),
+            (Action::Language, match self.settings.get("idioma") {
+                Some("auto") => "Do Windows (automático)",
+                v => v.and_then(vitral_core::i18n::Lang::from_code).unwrap_or(vitral_core::i18n::Lang::Pt).native_name(),
+            }),
+            (Action::Theme, crate::appearance::theme().label()),
+            (Action::Mode, match self.settings.get("modo") { Some("claro") => "Claro", Some("auto") => "Automático", _ => "Escuro" }),
+            (Action::Accent, match self.settings.get("destaque") { Some("windows") => "Do Windows", Some("papel") => "Do papel de parede", _ => "Azul" }),
+            (Action::Usage, usage.as_str()),
+            (Action::Export, "Exportar"),
+            (Action::Import, "Importar"),
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
@@ -2652,6 +2805,56 @@ impl App {
         if crate::preferences::is_open() {
             crate::preferences::sync(self.preferences_snapshot());
         }
+    }
+
+    /// Tema, idioma ou destaque mudou: tudo se redesenha.
+    fn redraw_everything(&mut self) {
+        self.bg_dirty = true;
+        self.dirty = true;
+        if let Some(dock) = &mut self.dock {
+            dock.dirty = true;
+        }
+        if let Some(bar) = &mut self.topbar {
+            bar.dirty = true;
+            bar.mark_bg_dirty();
+        }
+        if let Some(launcher) = &mut self.launcher {
+            launcher.dirty = true;
+        }
+        if let Some(switcher) = &mut self.switcher {
+            switcher.dirty = true;
+        }
+        if self.desktop.is_some() {
+            self.sync_desktop();
+            if let Some(d) = &self.desktop {
+                d.rebuild();
+            }
+        }
+    }
+
+    /// Texto do monitor de consumo: o total medido pelo Windows e as partes que o Vitral sabe contar.
+    fn usage_report(&self) -> String {
+        use vitral_core::i18n::tr;
+        let mb = |b: u64| b as f64 / 1048576.0;
+        let mem = process_stats::memory();
+        let cpu = self.usage_cpu.borrow_mut().sample();
+        let heap = vitral_core::alloc::heap_current() as u64;
+        let gpu = (self.gfx.as_ref().map(|g| g.gpu.mem.get()).unwrap_or(0) + self.capture.as_ref().map(|c| c.mirror_bytes()).unwrap_or(0)) as u64;
+        let wall = vitral_desktop::screen_bytes() as u64;
+        let total = mem.private_working_set;
+        let known = heap + gpu + wall;
+        let state = |on: bool| tr(if on { "Ligado" } else { "Desligado" }).into_owned();
+        let mut out = String::new();
+        out.push_str(&format!("{}: {:.1} MB  ·  CPU {:.1}%\n\n", tr("Total do Vitral"), mb(total), cpu));
+        out.push_str(&format!("{}: {:.1} MB\n", tr("Memória do código (heap)"), mb(heap)));
+        out.push_str(&format!("{}: {:.1} MB\n", tr("Vidro Líquido (captura)"), mb(gpu)));
+        out.push_str(&format!("{}: {}\n", tr("Papel de parede e widgets"), if self.desktop.is_some() { format!("{:.1} MB", mb(wall)) } else { tr("Desligado: 0 MB").into_owned() }));
+        out.push_str(&format!("{}: {}\n", tr("Navegador rápido (WebView2)"), state(crate::browser::is_open())));
+        out.push_str(&format!("{}: {}\n", tr("Celular"), state(self.phone.is_some())));
+        out.push_str(&format!("{}: {}\n", tr("Notificações na ilha"), state(self.toasts.is_some())));
+        out.push_str(&format!("{}: {:.1} MB\n\n", tr("Sistema e placa de vídeo"), mb(total.saturating_sub(known))));
+        out.push_str(&tr("Módulos desligados não carregam nada: 0 MB e nenhum processamento."));
+        out
     }
 
     fn refresh_appearance(&mut self) {
@@ -2790,6 +2993,149 @@ impl App {
                 self.new_phone_key();
                 return;
             }
+            Wallpaper => {
+                let next = match self.settings.get("papel_de_parede") {
+                    Some("aurora") => "video",
+                    Some("video") => "windows",
+                    _ => "aurora",
+                };
+                if next == "video" && self.settings.get("papel_video").is_none_or(|p| !std::path::Path::new(p).is_file()) {
+                    match crate::sys::choose_video(self.hwnd) {
+                        Some(p) => self.settings.set("papel_video", &p),
+                        None => {
+                            self.settings.set("papel_de_parede", "windows");
+                            self.save_settings();
+                            self.sync_desktop();
+                            self.sync_preferences();
+                            return;
+                        }
+                    }
+                }
+                self.settings.set("papel_de_parede", next);
+                self.save_settings();
+                self.sync_desktop();
+                self.sync_preferences();
+                return;
+            }
+            WallpaperVideo => {
+                if let Some(p) = crate::sys::choose_video(self.hwnd) {
+                    self.settings.set("papel_video", &p);
+                    self.settings.set("papel_de_parede", "video");
+                    self.save_settings();
+                    self.sync_desktop();
+                }
+                self.sync_preferences();
+                return;
+            }
+            Language => {
+                // Português → inglês → espanhol → chinês → do Windows → português.
+                use vitral_core::i18n::Lang;
+                let next = match self.settings.get("idioma") {
+                    Some("auto") => Some(Lang::Pt),
+                    v => match v.and_then(Lang::from_code).unwrap_or(Lang::Pt) {
+                        Lang::Pt => Some(Lang::En),
+                        Lang::En => Some(Lang::Es),
+                        Lang::Es => Some(Lang::Zh),
+                        Lang::Zh => None,
+                    },
+                };
+                self.settings.set("idioma", next.map_or("auto", |l| l.code()));
+                self.save_settings();
+                vitral_core::i18n::apply_setting(self.settings.get("idioma"));
+                self.redraw_everything();
+                crate::preferences::relabel();
+                self.sync_preferences();
+                return;
+            }
+            Theme | Mode | Accent => {
+                match action {
+                    Theme => {
+                        let all = crate::appearance::Theme::ALL;
+                        let i = all.iter().position(|t| *t == crate::appearance::theme()).unwrap_or(0);
+                        self.settings.set("tema", all[(i + 1) % all.len()].key());
+                    }
+                    Mode => {
+                        let next = match self.settings.get("modo") { Some("claro") => "auto", Some("auto") => "escuro", _ => "claro" };
+                        self.settings.set("modo", next);
+                    }
+                    _ => {
+                        let next = match self.settings.get("destaque") { Some("windows") => "papel", Some("papel") => "azul", _ => "windows" };
+                        self.settings.set("destaque", next);
+                    }
+                }
+                self.save_settings();
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+                self.sync_preferences();
+                return;
+            }
+            Usage => {
+                let text = self.usage_report();
+                unsafe {
+                    let _ = MessageBoxW(Some(self.hwnd), &HSTRING::from(text), &crate::text::tw("Consumo"), MB_OK | MB_ICONINFORMATION);
+                }
+                self.sync_preferences();
+                return;
+            }
+            Export => {
+                let _ = self.settings.save();
+                if let Some(dest) = crate::sys::choose_settings_file(self.hwnd, true) {
+                    let src = vitral_core::paths::data_dir().join("config.ini");
+                    match std::fs::copy(&src, &dest) {
+                        Ok(_) => log::info!("configurações exportadas para {dest}"),
+                        Err(e) => log::warn!("não deu para exportar as configurações: {e}"),
+                    }
+                }
+                return;
+            }
+            Import => {
+                if let Some(src) = crate::sys::choose_settings_file(self.hwnd, false) {
+                    let dir = vitral_core::paths::data_dir();
+                    let cfg = dir.join("config.ini");
+                    // Guarda as atuais antes de trocar.
+                    let _ = std::fs::copy(&cfg, dir.join("config.antes-de-importar.ini"));
+                    match std::fs::read_to_string(&src) {
+                        Ok(text) if text.contains('=') => {
+                            if std::fs::write(&cfg, text).is_ok() {
+                                self.settings = Settings::load();
+                                vitral_core::i18n::apply_setting(self.settings.get("idioma"));
+                                crate::appearance::refresh(&self.settings);
+                                crate::appearance::refresh_look(&self.settings);
+                                self.sync_desktop();
+                                self.sync_toasts();
+                                self.redraw_everything();
+                                self.sync_preferences();
+                                log::info!("configurações importadas de {src}");
+                                unsafe {
+                                    let _ = MessageBoxW(
+                                        Some(self.hwnd),
+                                        &crate::text::tw("Configurações importadas. Algumas mudanças aparecem quando o Vitral abrir de novo."),
+                                        w!("Vitral"),
+                                        MB_OK | MB_ICONINFORMATION,
+                                    );
+                                }
+                            }
+                        }
+                        _ => log::warn!("arquivo de configurações inválido: {src}"),
+                    }
+                }
+                return;
+            }
+            Notifications => {
+                let on = self.toasts.is_none();
+                self.settings.set_bool("notificacoes_ilha", on);
+                self.save_settings();
+                self.sync_toasts();
+                self.sync_preferences();
+                return;
+            }
+            Widgets => {
+                self.toggle_preference("widgets_mesa", false);
+                self.save_settings();
+                self.sync_desktop();
+                self.sync_preferences();
+                return;
+            }
             AgentBoard => {
                 crate::preferences::close();
                 self.user_hidden = false;
@@ -2870,6 +3216,8 @@ impl App {
         self.game_overlay.shutdown();
         crate::phone::window::close();
         self.phone = None;
+        self.desktop = None;
+        self.toasts = None;
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
@@ -3205,6 +3553,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_DISPLAYCHANGE => {
                 log::info!("configuração de monitores mudou");
+                if let Some(d) = &a.desktop {
+                    d.rebuild();
+                }
                 if !sys::monitors().contains(&a.hmon) {
                     a.hmon = sys::primary_monitor();
                 }
@@ -3289,6 +3640,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_CLOCK => a.dirty = true,
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
+                    TIMER_TOASTS => {
+                        if a.toasts.as_ref().is_some_and(|t| !crate::toasts::host_alive(t.pid)) {
+                            log::info!("notificações: o processo dos balões mudou; observando de novo");
+                            a.toasts = None;
+                            a.sync_toasts();
+                        }
+                    }
                     TIMER_TRIM => {
                         if !crate::browser::is_open() {
                             a.trim_memory();
@@ -3514,11 +3872,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.on_clipboard();
                 LRESULT(0)
             }
+            m if m == crate::toasts::WM_APP_TOAST => {
+                a.on_toast(wp, lp);
+                LRESULT(0)
+            }
             m if m == crate::prod::WM_APP_PROD => {
                 if let Some(b) = &mut a.topbar {
                     b.dirty = true;
                     b.on_panel_data();
                 }
+                a.sync_desktop_info();
                 LRESULT(0)
             }
             m if m == topbar::WM_APP_PANEL_DATA => {

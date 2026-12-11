@@ -24,8 +24,18 @@ impl Ctx<'_> {
     pub fn color(&self, r: f32, g: f32, b: f32, a: f32) {
         unsafe { self.brush.SetColor(&D2D1_COLOR_F { r, g, b, a: a * self.alpha }) };
     }
+    /// Cor do texto e dos ícones: branco no modo escuro, quase preto no claro.
     pub fn white(&self, a: f32) {
-        self.color(1.0, 1.0, 1.0, a);
+        if crate::appearance::light() {
+            self.color(0.07, 0.08, 0.10, a);
+        } else {
+            self.color(1.0, 1.0, 1.0, a);
+        }
+    }
+    /// Cor de destaque do tema.
+    pub fn accent(&self, a: f32) {
+        let (r, g, b) = crate::appearance::accent();
+        self.color(r, g, b, a);
     }
     pub fn s(&self, v: f32) -> f32 {
         v * self.scale
@@ -44,11 +54,6 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
 }
 
-const WEEKDAYS: [&str; 7] = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
-const MONTHS: [&str; 12] = [
-    "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro",
-    "dezembro",
-];
 
 /// Música para desenhar.
 pub struct MediaView<'a> {
@@ -352,7 +357,7 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
     let t = crate::sys::local_time();
     c.white(0.96);
     text::draw(c.d2d, &c.fonts.clock, c.brush, &format!("{:02}:{:02}", t.wHour, t.wMinute), l.clock);
-    let day = format!("{}, {} de {}", WEEKDAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]);
+    let day = vitral_core::i18n::long_date(t.wDayOfWeek as usize, t.wDay as u32, t.wMonth as u32);
     c.white(0.72);
     text::draw(c.d2d, &c.fonts.body, c.brush, &day, l.date);
 
@@ -407,7 +412,7 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
 fn agent_color(state: crate::agents::State) -> (f32, f32, f32) {
     use crate::{agents::State, appearance::*};
     match state {
-        State::Working => ACCENT,
+        State::Working => crate::appearance::accent(),
         State::Waiting => ATTENTION,
         State::Error => DANGER,
         State::Done => SUCCESS,
@@ -582,7 +587,7 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::HEADPHONE, rect(x0, y0, icon_w, h));
             let tx = x0 + icon_w + c.s(10.0);
             let right = shape.x + shape.w - pad;
-            let label = if *connected { name.clone() } else { format!("{name} desconectado") };
+            let label = if *connected { name.clone() } else { crate::text::trf("{} desconectado", name) };
             let bat_w = if battery.is_some() { c.s(52.0) } else { 0.0 };
             text::draw(c.d2d, &c.fonts.title, c.brush, &label, rect(tx, y0, right - bat_w - tx, h));
             if let Some(b) = battery {
@@ -653,6 +658,28 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
             let right = shape.x + shape.w - pad;
             c.white(0.95);
             text::draw(c.d2d, &c.fonts.title, c.brush, msg, rect(tx, y0, right - tx, h));
+        }
+        Popup::Notice { app, title, body } => {
+            c.color(0.55, 0.78, 1.0, 0.95);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            // Linha 1: título (e quem mandou, apagado). Linha 2: o texto.
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            let one_line = body.is_empty();
+            let (ly, lh) = if one_line { (y0, h) } else { (top, line) };
+            let app_w = if app.is_empty() { 0.0 } else { c.s(120.0).min((right - tx) * 0.35) };
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, title, rect(tx, ly, right - tx - app_w, lh));
+            if app_w > 0.0 {
+                c.white(0.5);
+                text::draw(c.d2d, &c.fonts.body, c.brush, app, rect(right - app_w, ly, app_w, lh));
+            }
+            if !one_line {
+                c.white(0.75);
+                text::draw(c.d2d, &c.fonts.body, c.brush, body, rect(tx, top + line, right - tx, line));
+            }
         }
         Popup::Agent { name, working, text: msg } => {
             if *working {

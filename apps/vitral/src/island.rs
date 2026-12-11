@@ -41,6 +41,8 @@ pub enum Popup {
     Reminder { text: String },
     /// A tecla do microfone ligou ou desligou o mudo.
     Mic { muted: bool, name: String },
+    /// Notificação de outro app (lida do balão do Windows).
+    Notice { app: String, title: String, body: String },
 }
 
 impl Popup {
@@ -56,6 +58,7 @@ impl Popup {
             Popup::Pomodoro { .. } => Duration::from_millis(6000),
             Popup::Reminder { .. } => Duration::from_millis(12000),
             Popup::Mic { .. } => Duration::from_millis(1800),
+            Popup::Notice { .. } => Duration::from_millis(6000),
         }
     }
 }
@@ -121,6 +124,8 @@ struct Content {
     agents: usize,
     agents_panel: bool,
     slim: bool,
+    /// O aviso atual é uma notificação (duas linhas, mais largo).
+    notice: bool,
 }
 
 fn size_of(kind: Kind, c: Content) -> (f32, f32) {
@@ -131,6 +136,7 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
         Kind::Compact if !c.media => (124.0 + extra, 34.0),
         Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
         Kind::Compact => (230.0 + extra, 34.0),
+        Kind::Popup if c.notice => (440.0, 62.0),
         Kind::Popup => (320.0, 50.0),
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
         Kind::Expanded if c.media && c.lyrics => (440.0, 246.0),
@@ -180,6 +186,7 @@ impl Island {
             agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
+            notice: matches!(self.popup, Some((Popup::Notice { .. }, _))),
         }
     }
 

@@ -90,10 +90,21 @@ pub fn draw(
     text: &str,
     rect: D2D_RECT_F,
 ) {
+    let text = vitral_core::i18n::tr(text);
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         d2d.DrawText(&wide, fmt, &rect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
     }
+}
+
+/// Texto traduzido pronto para menus e janelas do Windows.
+pub fn tw(text: &str) -> windows_core::HSTRING {
+    windows_core::HSTRING::from(&*vitral_core::i18n::tr(text))
+}
+
+/// Traduz um texto com "{}" e coloca o nome no lugar (nomes de apps, arquivos, teclas).
+pub fn trf(template: &str, value: &str) -> String {
+    vitral_core::i18n::tr(template).replacen("{}", value, 1)
 }
 
 /// Glifos da fonte Segoe MDL2 Assets (vem com o Windows 10 e 11).

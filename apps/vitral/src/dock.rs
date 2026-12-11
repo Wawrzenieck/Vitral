@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_QUERYPOS, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::{HSTRING, PCWSTR, w};
+use windows_core::{PCWSTR, w};
 
 use vitral_core::settings::Settings;
 use vitral_glass::capture::Capture;
@@ -111,6 +111,8 @@ struct Item {
     bounce_start: Instant,
     /// Pedindo atenção (janela piscando na barra).
     attention: bool,
+    /// Não lidas (do título da janela); 0 = sem número.
+    badge: u32,
 }
 
 impl Item {
@@ -128,6 +130,7 @@ impl Item {
             bounce_until: None,
             bounce_start: Instant::now(),
             attention: false,
+            badge: 0,
         }
     }
     fn removing(&self) -> bool {
@@ -687,6 +690,13 @@ impl Dock {
             }
         }
         for it in &mut self.items {
+            it.badge = it
+                .windows
+                .iter()
+                .filter_map(|h| self.cache.get(&(h.0 as isize)))
+                .filter_map(|w| apps::badge_count(&w.title, &it.app.name))
+                .max()
+                .unwrap_or(0);
             if !it.windows.is_empty() {
                 it.bounce_until = None;
                 if it.removing() {
@@ -1291,6 +1301,20 @@ impl Dock {
                         text::draw(d2d, if mini { &g.fonts.small } else { &g.fonts.title }, &g.brush, &letter, r);
                     }
                 }
+                // Não lidas: bolinha vermelha com o número no canto do ícone.
+                if it.badge > 0 && !dragged {
+                    let label = if it.badge > 99 { "99+".to_string() } else { it.badge.to_string() };
+                    let d = (sz * 0.36).clamp(14.0, 22.0);
+                    let w = d + (label.chars().count().saturating_sub(1) as f32) * d * 0.38;
+                    let bx = x + sz * 0.5 - w * 0.62;
+                    let by = cy - sz * 0.5 - d * 0.28;
+                    ctx.color(0.0, 0.0, 0.0, 0.25 * fade);
+                    ctx.fill_round(rect((bx - 1.0) * s, (by - 1.0) * s, (w + 2.0) * s, (d + 2.0) * s), (d * 0.5 + 1.0) * s);
+                    ctx.color(0.93, 0.23, 0.21, fade);
+                    ctx.fill_round(rect(bx * s, by * s, w * s, d * s), d * 0.5 * s);
+                    ctx.white(fade);
+                    text::draw(d2d, &g.fonts.small, &g.brush, &label, rect(bx * s, by * s, w * s, d * s));
+                }
                 // Indicador de aberto: pontinhos (um por janela, até 3); o app em foco ganha um traço
                 // mais longo e claro; laranja quando pede atenção.
                 if !it.windows.is_empty() && !dragged {
@@ -1723,41 +1747,41 @@ impl Dock {
                 for (k, h) in it.windows.iter().enumerate().take(12) {
                     let t = apps::window_title(*h);
                     let t = if t.chars().count() > 60 { format!("{}…", t.chars().take(58).collect::<String>()) } else { t };
-                    let _ = AppendMenuW(menu, MF_STRING, C_WIN + k, &HSTRING::from(t));
+                    let _ = AppendMenuW(menu, MF_STRING, C_WIN + k, &crate::text::tw(&t));
                 }
                 if !it.windows.is_empty() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                 }
-                let new_label = if it.windows.is_empty() { format!("Abrir {}", it.app.name) } else { "Nova janela".to_string() };
-                let _ = AppendMenuW(menu, MF_STRING, C_NEW, &HSTRING::from(new_label));
-                let _ = AppendMenuW(menu, MF_STRING, C_PIN, if it.pinned { w!("Tirar do dock") } else { w!("Fixar no dock") });
+                let new_label = if it.windows.is_empty() { crate::text::trf("Abrir {}", &it.app.name) } else { "Nova janela".to_string() };
+                let _ = AppendMenuW(menu, MF_STRING, C_NEW, &crate::text::tw(&new_label));
+                let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 match it.windows.len() {
                     0 => {}
                     1 => {
-                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, w!("Fechar janela"));
+                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &crate::text::tw("Fechar janela"));
                     }
                     n => {
-                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &HSTRING::from(format!("Fechar as {n} janelas")));
+                        let _ = AppendMenuW(menu, MF_STRING, C_CLOSE, &crate::text::tw(&format!("Fechar as {n} janelas")));
                     }
                 }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
             if let Ok(hide) = CreatePopupMenu() {
-                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Never), C_HIDE_NEVER, w!("Nunca"));
-                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Smart), C_HIDE_SMART, w!("Quando uma janela encostar"));
-                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Always), C_HIDE_ALWAYS, w!("Sempre (aparece com o mouse embaixo)"));
-                let _ = AppendMenuW(menu, MF_POPUP, hide.0 as usize, w!("Ocultar o dock"));
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Never), C_HIDE_NEVER, &crate::text::tw("Nunca"));
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Smart), C_HIDE_SMART, &crate::text::tw("Quando uma janela encostar"));
+                let _ = AppendMenuW(hide, check(self.autohide == AutoHide::Always), C_HIDE_ALWAYS, &crate::text::tw("Sempre (aparece com o mouse embaixo)"));
+                let _ = AppendMenuW(menu, MF_POPUP, hide.0 as usize, &crate::text::tw("Ocultar o dock"));
             }
             if let Ok(size) = CreatePopupMenu() {
                 for (k, (label, v, _)) in ICON_SIZES.iter().enumerate() {
-                    let _ = AppendMenuW(size, check((self.icon - v).abs() < 0.1), C_SIZE + k, &HSTRING::from(*label));
+                    let _ = AppendMenuW(size, check((self.icon - v).abs() < 0.1), C_SIZE + k, &crate::text::tw(&*label));
                 }
-                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, w!("Tamanho dos ícones"));
+                let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, &crate::text::tw("Tamanho dos ícones"));
             }
-            let _ = AppendMenuW(menu, check(self.magnify), C_MAG, w!("Ampliar ao passar o mouse"));
-            let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, w!("Em tela cheia: mini dock sempre à mostra no topo"));
-            let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, w!("Esconder a barra de tarefas do Windows"));
-            let _ = AppendMenuW(menu, MF_STRING, C_OFF, w!("Desligar o dock"));
+            let _ = AppendMenuW(menu, check(self.magnify), C_MAG, &crate::text::tw("Ampliar ao passar o mouse"));
+            let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
+            let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
+            let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar o dock"));
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             // O menu abre acima do dock, sem cobrir os ícones.

@@ -35,6 +35,7 @@ mod sys;
 mod text;
 mod textedit;
 mod topbar;
+mod toasts;
 mod tray;
 mod watchdog;
 
