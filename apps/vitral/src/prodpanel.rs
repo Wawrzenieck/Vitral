@@ -512,7 +512,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         hits.push((PHit::Field(F_ICS as u8), fr));
         y += 36.0;
         c.white(0.5);
-        for l in ["Google: Configurações da agenda → Integrar agenda →", "“Endereço secreto no formato iCal”. Vários: separe com espaço."] {
+        for l in ["Todoist: Configurações → Integrações → Calendário (iCal).", "Google: Configurações da agenda → endereço secreto iCal.", "Vários links: separe com espaço."] {
             text::draw(c.d2d, &c.fonts.small, c.brush, l, sr(c, rect(pad, y, pw - pad * 2.0, 16.0)));
             y += 16.0;
         }

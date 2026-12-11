@@ -572,4 +572,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("O que acaba antes aparece primeiro", "What runs out first comes first", "Lo que se acaba antes aparece primero", "最先用完的排在前面"),
     ("Informações do lado esquerdo", "Info on the left side", "Información a la izquierda", "信息显示在左侧"),
     ("Bloqueado pelo Windows", "Blocked by Windows", "Bloqueado por Windows", "被 Windows 阻止"),
+    ("Todoist: Configurações → Integrações → Calendário (iCal).", "Todoist: Settings → Integrations → Calendar (iCal).", "Todoist: Configuración → Integraciones → Calendario (iCal).", "Todoist：设置 → 集成 → 日历 (iCal)。"),
+    ("Google: Configurações da agenda → endereço secreto iCal.", "Google: Calendar settings → secret iCal address.", "Google: Configuración del calendario → dirección secreta iCal.", "Google：日历设置 → iCal 格式的私密地址。"),
+    ("Vários links: separe com espaço.", "Several links: separate with spaces.", "Varios enlaces: sepáralos con espacios.", "多个链接：用空格分隔。"),
 ];

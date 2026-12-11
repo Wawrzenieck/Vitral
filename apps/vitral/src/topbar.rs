@@ -1466,6 +1466,10 @@ impl TopBar {
         let _ = self.open_panel(gpu, kind, rect(w - 160.0, 3.0, 150.0, BAR_H - 6.0));
         if let Some(p) = &mut self.panel {
             p.tab = tab;
+            // Calendário com a configuração da agenda aberta (demonstração).
+            if kind == PanelKind::Calendar && tab == 1 {
+                p.setup = true;
+            }
         }
     }
 
