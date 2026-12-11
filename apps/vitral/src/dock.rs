@@ -327,6 +327,24 @@ pub struct Dock {
     full_bar: bool,
     /// Espaço reservado na tela pelo dock (pixels), para descontar da área útil.
     reserved: i32,
+    /// Ícones trocados pela pessoa: app → arquivo.
+    custom_icons: HashMap<String, String>,
+    /// Pacote de ícones escolhido (pasta em `pacotes-de-icones`).
+    icon_pack: Option<String>,
+}
+
+fn parse_custom_icons(s: Option<&str>) -> HashMap<String, String> {
+    s.unwrap_or_default()
+        .split('|')
+        .filter_map(|p| p.split_once('>'))
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// Chave do app para o ícone trocado (o que abre, ou o programa).
+fn icon_key(app: &AppRef) -> String {
+    if !app.launch.is_empty() { app.launch.clone() } else { app.exe.clone().unwrap_or_else(|| app.name.clone()) }
 }
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(550);
@@ -454,6 +472,8 @@ impl Dock {
                 edge: Edge::from_key(settings.get("dock_borda")),
                 full_bar: settings.get("dock_estilo") == Some("barra"),
                 reserved: 0,
+                custom_icons: parse_custom_icons(settings.get("dock_icones")),
+                icon_pack: settings.get("dock_pacote_icones").filter(|s| !s.is_empty()).map(String::from),
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -1413,7 +1433,13 @@ impl Dock {
                 it.icon_tried = true;
                 crate::watchdog::busy(crate::watchdog::Ui::Dock);
                 let px = ((self.icon * MAG * s).ceil() as u32).clamp(32, 256);
-                it.icon = apps::load_icon(env.gpu, &it.app, px);
+                // Ordem: o que a pessoa escolheu, o pacote de ícones, o do próprio app.
+                let custom = self.custom_icons.get(&icon_key(&it.app)).cloned();
+                let pack = self.icon_pack.as_deref().and_then(|p| apps::pack_icon(p, &it.app));
+                it.icon = custom
+                    .and_then(|p| apps::load_custom_icon(env.gpu, &p, px))
+                    .or_else(|| pack.and_then(|p| apps::load_custom_icon(env.gpu, &p, px)))
+                    .or_else(|| apps::load_icon(env.gpu, &it.app, px));
                 if it.icon.is_none() {
                     log::info!("dock: sem ícone para {}", it.app.name);
                 }
@@ -1711,6 +1737,10 @@ impl Dock {
 
     fn click(&mut self, i: usize) {
         let Some(it) = self.items.get(i) else { return };
+        if it.windows.is_empty() && apps::is_folder(&it.app.launch) {
+            self.stack(i);
+            return;
+        }
         if it.windows.is_empty() {
             self.launch(i);
             return;
@@ -1969,6 +1999,116 @@ impl Dock {
         self.schedule_refresh(120);
     }
 
+    fn save_custom_icons(&self, settings: &mut Settings) {
+        let mut v: Vec<String> = self.custom_icons.iter().map(|(a, b)| format!("{a}>{b}")).collect();
+        v.sort();
+        settings.set("dock_icones", &v.join("|"));
+        let _ = settings.save();
+    }
+
+    /// Carrega os ícones de novo (trocou o ícone ou o pacote).
+    fn reload_icons(&mut self) {
+        for it in &mut self.items {
+            it.icon = None;
+            it.icon_tried = false;
+        }
+        self.dirty = true;
+    }
+
+    /// Abre um menu do lado de dentro do dock, sem cobrir os ícones; devolve o escolhido.
+    fn popup(&mut self, menu: HMENU) -> usize {
+        unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let b = self.body_shape();
+            let (bl, bt) = (self.win_rect.left + b.x as i32, self.win_rect.top + b.y as i32);
+            let (br, bb) = (bl + b.w as i32, bt + b.h as i32);
+            let gap = (4.0 * self.scale) as i32;
+            let _ = SetForegroundWindow(self.hwnd);
+            self.menu_open = true;
+            // Redesenha já (sem o nome do app sob o mouse), senão ele fica por cima do menu.
+            drop(self.preview.take());
+            self.hover_item = None;
+            if let Some(e) = crate::app::menu_env() {
+                let env = Env { gpu: e.gpu, capture: e.capture, live: e.capture.is_some(), quality: e.quality };
+                let _ = self.frame(&env);
+            }
+            crate::watchdog::busy(crate::watchdog::Ui::Menu);
+            let (flags, x, y) = match self.phys_edge() {
+                Edge::Bottom => (TPM_CENTERALIGN | TPM_BOTTOMALIGN, p.x, p.y.min(bt - gap)),
+                Edge::Top => (TPM_CENTERALIGN | TPM_TOPALIGN, p.x, p.y.max(bb + gap)),
+                Edge::Left => (TPM_LEFTALIGN | TPM_VCENTERALIGN, p.x.max(br + gap), p.y),
+                Edge::Right => (TPM_RIGHTALIGN | TPM_VCENTERALIGN, p.x.min(bl - gap), p.y),
+            };
+            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | flags, x, y, self.hwnd);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            self.menu_open = false;
+            self.dirty = true;
+            c
+        }
+    }
+
+    /// Pasta fixada: mostra os arquivos (mais recentes primeiro), como uma pilha.
+    fn stack(&mut self, i: usize) {
+        const C_OPEN: usize = 1;
+        const C_FILE: usize = 100;
+        let Some(dir) = self.items.get(i).map(|it| it.app.launch.clone()) else { return };
+        let files = apps::folder_items(&dir, 40);
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let _ = AppendMenuW(menu, MF_STRING, C_OPEN, &crate::text::tw("Abrir no Explorador de Arquivos"));
+            crate::menu::set_icon(menu, C_OPEN, '\u{EC50}');
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if files.is_empty() {
+                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &crate::text::tw("Pasta vazia"));
+            }
+            for (k, (name, _, is_dir)) in files.iter().enumerate() {
+                let label = if name.chars().count() > 48 { format!("{}…", name.chars().take(46).collect::<String>()) } else { name.replace('&', "&&") };
+                let _ = AppendMenuW(menu, MF_STRING, C_FILE + k, &windows_core::HSTRING::from(label));
+                crate::menu::set_icon(menu, C_FILE + k, if *is_dir { '\u{E8B7}' } else { '\u{E8A5}' });
+            }
+            self.popup(menu)
+        };
+        match cmd {
+            C_OPEN => apps::launch(&dir),
+            c if c >= C_FILE => {
+                if let Some((_, path, _)) = files.get(c - C_FILE) {
+                    apps::launch(path);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Troca os fixados (perfis do dock): quem tem janela aberta continua, só deixa de ser fixado.
+    fn load_pins(&mut self, pins: &[String]) {
+        let ic = self.ic();
+        self.items.retain(|it| !it.pinned || !it.windows.is_empty());
+        for it in &mut self.items {
+            it.pinned = false;
+        }
+        let mut at = 0;
+        for p in pins {
+            let a = AppRef::from_launch(p);
+            if let Some(k) = self.items.iter().position(|it| it.app.launch == a.launch || (a.exe.is_some() && it.app.exe == a.exe && it.app.aumid == a.aumid)) {
+                let mut it = self.items.remove(k);
+                it.pinned = true;
+                it.app = a;
+                self.items.insert(at.min(self.items.len()), it);
+            } else {
+                let mut it = Item::new(a, true, ic, false);
+                it.appear.target = 1.0;
+                self.items.insert(at.min(self.items.len()), it);
+            }
+            at += 1;
+        }
+        self.pressed = None;
+        self.dragging = None;
+        self.refresh_windows();
+        self.region = None;
+    }
+
     fn menu(&mut self, item: Option<usize>, settings: &mut Settings) -> Request {
         const C_WIN: usize = 1000;
         const C_NEW: usize = 1;
@@ -1986,7 +2126,23 @@ impl Dock {
         const C_FOLDER: usize = 5;
         const C_EDGE: usize = 40;
         const C_BAR: usize = 45;
+        const C_ICON: usize = 6;
+        const C_ICON_RESET: usize = 7;
+        const C_PACK_NONE: usize = 50;
+        const C_PACK_FOLDER: usize = 51;
+        const C_PACK: usize = 60;
+        const C_ADD_FOLDER: usize = 70;
+        const C_PROFILE: usize = 71;
+        const C_BROWSER_OPEN: usize = 100;
+        const C_BROWSER_PIN: usize = 150;
         let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let packs = apps::icon_packs();
+        let browser = item
+            .and_then(|i| self.items.get(i))
+            .and_then(|it| it.app.exe.clone().map(|e| (e, it.app.name.clone())))
+            .map(|(e, n)| (apps::browser_profiles(&e), e, n))
+            .filter(|p| p.0.len() > 1);
+        let profile = settings.get("dock_perfil").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).clamp(1, 3);
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
             if let Some(it) = item.and_then(|i| self.items.get(i)) {
@@ -2006,6 +2162,21 @@ impl Dock {
                     crate::menu::set_icon(menu, C_ADMIN, '\u{E7EF}');
                     let _ = AppendMenuW(menu, MF_STRING, C_FOLDER, &crate::text::tw("Abrir o local do arquivo"));
                     crate::menu::set_icon(menu, C_FOLDER, '\u{E838}');
+                }
+                if let Some((profiles, _, _)) = &browser {
+                    if let (Ok(open), Ok(pin)) = (CreatePopupMenu(), CreatePopupMenu()) {
+                        for (k, (name, _)) in profiles.iter().enumerate().take(40) {
+                            let _ = AppendMenuW(open, MF_STRING, C_BROWSER_OPEN + k, &windows_core::HSTRING::from(name.replace('&', "&&")));
+                            let _ = AppendMenuW(pin, MF_STRING, C_BROWSER_PIN + k, &windows_core::HSTRING::from(name.replace('&', "&&")));
+                        }
+                        let _ = AppendMenuW(menu, MF_POPUP, open.0 as usize, &crate::text::tw("Abrir com o perfil"));
+                        let _ = AppendMenuW(menu, MF_POPUP, pin.0 as usize, &crate::text::tw("Fixar um perfil no dock"));
+                    }
+                }
+                let _ = AppendMenuW(menu, MF_STRING, C_ICON, &crate::text::tw("Trocar o ícone…"));
+                crate::menu::set_icon(menu, C_ICON, '\u{E790}');
+                if self.custom_icons.contains_key(&icon_key(&it.app)) {
+                    let _ = AppendMenuW(menu, MF_STRING, C_ICON_RESET, &crate::text::tw("Voltar ao ícone original"));
                 }
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 match it.windows.len() {
@@ -2033,6 +2204,15 @@ impl Dock {
                 }
                 let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, &crate::text::tw("Tamanho dos ícones"));
             }
+            let _ = AppendMenuW(menu, MF_STRING, C_ADD_FOLDER, &crate::text::tw("Fixar uma pasta (pilha de arquivos)…"));
+            crate::menu::set_icon(menu, C_ADD_FOLDER, '\u{E8F4}');
+            if let Ok(pr) = CreatePopupMenu() {
+                for k in 1..=3usize {
+                    let flag = if k == profile { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                    let _ = AppendMenuW(pr, flag, C_PROFILE + k - 1, &crate::text::tw(&crate::text::trf("Perfil {}", &k.to_string())));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, pr.0 as usize, &crate::text::tw("Perfis do dock"));
+            }
             if let Ok(edge) = CreatePopupMenu() {
                 for (k, e) in Edge::ALL.iter().enumerate() {
                     let flag = if *e == self.edge { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
@@ -2042,32 +2222,21 @@ impl Dock {
                 let _ = AppendMenuW(edge, check(self.full_bar), C_BAR, &crate::text::tw("Estilo barra (ocupa a borda toda)"));
                 let _ = AppendMenuW(menu, MF_POPUP, edge.0 as usize, &crate::text::tw("Posição na tela"));
             }
+            if let Ok(pm) = CreatePopupMenu() {
+                let _ = AppendMenuW(pm, check(self.icon_pack.is_none()), C_PACK_NONE, &crate::text::tw("Ícones dos próprios apps"));
+                for (k, name) in packs.iter().enumerate().take(9) {
+                    let _ = AppendMenuW(pm, check(self.icon_pack.as_deref() == Some(name)), C_PACK + k, &crate::text::tw(name));
+                }
+                let _ = AppendMenuW(pm, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(pm, MF_STRING, C_PACK_FOLDER, &crate::text::tw("Abrir a pasta dos pacotes…"));
+                let _ = AppendMenuW(menu, MF_POPUP, pm.0 as usize, &crate::text::tw("Pacote de ícones"));
+            }
             let _ = AppendMenuW(menu, check(self.magnify), C_MAG, &crate::text::tw("Ampliar ao passar o mouse"));
             let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
             let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar o dock"));
             crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // O menu abre do lado de dentro do dock, sem cobrir os ícones.
-            let b = self.body_shape();
-            let (bl, bt) = (self.win_rect.left + b.x as i32, self.win_rect.top + b.y as i32);
-            let (br, bb) = (bl + b.w as i32, bt + b.h as i32);
-            let gap = (4.0 * self.scale) as i32;
-            let _ = SetForegroundWindow(self.hwnd);
-            self.menu_open = true;
-            crate::watchdog::busy(crate::watchdog::Ui::Menu);
-            let (flags, x, y) = match self.phys_edge() {
-                Edge::Bottom => (TPM_CENTERALIGN | TPM_BOTTOMALIGN, p.x, p.y.min(bt - gap)),
-                Edge::Top => (TPM_CENTERALIGN | TPM_TOPALIGN, p.x, p.y.max(bb + gap)),
-                Edge::Left => (TPM_LEFTALIGN | TPM_VCENTERALIGN, p.x.max(br + gap), p.y),
-                Edge::Right => (TPM_RIGHTALIGN | TPM_VCENTERALIGN, p.x.min(bl - gap), p.y),
-            };
-            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | flags, x, y, self.hwnd);
-            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            let _ = DestroyMenu(menu);
-            self.menu_open = false;
-            c
+            self.popup(menu)
         };
         self.dirty = true;
         let it = item.filter(|i| *i < self.items.len());
@@ -2099,6 +2268,96 @@ impl Dock {
                         self.items.push(x);
                     }
                     self.save_pins(settings);
+                }
+            }
+            C_ADD_FOLDER => {
+                if let Some(dir) = crate::sys::choose_folder(self.hwnd, "Escolha a pasta para fixar no dock") {
+                    if !self.items.iter().any(|it| it.pinned && it.app.launch.eq_ignore_ascii_case(&dir)) {
+                        let at = self.pinned_count();
+                        let mut x = Item::new(AppRef::from_launch(&dir), true, self.ic(), false);
+                        x.appear.target = 1.0;
+                        log::info!("dock: pasta fixada {}", x.app.name);
+                        self.items.insert(at, x);
+                        self.save_pins(settings);
+                    }
+                }
+            }
+            c if (C_PROFILE..C_PROFILE + 3).contains(&c) => {
+                let next = c - C_PROFILE + 1;
+                if next != profile {
+                    let current: Vec<String> = self.items.iter().filter(|i| i.pinned).map(|i| i.app.launch.clone()).filter(|s| !s.is_empty()).collect();
+                    settings.set(&format!("dock_fixados_perfil{profile}"), &current.join("|"));
+                    let pins: Vec<String> = match settings.get(&format!("dock_fixados_perfil{next}")) {
+                        Some(s) => s.split('|').filter(|p| !p.is_empty()).map(String::from).collect(),
+                        // Perfil novo: começa com uma cópia do atual.
+                        None => current,
+                    };
+                    settings.set("dock_perfil", &next.to_string());
+                    log::info!("dock: perfil {next} ({} fixados)", pins.len());
+                    self.load_pins(&pins);
+                    self.save_pins(settings);
+                }
+            }
+            c if (C_BROWSER_OPEN..C_BROWSER_OPEN + 40).contains(&c) => {
+                if let Some((profiles, exe, _)) = &browser {
+                    if let Some((_, arg)) = profiles.get(c - C_BROWSER_OPEN) {
+                        apps::launch(&format!("{exe}?{arg}"));
+                    }
+                }
+            }
+            c if (C_BROWSER_PIN..C_BROWSER_PIN + 40).contains(&c) => {
+                if let Some((profiles, exe, bname)) = &browser {
+                    if let Some((pname, arg)) = profiles.get(c - C_BROWSER_PIN) {
+                        let launch = format!("{exe}?{arg}?{bname} — {pname}");
+                        if !self.items.iter().any(|it| it.app.launch == launch) {
+                            let at = self.pinned_count();
+                            let mut x = Item::new(AppRef::from_launch(&launch), true, self.ic(), false);
+                            x.appear.target = 1.0;
+                            self.items.insert(at, x);
+                            self.save_pins(settings);
+                        }
+                    }
+                }
+            }
+            C_ICON => {
+                if let Some(i) = it {
+                    if let Some(path) = crate::sys::choose_icon(self.hwnd) {
+                        let key = icon_key(&self.items[i].app);
+                        log::info!("dock: ícone novo para {}", self.items[i].app.name);
+                        self.custom_icons.insert(key, path);
+                        self.save_custom_icons(settings);
+                        self.reload_icons();
+                    }
+                }
+            }
+            C_ICON_RESET => {
+                if let Some(i) = it {
+                    self.custom_icons.remove(&icon_key(&self.items[i].app));
+                    self.save_custom_icons(settings);
+                    self.reload_icons();
+                }
+            }
+            C_PACK_NONE => {
+                self.icon_pack = None;
+                settings.set("dock_pacote_icones", "");
+                let _ = settings.save();
+                self.reload_icons();
+            }
+            C_PACK_FOLDER => {
+                let dir = apps::icon_packs_dir();
+                let _ = std::fs::create_dir_all(dir.join("Meu pacote"));
+                let readme = dir.join("LEIA-ME.txt");
+                if !readme.exists() {
+                    let _ = std::fs::write(&readme, vitral_core::i18n::tr(ICON_PACK_README).as_bytes());
+                }
+                apps::launch(&dir.to_string_lossy());
+            }
+            c if (C_PACK..C_PACK + 9).contains(&c) => {
+                if let Some(name) = packs.get(c - C_PACK) {
+                    self.icon_pack = Some(name.clone());
+                    settings.set("dock_pacote_icones", name);
+                    let _ = settings.save();
+                    self.reload_icons();
                 }
             }
             C_ADMIN => {
@@ -2172,6 +2431,8 @@ impl Dock {
         Request::None
     }
 }
+
+const ICON_PACK_README: &str = "Pacotes de ícones do Vitral\r\n\r\nCada pasta aqui é um pacote. Dentro dela, coloque imagens PNG (de preferência 256×256, com fundo transparente) ou arquivos ICO com o nome do programa: chrome.png, brave.png, explorer.png, Code.png. Também vale o nome que aparece no dock: Google Chrome.png.\r\n\r\nDepois escolha o pacote no menu do dock (botão direito → Pacote de ícones). Apps sem imagem no pacote continuam com o ícone de sempre.";
 
 /// O mouse está dentro da janela agora?
 unsafe fn cursor_inside(hwnd: HWND) -> bool {

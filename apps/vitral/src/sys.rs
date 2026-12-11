@@ -150,6 +150,44 @@ pub fn choose_settings_file(owner: HWND, save: bool) -> Option<String> {
     }
 }
 
+/// Janela "Abrir" para escolher a imagem do ícone de um app.
+pub fn choose_icon(owner: HWND) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows_core::w;
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Ícones e imagens"), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.exe;*.dll;*.lnk") }];
+        d.SetFileTypes(&filters).ok()?;
+        let _ = d.SetTitle(&crate::text::tw("Escolha o novo ícone"));
+        let options = d.GetOptions().ok()?;
+        let _ = d.SetOptions(options | FOS_FILEMUSTEXIST);
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+}
+
+/// Janela do Windows para escolher uma pasta.
+pub fn choose_folder(owner: HWND, title: &str) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = d.SetTitle(&crate::text::tw(title));
+        let options = d.GetOptions().ok()?;
+        let _ = d.SetOptions(options | FOS_PICKFOLDERS);
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+}
+
 pub fn choose_video(owner: HWND) -> Option<String> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;

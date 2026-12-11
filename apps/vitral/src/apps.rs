@@ -88,6 +88,13 @@ impl AppRef {
 
     /// App a partir do que foi fixado (atalho, executável ou ID).
     pub fn from_launch(launch: &str) -> Self {
+        // Atalho com argumentos (perfil de navegador): `programa?argumentos?nome`.
+        // Só abre; as janelas continuam no ícone do próprio navegador.
+        if let Some((target, rest)) = launch.split_once('?') {
+            let (_, name) = rest.split_once('?').unwrap_or((rest, ""));
+            let name = if name.is_empty() { stem(target).to_string() } else { name.to_string() };
+            return Self { launch: launch.into(), name, exe: None, aumid: None };
+        }
         let lower = launch.to_lowercase();
         if let Some(id) = launch.strip_prefix("shell:AppsFolder\\") {
             let name = shell_display_name(launch).unwrap_or_else(|| id.to_string());
@@ -108,6 +115,9 @@ impl AppRef {
         let mut v = Vec::new();
         // Apps da loja: o ícone do programa é mais bonito que o bloco colorido da loja.
         let store_tile = self.launch.starts_with("shell:AppsFolder\\");
+        if let Some((target, _)) = self.launch.split_once('?') {
+            return vec![target.to_string()];
+        }
         if let (true, Some(e)) = (store_tile, &self.exe) {
             if !e.ends_with("applicationframehost.exe") && !e.ends_with("explorer.exe") {
                 v.push(e.clone());
@@ -353,6 +363,132 @@ pub fn load_icon(gpu: &Gpu, app: &AppRef, px: u32) -> Option<ID2D1Bitmap1> {
     None
 }
 
+/// Ícone escolhido pela pessoa: imagem (png, jpg…) desenhada como está; .ico/.exe/.lnk
+/// pelo ícone do Windows.
+pub fn load_custom_icon(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
+    if !std::path::Path::new(path).exists() {
+        return None;
+    }
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "tif" | "tiff") {
+        load_thumb(gpu, path, px)
+    } else {
+        icon_from(gpu, path, px)
+    }
+}
+
+/// Pasta fixada no dock (vira uma pilha de arquivos ao clicar)?
+pub fn is_folder(target: &str) -> bool {
+    !target.contains('?') && !target.starts_with("shell:") && std::path::Path::new(target).is_dir()
+}
+
+/// Arquivos de uma pasta, os mais recentes primeiro (sem os ocultos).
+pub fn folder_items(dir: &str, max: usize) -> Vec<(String, String, bool)> {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<(std::time::SystemTime, String, String, bool)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            // 0x2 oculto, 0x4 sistema.
+            if m.file_attributes() & 0x6 != 0 {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.eq_ignore_ascii_case("desktop.ini") {
+                return None;
+            }
+            let shown = if name.to_ascii_lowercase().ends_with(".lnk") { name[..name.len() - 4].to_string() } else { name };
+            Some((m.modified().unwrap_or(std::time::UNIX_EPOCH), shown, e.path().to_string_lossy().into_owned(), m.is_dir()))
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().take(max).map(|(_, n, p, d)| (n, p, d)).collect()
+}
+
+/// Perfil de navegador: (nome mostrado, argumento para abrir).
+pub fn browser_profiles(exe: &str) -> Vec<(String, String)> {
+    let file = std::path::Path::new(exe).file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let roaming = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    let chromium = match file.as_str() {
+        "chrome.exe" => Some("Google\\Chrome\\User Data"),
+        "msedge.exe" => Some("Microsoft\\Edge\\User Data"),
+        "brave.exe" => Some("BraveSoftware\\Brave-Browser\\User Data"),
+        "vivaldi.exe" => Some("Vivaldi\\User Data"),
+        "chromium.exe" => Some("Chromium\\User Data"),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    if let (Some(rel), Some(local)) = (chromium, &local) {
+        let Ok(text) = std::fs::read_to_string(local.join(rel).join("Local State")) else { return out };
+        out = chromium_profiles(&text);
+    } else if file == "firefox.exe" {
+        if let Some(r) = roaming {
+            if let Ok(ini) = std::fs::read_to_string(r.join("Mozilla\\Firefox\\profiles.ini")) {
+                for line in ini.lines() {
+                    if let Some(name) = line.trim().strip_prefix("Name=") {
+                        out.push((name.to_string(), format!("-P \"{name}\"")));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by_key(|p| p.0.to_lowercase());
+    out
+}
+
+/// Perfis do arquivo `Local State` dos navegadores Chromium.
+fn chromium_profiles(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(v) = vitral_productivity::json::parse(text) else { return out };
+    if let Some(vitral_productivity::json::Value::Obj(cache)) = v.get("profile").and_then(|p| p.get("info_cache")) {
+        for (dir, info) in cache {
+            let name = info.get("name").and_then(|n| n.str()).unwrap_or(dir);
+            out.push((name.to_string(), format!("--profile-directory=\"{dir}\"")));
+        }
+    }
+    out
+}
+
+/// Pastas de pacotes de ícones: `%APPDATA%\Vitral\pacotes-de-icones\<nome>`.
+pub fn icon_packs_dir() -> std::path::PathBuf {
+    vitral_core::paths::data_dir().join("pacotes-de-icones")
+}
+
+pub fn icon_packs() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(icon_packs_dir())
+        .map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|s| s.to_lowercase());
+    v
+}
+
+/// Arquivo do pacote para este app: procura pelo nome do programa (chrome.png) e pelo
+/// nome mostrado (Google Chrome.png), em png ou ico.
+pub fn pack_icon(pack: &str, app: &AppRef) -> Option<String> {
+    let dir = icon_packs_dir().join(pack);
+    let mut names = Vec::new();
+    if let Some(e) = &app.exe {
+        if let Some(stem) = std::path::Path::new(e).file_stem() {
+            names.push(stem.to_string_lossy().to_lowercase());
+        }
+    }
+    names.push(app.name.to_lowercase());
+    if let Some(a) = &app.aumid {
+        names.push(a.split('!').next().unwrap_or(a).to_lowercase());
+    }
+    for n in names {
+        for ext in ["png", "ico"] {
+            let p = dir.join(format!("{n}.{ext}"));
+            if p.exists() {
+                return Some(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Miniatura de uma imagem (ou o ícone, se não houver miniatura).
 pub fn load_thumb(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
     let item = shell_item(path)?;
@@ -518,8 +654,14 @@ pub fn launch(target: &str) {
         return;
     }
     log::info!("dock: abrindo {target}");
+    let (file, args) = match target.split_once('?') {
+        Some((f, rest)) => (f, rest.split_once('?').map_or(rest, |r| r.0)),
+        None => (target, ""),
+    };
     unsafe {
-        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let args = HSTRING::from(args);
+        let params = if args.is_empty() { PCWSTR::null() } else { PCWSTR(args.as_ptr()) };
+        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(file), params, PCWSTR::null(), SW_SHOWNORMAL);
         if (r.0 as isize) <= 32 {
             log::warn!("dock: o Windows não abriu {target} (código {})", r.0 as isize);
         }
@@ -619,6 +761,14 @@ pub fn badge_count(title: &str, app: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_chromium_profiles() {
+        let t = r#"{"profile":{"info_cache":{"Default":{"name":"Pessoal","x":1},"Profile 2":{"name":"Trabalho"}}},"other":[1,2]}"#;
+        let p = super::chromium_profiles(t);
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().any(|(n, a)| n == "Trabalho" && a == "--profile-directory=\"Profile 2\""));
+    }
+
     use super::*;
 
     #[test]
