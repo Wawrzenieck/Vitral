@@ -339,3 +339,7 @@ Vitral normal (dock + barra + ilha + bandeja + clima + IAs), parado, 5 min, buil
 Sem piora: a varredura de portas dos servidores locais agora só roda se a opção estiver ligada (desligada
 por padrão), e tirar o balão do Windows da tela custa só um `SetWindowPos` por aviso.
 CSV: `medicoes/vitral-2026-12-11_11-31-32.csv`.
+
+### 11/12/2026 — depois dos testes com o mouse (arrastar até o dock escondido, grupo vazio)
+Vitral completo parado, 3 min (Win 10, 3 monitores): **RAM privada média 23,3 MB (pico 23,5 MB)**,
+CPU média 0,09% (pico 0,49%). Sem piora: o alvo de arrastar não custa memória perceptível.
