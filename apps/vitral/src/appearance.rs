@@ -1,5 +1,6 @@
 //! Materiais, cores de estado e preferências visuais compartilhadas.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use vitral_core::settings::Settings;
@@ -18,6 +19,127 @@ static THEME: AtomicU8 = AtomicU8::new(0);
 static LIGHT: AtomicBool = AtomicBool::new(false);
 /// Cor de destaque em 0xRRGGBB.
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(0x4A8FFF);
+/// Tema instalado pelo usuário (arquivo em `%APPDATA%\Vitral\temas`), aplicado por cima do tema base.
+static CUSTOM: Mutex<Option<CustomTheme>> = Mutex::new(None);
+
+/// Ajustes de um tema instalado. Tudo é opcional: o que faltar fica como no tema base.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CustomTheme {
+    pub name: String,
+    pub base: Option<Theme>,
+    pub tint: Option<[f32; 3]>,
+    pub opacity: Option<f32>,
+    pub corners: Option<f32>,
+    pub refraction: Option<f32>,
+    pub shine: Option<f32>,
+    pub grain: Option<f32>,
+    pub saturation: Option<f32>,
+    pub accent: Option<u32>,
+}
+
+impl CustomTheme {
+    /// Lê o texto de um arquivo de tema (linhas `chave = valor`, `#` comenta).
+    pub fn parse(name: &str, text: &str) -> CustomTheme {
+        let mut t = CustomTheme { name: name.to_string(), ..Default::default() };
+        let num = |v: &str| v.trim().replace(',', ".").parse::<f32>().ok();
+        for line in text.lines() {
+            let line = line.trim().trim_start_matches('\u{feff}');
+            if line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim().to_lowercase().as_str() {
+                "base" => t.base = Theme::ALL.into_iter().find(|x| x.key() == v),
+                "cor" => t.tint = parse_color(v).map(|c| [((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0]),
+                "opacidade" => t.opacity = num(v).map(|x| x.clamp(0.0, 1.0)),
+                "cantos" => t.corners = num(v).map(|x| x.clamp(-20.0, 20.0)),
+                "refracao" | "refração" => t.refraction = num(v).map(|x| x.clamp(0.0, 3.0)),
+                "brilho" => t.shine = num(v).map(|x| x.clamp(0.0, 3.0)),
+                "granulado" => t.grain = num(v).map(|x| x.clamp(0.0, 0.3)),
+                "saturacao" | "saturação" => t.saturation = num(v).map(|x| x.clamp(0.0, 3.0)),
+                "destaque" => t.accent = parse_color(v),
+                _ => {}
+            }
+        }
+        t
+    }
+
+    fn apply(&self, p: &mut GlassParams) {
+        if let Some(c) = self.tint {
+            p.tint = [c[0], c[1], c[2], p.tint[3]];
+            p.static_tint = [c[0] * 0.5 + 0.02, c[1] * 0.5 + 0.02, c[2] * 0.5 + 0.025];
+        }
+        if let Some(a) = self.opacity {
+            p.tint[3] = a;
+        }
+        if let Some(c) = self.corners {
+            p.corner_radius = (p.corner_radius + c).max(0.0);
+        }
+        if let Some(r) = self.refraction {
+            p.refraction *= r;
+            p.chroma *= r;
+        }
+        if let Some(s) = self.shine {
+            p.rim_intensity *= s;
+            p.light1.intensity *= s;
+            p.light2.intensity *= s;
+        }
+        if let Some(g) = self.grain {
+            p.grain = g;
+        }
+        if let Some(s) = self.saturation {
+            p.saturation = s;
+        }
+    }
+}
+
+/// `#RRGGBB` ou `R G B` (0 a 255) → 0xRRGGBB.
+fn parse_color(v: &str) -> Option<u32> {
+    let v = v.trim();
+    if let Some(h) = v.strip_prefix('#') {
+        return (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten();
+    }
+    let n: Vec<u32> = v.split(|c: char| c == ' ' || c == ',' || c == ';').filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
+    (n.len() == 3 && n.iter().all(|x| *x <= 255)).then(|| n[0] << 16 | n[1] << 8 | n[2])
+}
+
+/// Pasta dos temas instalados.
+pub fn themes_dir() -> std::path::PathBuf {
+    vitral_core::paths::data_dir().join("temas")
+}
+
+/// Nomes dos temas instalados (arquivos `.ini` da pasta), em ordem.
+pub fn installed_themes() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(themes_dir())
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")))
+                .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|s| s.to_lowercase());
+    v
+}
+
+/// Cria a pasta dos temas com um exemplo comentado (só se ainda não existir nenhum).
+pub fn ensure_theme_example() -> std::path::PathBuf {
+    let dir = themes_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if installed_themes().is_empty() {
+        let _ = std::fs::write(dir.join("Pôr do sol.ini"), THEME_EXAMPLE);
+    }
+    dir
+}
+
+const THEME_EXAMPLE: &str = "# Tema do Vitral. Copie este arquivo, mude o nome e os valores.\r\n# Tudo é opcional; o que faltar fica igual ao tema base.\r\n\r\n# base: vidro_liquido, vidro, acrilico, suave ou preto\r\nbase = vidro_liquido\r\n# cor do vidro: #RRGGBB ou R G B\r\ncor = #3A1E2E\r\n# quanto da cor aparece (0 a 1)\r\nopacidade = 0.42\r\n# cantos: soma ao arredondado (pode ser negativo)\r\ncantos = 2\r\n# refração e brilho da borda: 1 = normal\r\nrefracao = 1.1\r\nbrilho = 1.2\r\n# granulado (0 a 0,3) e saturação do fundo (1 = normal)\r\ngranulado = 0.02\r\nsaturacao = 1.3\r\n# cor de destaque (botões, seleção)\r\ndestaque = #FF8A5B\r\n";
+
+/// Nome do tema em uso (o instalado, ou o nome do tema base).
+pub fn theme_name() -> String {
+    CUSTOM.lock().ok().and_then(|c| c.as_ref().map(|t| t.name.clone())).unwrap_or_else(|| theme().label().to_string())
+}
+
 /// Superfícies com o vidro ao vivo desligado (um bit por `Surface`).
 static GLASS_OFF: AtomicU8 = AtomicU8::new(0);
 
@@ -183,7 +305,16 @@ fn vivid(r: f32, g: f32, b: f32) -> u32 {
 
 /// Lê tema, modo e destaque das configurações (chamar ao abrir e quando mudarem).
 pub fn refresh_look(settings: &Settings) {
-    THEME.store(Theme::from_key(settings.get("tema")) as u8, Relaxed);
+    let custom = settings.get("tema").and_then(|t| t.strip_prefix("pacote:")).and_then(|name| {
+        let text = std::fs::read_to_string(themes_dir().join(format!("{name}.ini"))).ok()?;
+        Some(CustomTheme::parse(name, &text))
+    });
+    let base = custom.as_ref().and_then(|c| c.base).unwrap_or_else(|| Theme::from_key(settings.get("tema")));
+    THEME.store(base as u8, Relaxed);
+    let custom_accent = custom.as_ref().and_then(|c| c.accent);
+    if let Ok(mut c) = CUSTOM.lock() {
+        *c = custom;
+    }
     let off = Surface::ALL.iter().filter(|s| !settings.get_bool(s.key(), true)).fold(0u8, |m, s| m | 1 << *s as u8);
     GLASS_OFF.store(off, Relaxed);
     LIGHT.store(
@@ -199,7 +330,7 @@ pub fn refresh_look(settings: &Settings) {
         Some("papel") => wallpaper_accent(),
         _ => None,
     };
-    ACCENT_RGB.store(accent.unwrap_or(0x4A8FFF), Relaxed);
+    ACCENT_RGB.store(custom_accent.or(accent).unwrap_or(0x4A8FFF), Relaxed);
 }
 
 pub fn refresh(settings: &Settings) {
@@ -278,6 +409,11 @@ pub fn rendered(mut p: GlassParams) -> GlassParams {
             p.light2.intensity *= 0.3;
         }
     }
+    if let Ok(c) = CUSTOM.lock() {
+        if let Some(t) = c.as_ref() {
+            t.apply(&mut p);
+        }
+    }
     if light() {
         p.tint = [1.0, 1.0, 1.0, if theme() == Theme::Black { 0.92 } else { p.tint[3].max(0.10) + 0.42 }];
         p.static_tint = [0.92, 0.93, 0.95];
@@ -294,4 +430,28 @@ pub fn rendered(mut p: GlassParams) -> GlassParams {
         p.cursor_intensity = 0.0;
     }
     p
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn custom_theme_reads_values_and_ignores_junk() {
+        let t = CustomTheme::parse("X", "# c\nbase = acrilico\ncor = #102030\nopacidade = 0,5\ncantos = 40\nlixo\ndestaque = 255 128 0\n");
+        assert_eq!(t.base, Some(Theme::Acrylic));
+        assert_eq!(t.opacity, Some(0.5));
+        assert_eq!(t.corners, Some(20.0));
+        assert_eq!(t.accent, Some(0xFF8000));
+        assert!((t.tint.unwrap()[0] - 16.0 / 255.0).abs() < 1e-4);
+        assert_eq!(parse_color("#12345"), None);
+        assert_eq!(parse_color("1 2 300"), None);
+    }
+
+    #[test]
+    fn example_theme_is_valid() {
+        let t = CustomTheme::parse("Pôr do sol", THEME_EXAMPLE);
+        assert_eq!(t.base, Some(Theme::LiquidGlass));
+        assert!(t.tint.is_some() && t.accent.is_some() && t.saturation.is_some());
+    }
 }

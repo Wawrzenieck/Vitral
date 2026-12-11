@@ -109,6 +109,8 @@ const HK_PREFERENCES: i32 = 7;
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
 const CMD_POS_BASE: usize = 3400;
+const CMD_THEME_BASE: usize = 3410;
+const CMD_THEME_FOLDER: usize = 3440;
 const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
@@ -2610,6 +2612,22 @@ impl App {
                 let _ = AppendMenuW(shape, check(self.island.notch), CMD_SHAPE_NOTCH, &crate::text::tw("Notch (colada no topo da tela)"));
                 let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, &crate::text::tw("Formato"));
             }
+            if let Ok(tm) = CreatePopupMenu() {
+                let cur = self.settings.get("tema").unwrap_or("vidro_liquido").to_string();
+                for (i, t) in crate::appearance::Theme::ALL.iter().enumerate() {
+                    let _ = AppendMenuW(tm, check(cur == t.key()), CMD_THEME_BASE + i, &crate::text::tw(t.label()));
+                }
+                let installed = crate::appearance::installed_themes();
+                if !installed.is_empty() {
+                    let _ = AppendMenuW(tm, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                for (i, n) in installed.iter().enumerate().take(20) {
+                    let _ = AppendMenuW(tm, check(cur == format!("pacote:{n}")), CMD_THEME_BASE + 10 + i, &windows_core::HSTRING::from(n.replace('&', "&&")));
+                }
+                let _ = AppendMenuW(tm, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(tm, MF_STRING, CMD_THEME_FOLDER, &crate::text::tw("Abrir a pasta dos temas…"));
+                let _ = AppendMenuW(menu, MF_POPUP, tm.0 as usize, &crate::text::tw("Tema"));
+            }
             if let Ok(place) = CreatePopupMenu() {
                 for (i, p) in island::Pos::ALL.iter().enumerate() {
                     let _ = AppendMenuW(place, check(*p == self.island.pos), CMD_POS_BASE + i, &crate::text::tw(p.label()));
@@ -2759,6 +2777,26 @@ impl App {
                 self.settings.set("abrir_com", if cmd == CMD_OPEN_CLICK { "clique" } else { "mouse" });
                 self.save_settings();
             }
+            c if (CMD_THEME_BASE..CMD_THEME_BASE + 30).contains(&c) => {
+                let k = c - CMD_THEME_BASE;
+                let key = if k < 10 {
+                    crate::appearance::Theme::ALL.get(k).map(|t| t.key().to_string())
+                } else {
+                    crate::appearance::installed_themes().get(k - 10).map(|n| format!("pacote:{n}"))
+                };
+                if let Some(key) = key {
+                    log::info!("tema: {key}");
+                    self.settings.set("tema", &key);
+                    self.save_settings();
+                    crate::appearance::refresh_look(&self.settings);
+                    self.redraw_everything();
+                    self.sync_preferences();
+                }
+            }
+            CMD_THEME_FOLDER => {
+                let dir = crate::appearance::ensure_theme_example();
+                crate::apps::launch(&dir.to_string_lossy());
+            }
             c if (CMD_POS_BASE..CMD_POS_BASE + island::Pos::ALL.len()).contains(&c) => {
                 self.set_island_pos(island::Pos::ALL[c - CMD_POS_BASE]);
             }
@@ -2808,6 +2846,7 @@ impl App {
             .and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "Escolher".into());
         let find_key = if self.search_key.is_empty() { "Sem atalho" } else { self.search_key };
+        let theme_name = crate::appearance::theme_name();
         let usage = format!("{:.0} MB", process_stats::memory().private_working_set as f64 / 1048576.0);
         let values = [
             (Action::Contrast, if flag("contraste_alto", false) { "Alto" } else { "Automático" }),
@@ -2866,7 +2905,7 @@ impl App {
                 Some("auto") => "Do Windows (automático)",
                 v => v.and_then(vitral_core::i18n::Lang::from_code).unwrap_or(vitral_core::i18n::Lang::Pt).native_name(),
             }),
-            (Action::Theme, crate::appearance::theme().label()),
+            (Action::Theme, theme_name.as_str()),
             (Action::Mode, match self.settings.get("modo") { Some("claro") => "Claro", Some("auto") => "Automático", _ => "Escuro" }),
             (Action::Accent, match self.settings.get("destaque") { Some("windows") => "Do Windows", Some("papel") => "Do papel de parede", _ => "Azul" }),
             (Action::Usage, usage.as_str()),
@@ -3157,9 +3196,12 @@ impl App {
             Theme | Mode | Accent => {
                 match action {
                     Theme => {
-                        let all = crate::appearance::Theme::ALL;
-                        let i = all.iter().position(|t| *t == crate::appearance::theme()).unwrap_or(0);
-                        self.settings.set("tema", all[(i + 1) % all.len()].key());
+                        // Temas do Vitral e depois os instalados na pasta de temas.
+                        let mut all: Vec<String> = crate::appearance::Theme::ALL.iter().map(|t| t.key().to_string()).collect();
+                        all.extend(crate::appearance::installed_themes().into_iter().map(|n| format!("pacote:{n}")));
+                        let cur = self.settings.get("tema").unwrap_or("vidro_liquido").to_string();
+                        let i = all.iter().position(|t| *t == cur).unwrap_or(0);
+                        self.settings.set("tema", &all[(i + 1) % all.len()]);
                     }
                     Mode => {
                         let next = match self.settings.get("modo") { Some("claro") => "auto", Some("auto") => "escuro", _ => "claro" };
