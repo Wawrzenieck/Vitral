@@ -81,20 +81,47 @@ fn home() -> Option<PathBuf> {
 /// Lê tudo o que dá agora (chamar fora da interface: mexe em arquivos e, se ligado, na rede).
 pub fn read_all(claude_online: bool, gemini_online: bool) -> Vec<Usage> {
     let h = home();
-    let mut v = Vec::new();
-    v.push(h.as_deref().map(codex).unwrap_or_else(|| Usage::empty("ChatGPT / Codex", Status::NotInstalled)));
-    v.push(match h.as_deref() {
-        Some(h) if h.join(".claude").is_dir() => claude(h, claude_online),
-        _ => Usage::empty("Claude", Status::NotInstalled),
+    // Claude (internet) e Antigravity (programa à parte) demoram alguns segundos cada: rodam ao
+    // mesmo tempo, para a primeira leitura não esperar a soma dos dois.
+    let (codex_u, claude_u, gemini_u) = std::thread::scope(|sc| {
+        let hc = h.clone();
+        let claude_t = std::thread::Builder::new().stack_size(256 * 1024).spawn_scoped(sc, move || {
+            let t = std::time::Instant::now();
+            let u = match hc.as_deref() {
+                Some(h) if h.join(".claude").is_dir() => claude(h, claude_online),
+                _ => Usage::empty("Claude", Status::NotInstalled),
+            };
+            if t.elapsed().as_secs() >= 5 {
+                log::info!("uso do Claude: leitura levou {} s", t.elapsed().as_secs());
+            }
+            u
+        });
+        let hg = h.clone();
+        let gemini = move || {
+            let t = std::time::Instant::now();
+            let installed = hg.as_deref().is_some_and(|h| h.join(".gemini").is_dir()) || agy_cli().is_some();
+            let v = if !installed {
+                vec![Usage::empty(GEMINI, Status::NotInstalled)]
+            } else if agy_cli().is_none() {
+                vec![Usage::empty(GEMINI, Status::Unsupported)]
+            } else {
+                antigravity(gemini_online)
+            };
+            if t.elapsed().as_secs() >= 5 {
+                log::info!("uso do Antigravity: leitura levou {} s", t.elapsed().as_secs());
+            }
+            v
+        };
+        let codex_u = h.as_deref().map(codex).unwrap_or_else(|| Usage::empty("ChatGPT / Codex", Status::NotInstalled));
+        let gemini_u = gemini();
+        let claude_u = match claude_t {
+            Ok(t) => t.join().unwrap_or_else(|_| Usage::empty("Claude", Status::Offline)),
+            Err(_) => Usage::empty("Claude", Status::Offline),
+        };
+        (codex_u, claude_u, gemini_u)
     });
-    let gemini = h.as_deref().is_some_and(|h| h.join(".gemini").is_dir()) || agy_cli().is_some();
-    if !gemini {
-        v.push(Usage::empty(GEMINI, Status::NotInstalled));
-    } else if agy_cli().is_none() {
-        v.push(Usage::empty(GEMINI, Status::Unsupported));
-    } else {
-        v.extend(antigravity(gemini_online));
-    }
+    let mut v = vec![codex_u, claude_u];
+    v.extend(gemini_u);
     v
 }
 
@@ -388,6 +415,7 @@ fn claude(home: &Path, online: bool) -> Usage {
     let u = if token.is_empty() {
         Usage::empty("Claude", Status::NoData)
     } else if expires > 0 && expires <= now {
+        renew_claude_login(now);
         keep_old(Status::Expired)
     } else {
         let auth = format!("Bearer {token}");
@@ -537,6 +565,24 @@ pub fn parse_agy(out: &str, now: i64) -> Option<Vec<Usage>> {
         }
     }
     Some([gem, others].into_iter().filter(|u| u.session.is_some() || u.week.is_some()).collect())
+}
+
+/// Login do Claude vencido: pede ao próprio Claude Code (`claude auth status`, escondido) que
+/// confira o login, o que o faz renovar sozinho. O Vitral não toca no login; no máximo uma vez a
+/// cada 30 min. O arquivo é relido 10 s depois (ver `claude`).
+fn renew_claude_login(now: i64) {
+    use std::sync::Mutex;
+    static LAST_TRY: Mutex<i64> = Mutex::new(0);
+    {
+        let mut t = LAST_TRY.lock().unwrap();
+        if now - *t < 30 * 60 {
+            return;
+        }
+        *t = now;
+    }
+    let Some(cli) = claude_cli() else { return };
+    let ok = run_hidden(&cli, &["auth", "status"], 40).is_some();
+    log::info!("uso do Claude: login vencido; pedi ao Claude Code para renová-lo ({})", if ok { "respondeu" } else { "não respondeu" });
 }
 
 /// O Claude Code de terminal (`claude`), se estiver instalado.
