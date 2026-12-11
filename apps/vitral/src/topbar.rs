@@ -845,12 +845,15 @@ impl TopBar {
                 *ai_apps.lock().unwrap() = Some(list);
                 true
             };
-            let changed = found_apps || {
+            // Guarda os números sempre (antes, na primeira leitura, a busca dos ícones pulava isso
+            // e a barra ficava só com "IAs" até a leitura seguinte).
+            let new_data = {
                 let mut g = ai.lock().unwrap();
                 let c = *g != v;
                 *g = v;
                 c
             };
+            let changed = found_apps || new_data;
             if changed {
                 unsafe {
                     let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PANEL_DATA, WPARAM(0), LPARAM(0));
@@ -2486,6 +2489,8 @@ impl TopBar {
                                 settings.set_bool("uso_gemini_online", true);
                                 log::info!("ias: consulta do Antigravity ligada pelo painel");
                             }
+                            // O uso do chat só aparece na página de uso do próprio ChatGPT.
+                            (2, _) => open_uri("https://chatgpt.com/#settings/Usage"),
                             (1, Some(Status::Unsupported)) => open_uri("https://antigravity.google/docs/getting-started"),
                             (1, _) => match aiusage::agy_cli() {
                                 Some(cli) => {
@@ -3095,7 +3100,9 @@ fn draw_ai(
         let i = keys.len() as u8;
         keys.push(g.key.clone());
         let n = g.metrics.len() as f32;
-        let card_h = 46.0 + n * 66.0;
+        // ChatGPT: mais uma linha para o chat, que a OpenAI só mostra no próprio ChatGPT.
+        let chat_row = g.key == "chatgpt";
+        let card_h = 46.0 + n * 66.0 + if chat_row { 50.0 } else { 0.0 };
         c.white(0.06);
         c.fill_round(sr(c, rect(pad, y, w, card_h)), c.s(12.0));
         let x = pad + 10.0;
@@ -3170,6 +3177,18 @@ fn draw_ai(
             text::draw(c.d2d, &c.fonts.small_icon, c.brush, if warn { "\u{E7BA}" } else { "\u{E916}" }, sr(c, rect(x, by + 29.0, 12.0, 16.0)));
             text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(&txt), sr(c, rect(x + 16.0, by + 28.0, iw - 16.0, 16.0)));
             sy += 66.0;
+        }
+        if chat_row {
+            c.white(0.07);
+            c.fill_round(sr(c, rect(x, sy - 6.0, iw, 1.0)), 0.0);
+            c.white(0.75);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr("Chat"), sr(c, rect(x, sy, iw - 130.0, 16.0)));
+            c.white(0.5);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr("A OpenAI só mostra no ChatGPT"), sr(c, rect(x, sy + 18.0, iw - 130.0, 16.0)));
+            let r = rect(x + iw - 122.0, sy + 2.0, 122.0, 28.0);
+            let id = PHit::AiConnect(2);
+            link(c, r, hover == Some(id), "Ver no ChatGPT");
+            hits.push((id, r));
         }
         y += card_h + 8.0;
     }

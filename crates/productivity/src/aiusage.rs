@@ -227,7 +227,9 @@ pub fn metrics(v: &[Usage], now: i64) -> Vec<Metric> {
     let mut m = Vec::new();
     for u in v.iter().filter(|u| u.status == Status::Ok) {
         let short = short_name(u.provider);
-        for (w, label, tag, k) in [(&u.session, "Sessão (5 h)", "5h", "sessao"), (&u.week, "Semana", "sem", "semana")] {
+        // ChatGPT: os dois limites que a OpenAI informa são os do Codex (o do chat só aparece no ChatGPT).
+        let (sl, wl) = if short == "ChatGPT" { ("Codex (5 h)", "Semanal") } else { ("Sessão (5 h)", "Semana") };
+        for (w, label, tag, k) in [(&u.session, sl, "5h", "sessao"), (&u.week, wl, "sem", "semana")] {
             if let Some(w) = w {
                 m.push(Metric {
                     key: format!("{}.{k}", short.to_lowercase()),

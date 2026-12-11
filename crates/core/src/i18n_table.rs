@@ -595,4 +595,9 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Entrar no Antigravity", "Sign in to Antigravity", "Entrar en Antigravity", "登录 Antigravity"),
     ("Antigravity (Claude e GPT)", "Antigravity (Claude and GPT)", "Antigravity (Claude y GPT)", "Antigravity（Claude 和 GPT）"),
     ("Consultar o uso do ChatGPT na hora (com o Codex CLI)", "Check ChatGPT usage live (with the Codex CLI)", "Consultar el uso de ChatGPT al momento (con Codex CLI)", "实时查询 ChatGPT 用量（通过 Codex CLI）"),
+    ("Codex (5 h)", "Codex (5 h)", "Codex (5 h)", "Codex（5 小时）"),
+    ("Semanal", "Weekly", "Semanal", "每周"),
+    ("Chat", "Chat", "Chat", "聊天"),
+    ("A OpenAI só mostra no ChatGPT", "OpenAI only shows it in ChatGPT", "OpenAI solo lo muestra en ChatGPT", "OpenAI 只在 ChatGPT 中显示"),
+    ("Ver no ChatGPT", "See in ChatGPT", "Ver en ChatGPT", "在 ChatGPT 中查看"),
 ];
