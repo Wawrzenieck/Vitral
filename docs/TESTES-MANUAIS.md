@@ -1,6 +1,7 @@
 # Testes manuais (para o Thiago)
 
-Marque cada item depois de testar. Se algo der errado, mande o arquivo mais novo de
+Os itens marcados com "Claude conferiu" já foram testados com o mouse no seu PC (Windows 10);
+vale repetir se quiser. Marque cada item depois de testar. Se algo der errado, mande o arquivo mais novo de
 `%APPDATA%\Vitral\logs` e diga o que fez.
 
 Abrir o Vitral:
@@ -12,9 +13,11 @@ Abrir o Vitral:
 ## Dock
 - [ ] Arraste um atalho da área de trabalho e solte num espaço vazio do dock: ele fica fixado.
 - [ ] Arraste um arquivo de texto e solte em cima do Bloco de Notas no dock: o arquivo abre nele.
-- [ ] Botão direito no dock → "Novo grupo de apps". Solte 2 ou 3 atalhos em cima do grupo.
-      Clique no grupo: aparecem os apps; escolha um e ele abre.
-- [ ] Botão direito num app fixado (inclusive um app da Loja) → "Adicionar a um grupo" → o grupo: ele aparece na lista do grupo.
+- [x] Botão direito no dock → "Novo grupo de apps". Solte 2 ou 3 atalhos em cima do grupo.
+      Clique no grupo: aparecem os apps; escolha um e ele abre. *(Claude conferiu em 11/12)*
+- [x] Com o dock escondido (janela por cima), arraste um arquivo até a borda de baixo da tela:
+      o dock aparece e dá para soltar o arquivo num ícone ou grupo. *(Claude conferiu em 11/12)*
+- [x] Botão direito num app fixado (inclusive um app da Loja) → "Adicionar a um grupo" → o grupo: ele aparece na lista do grupo. *(Claude conferiu em 11/12)*
 - [ ] Fixe uma pasta (botão direito → "Fixar uma pasta…"). Solte um arquivo em cima dela:
       o arquivo é copiado para a pasta (Ctrl+Z no Explorador desfaz).
 - [ ] Botão direito → "Posição na tela": troque a borda (esquerda, direita, em cima) e volte para embaixo.
@@ -26,22 +29,22 @@ Abrir o Vitral:
 - [ ] Badges: com o WhatsApp ou o Telegram aberto e uma mensagem nova, aparece o número no ícone.
 
 ## Barra superior
-- [ ] Com 2 idiomas de teclado, aparece "ENG BR" (ou parecido) ao lado do relógio; o clique abre a lista
-      dos idiomas. Escolha outro e digite algo no Bloco de Notas para conferir.
+- [x] Com 2 idiomas de teclado, aparece "ENG BR" (ou parecido) ao lado do relógio; o clique abre a lista
+      dos idiomas. Escolha outro e digite algo no Bloco de Notas para conferir. *(Claude conferiu em 11/12)*
 - [ ] Botão direito na barra → "Mostrar uso de CPU, memória e rede": aparecem CPU, RAM, ↓ e ↑.
       Baixe algo e veja a velocidade subir.
-- [ ] Clique na lupa (canto esquerdo): abre o Iniciar do Vitral. Botão direito na lupa: menu do sistema.
-- [ ] Clique no Wi-Fi: só conexões (Wi-Fi, Bluetooth, Projetar, Modo avião, Ponto de acesso, VPN).
-      Clique no som: só som. Clique na bateria: bateria e brilho.
+- [x] Clique na lupa (canto esquerdo): abre o Iniciar do Vitral. Botão direito na lupa: menu do sistema. *(Claude conferiu em 11/12)*
+- [x] Clique no Wi-Fi: só conexões (Wi-Fi, Bluetooth, Projetar, Modo avião, Ponto de acesso, VPN).
+      Clique no som: só som. Clique na bateria: bateria e brilho. *(Claude conferiu em 11/12)*
 - [ ] O "</> 2" dos servidores locais não aparece mais. Botão direito na barra →
       "Mostrar servidores locais (localhost)" traz de volta; desligue de novo.
 - [ ] Clique no Wi-Fi → botão Bluetooth. Se o Windows deixar, ele desliga de verdade (fica cinza e
       continua cinza). Se o Windows bloquear, aparece "Bloqueado pelo Windows" e abre a página de Bluetooth
       das Configurações.
-- [ ] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
+- [x] Do lado esquerdo da barra aparecem as IAs, o foco e o clima; à direita, a bandeja inteira (sem "Mais").
       Clique no clima e nas IAs: o painel abre alinhado à esquerda, embaixo do botão.
-      Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo.
-- [ ] Clique em "IAs": cartões com o selo de cada IA, a porcentagem e a barra. O alfinete fixa na barra, o X oculta.
+      Botão direito na barra → "Informações do lado esquerdo": tudo volta para a direita; ligue de novo. *(Claude conferiu em 11/12)*
+- [x] Clique em "IAs": cartões com o selo de cada IA, a porcentagem e a barra. O alfinete fixa na barra, o X oculta. *(Claude conferiu em 11/12)*
 
 ## Ilha
 - [ ] Notificações só na ilha: peça a alguém uma mensagem no WhatsApp (ou outro app). O balão do Windows
