@@ -544,7 +544,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Abrir a pasta dos temas…", "Open the themes folder…", "Abrir la carpeta de temas…", "打开主题文件夹…"),
     ("Monitor {}", "Monitor {}", "Monitor {}", "显示器 {}"),
     ("Teclado: {}", "Keyboard: {}", "Teclado: {}", "键盘：{}"),
-    ("Atualizado para a versão {}", "Updated to version {}", "Actualizado a la versión {}", "已更新到版本 {}"),
+    ("Nova versão {}", "New version {}", "Nueva versión {}", "新版本 {}"),
     ("Pausar na bateria", "Pause on battery", "Pausar con batería", "使用电池时暂停"),
     ("Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria.", "When unplugged, the video and Aurora stay still to save battery.", "Sin cargador, el video y la Aurora quedan quietos para ahorrar batería.", "未接电源时，视频和极光保持静止以节省电量。"),
     ("Novo grupo de apps", "New app group", "Nuevo grupo de apps", "新建应用组"),

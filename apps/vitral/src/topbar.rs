@@ -1173,16 +1173,17 @@ impl TopBar {
             }
             // CPU e memória.
             if let Some((cpu, mem, speed)) = stats {
-                let sw = if speed.is_some() { 262.0 } else { 118.0 };
-                if x - sw < floor { overflow.push(Hit::Stats); } else {
-                let r = rect(x - sw, 3.0, sw, bh - 6.0);
-                hl(c, r, Hit::Stats);
-                c.white(0.8);
                 let mut t = format!("CPU {:>2.0}%   RAM {}%", cpu.unwrap_or(0.0), mem.unwrap_or(0));
                 if let Some(sp) = &speed {
                     t.push_str("   ");
                     t.push_str(sp);
                 }
+                // Largura do texto, arredondada para não ficar mudando a cada número.
+                let sw = ((measure(&c.fonts.small, &t) + 14.0) / 20.0).ceil() * 20.0;
+                if x - sw < floor { overflow.push(Hit::Stats); } else {
+                let r = rect(x - sw, 3.0, sw, bh - 6.0);
+                hl(c, r, Hit::Stats);
+                c.white(0.8);
                 text::draw(c.d2d, &c.fonts.small, c.brush, &t, sr(c, rect(r.left + 6.0, 0.0, sw - 6.0, bh)));
                 hits.push((Hit::Stats, r));
                 x -= sw + 4.0;

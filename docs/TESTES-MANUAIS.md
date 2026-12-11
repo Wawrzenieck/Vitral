@@ -42,7 +42,7 @@ Abrir o Vitral:
       (Para não pausar, desligue "Pausar na bateria".)
 
 ## Aviso de atualização
-- [ ] Na próxima versão instalada pela Loja ou pelo winget, a ilha mostra "Atualizado para a versão …".
+- [ ] Na próxima versão instalada pela Loja ou pelo winget, a ilha mostra "Nova versão …".
 
 ## Pacote (opcional, precisa do Modo de desenvolvedor, que já está ligado)
 

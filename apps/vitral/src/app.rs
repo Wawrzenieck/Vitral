@@ -592,7 +592,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             if prev.as_deref() != Some(now_v) {
                 if let Some(p) = prev {
                     log::info!("Vitral atualizado: {p} → {now_v}");
-                    let text = crate::text::trf("Atualizado para a versão {}", now_v);
+                    let text = crate::text::trf("Nova versão {}", now_v);
                     app.island.show_popup(Popup::Agent { name: "Vitral".into(), working: false, text }, Instant::now());
                 }
                 app.settings.set("versao", now_v);
