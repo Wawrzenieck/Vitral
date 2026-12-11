@@ -134,3 +134,9 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Escolher Français, Italiano, Русский e 日本語: dock, barra, ilha, menus e datas mudam na hora.
 - [ ] Instalação nova (sem "idioma" no config.ini): abre no idioma do Windows; Windows num idioma que o Vitral não tem abre em inglês.
 - [ ] Testar sem mudar a configuração: `target\release\vitral.exe --idioma ja`.
+
+## Clima ao lado da data e hora
+- [ ] O ícone do clima fica colado na data e hora, na mesma cápsula da barra.
+- [ ] Clicar no clima abre um painel só de clima: agora, máxima/mínima, chance de chuva e os próximos dias.
+- [ ] Engrenagem do painel: troca a cidade e liga/desliga o clima, sem mexer no link da agenda.
+- [ ] Clicar na data e hora abre o calendário e a agenda, sem o clima repetido.

@@ -2599,7 +2599,7 @@ impl App {
                 self.island.agents_shown = 4;
                 self.island.agents_panel = true;
             }
-            "barra-controles" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
+            "barra-controles" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-clima" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
                 let (kind, tab) = match what {
                     "barra-controles" => (topbar::PanelKind::Net, 0),
                     "barra-som" => (topbar::PanelKind::Sound, 0),
@@ -2607,6 +2607,7 @@ impl App {
                     "barra-ias" => (topbar::PanelKind::Ai, 0),
                     "barra-calendario" => (topbar::PanelKind::Calendar, 0),
                     "barra-agenda" => (topbar::PanelKind::Calendar, 1),
+                    "barra-clima" => (topbar::PanelKind::Weather, 0),
                     "barra-foco" => (topbar::PanelKind::Focus, 0),
                     "barra-tarefas" => (topbar::PanelKind::Focus, 1),
                     "barra-notas" => (topbar::PanelKind::Focus, 2),

@@ -632,4 +632,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("App do Google no centro da tela", "Google app in the center of the screen", "App de Google en el centro de la pantalla", "Google 应用位于屏幕中央"),
     ("Instalar o app do Google…", "Install the Google app…", "Instalar el app de Google…", "安装 Google 应用…"),
     ("Não instalado", "Not installed", "No instalado", "未安装"),
+    ("Clima", "Weather", "Clima", "天气"),
+    ("Próximos dias", "Next days", "Próximos días", "未来几天"),
+    ("Dados do Open-Meteo.com", "Data from Open-Meteo.com", "Datos de Open-Meteo.com", "数据来自 Open-Meteo.com"),
 ];

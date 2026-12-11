@@ -612,4 +612,7 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("App do Google no centro da tela", "App Google au centre de l’écran", "App Google al centro dello schermo", "Приложение Google в центре экрана", "Google アプリを画面中央に"),
     ("Instalar o app do Google…", "Installer l’app Google…", "Installa l’app Google…", "Установить приложение Google…", "Google アプリをインストール…"),
     ("Não instalado", "Non installée", "Non installata", "Не установлено", "未インストール"),
+    ("Clima", "Météo", "Meteo", "Погода", "天気"),
+    ("Próximos dias", "Prochains jours", "Prossimi giorni", "Ближайшие дни", "この先の天気"),
+    ("Dados do Open-Meteo.com", "Données d’Open-Meteo.com", "Dati di Open-Meteo.com", "Данные Open-Meteo.com", "データ: Open-Meteo.com"),
 ];

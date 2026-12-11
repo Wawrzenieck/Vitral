@@ -109,6 +109,8 @@ pub enum PanelKind {
     Calendar,
     /// Pomodoro, tarefas, notas e lembretes.
     Focus,
+    /// Só o clima: agora, hoje e os próximos dias.
+    Weather,
 }
 
 #[derive(Default)]
@@ -148,6 +150,8 @@ pub(crate) enum PHit {
     SetupSave,
     SetupCancel,
     WeatherToggle,
+    /// Cidade e liga/desliga do clima (no painel do clima).
+    WeatherSetup,
     Tab(u8),
     PomoStart,
     PomoSkip,
@@ -696,7 +700,7 @@ impl TopBar {
                 self.dirty = true;
             }
         }
-        if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Calendar) {
+        if self.panel.as_ref().is_some_and(|p| matches!(p.kind, PanelKind::Calendar | PanelKind::Weather)) {
             // Virou o dia com o calendário aberto.
             if let Some(p) = &mut self.panel {
                 p.dirty = true;
@@ -1081,9 +1085,6 @@ impl TopBar {
                 info.push(Info::Stats);
             }
             info.push(Info::Focus);
-            if weather.is_some() {
-                info.push(Info::Weather);
-            }
             if dev_n > 0 {
                 info.push(Info::Dev);
             }
@@ -1096,9 +1097,6 @@ impl TopBar {
                 info.push(Info::Dev);
             }
             info.push(Info::Focus);
-            if weather.is_some() {
-                info.push(Info::Weather);
-            }
         }
         let info_w = |it: &Info| -> f32 {
             match it {
@@ -1279,9 +1277,18 @@ impl TopBar {
             c.white(0.95);
             text::draw(c.d2d, &c.fonts.body_right, c.brush, &clock, sr(c, rect(r.left, 0.0, cw - 8.0, bh)));
             hits.push((Hit::Clock, r));
+            // Clima colado na data e hora (mesma cápsula).
+            let mut wx = right - cw - 2.0;
+            if weather.is_some() {
+                let ww = info_w(&Info::Weather);
+                let r = rect(wx - ww, 3.0, ww, bh - 6.0);
+                draw_info(c, Info::Weather, r);
+                hits.push((Hit::Weather, r));
+                wx -= ww + 2.0;
+            }
             // Ícones soltos: um respiro entre os grupos (cada um vira uma cápsula).
             let gap = if floating { 18.0 } else { 0.0 };
-            let mut x = right - cw - 4.0 - gap;
+            let mut x = wx - 2.0 - gap;
             // A faixa lateral deixa espaço para o menu, mesmo com todos os controles ligados.
             let floor = right_edge + 49.0;
             if let Some((label, _)) = &lang {
@@ -1517,6 +1524,7 @@ impl TopBar {
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (320.0, 570.0),
             PanelKind::Focus => (360.0, 476.0),
+            PanelKind::Weather => (340.0, 380.0),
         };
         let m = sys::monitor_info(self.hmon).rcMonitor;
         let ax = self.win.rect.left as f32 + anchor.right * s;
@@ -1553,7 +1561,7 @@ impl TopBar {
                 TextEdit::new("Escreva sua nota…", true),
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
-            PanelKind::Calendar => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
+            PanelKind::Calendar | PanelKind::Weather => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
             PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Vec::new(),
         };
         self.panel = Some(Panel {
@@ -1642,9 +1650,14 @@ impl TopBar {
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
                 let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
-                let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit };
+                let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit, weather_only: false };
                 prodpanel::draw_cal_extra(c, &dw, pw, y, &mut hits, hover, &v, edits);
             }
+            PanelKind::Weather if *setup => {
+                let v = CalView { prod, day: today, setup: true, weather_on, focus_edit: *focus_edit, weather_only: true };
+                ch = prodpanel::draw_cal_extra(c, &dw, pw, 4.0, &mut hits, hover, &v, edits);
+            }
+            PanelKind::Weather => ch = prodpanel::draw_weather(c, pw, &mut hits, hover, prod),
             PanelKind::Focus => {
                 if let Some(pr) = prod {
                     let v = FocusView { tab: *tab, prod: pr, note_open: *note_open, hint: hint.as_deref(), scroll: *scroll, now, focus_edit: *focus_edit };
@@ -1655,7 +1668,7 @@ impl TopBar {
         *phits = hits;
         *content_h = ch;
         *dirty = false;
-        if matches!(kind, PanelKind::Ai | PanelKind::Net | PanelKind::Sound | PanelKind::Power) && ch > 0.0 && (ch - ph).abs() > 2.0 {
+        if matches!(kind, PanelKind::Ai | PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Weather) && ch > 0.0 && (ch - ph).abs() > 2.0 {
             // O conteúdo mudou de tamanho: ajusta a janela e redesenha.
             let m = sys::monitor_info(self.hmon).rcMonitor;
             let mut rc = win.rect;
@@ -1770,9 +1783,14 @@ impl TopBar {
                 self.check_desks();
             }
         }
-        Hit::Clock | Hit::Weather => {
+        Hit::Clock => {
             if let Some(g) = gpu {
                 let _ = self.open_panel(g, PanelKind::Calendar, r);
+            }
+        }
+        Hit::Weather => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Weather, r);
             }
         }
         Hit::Focus => {
@@ -1828,7 +1846,7 @@ impl TopBar {
                     Hit::Volume => Some("Volume".into()),
                     Hit::Battery => Some("Bateria".into()),
                     Hit::Lang => self.lang.as_ref().map(|(l, _)| crate::text::trf("Teclado: {}", l)),
-                    Hit::Weather => Some("Clima e calendário".into()),
+                    Hit::Weather => Some("Clima".into()),
                     Hit::Focus => Some("Foco e produtividade".into()),
                     Hit::Dev => Some("Servidores de desenvolvimento".into()),
                     Hit::Ai => Some("Uso das IAs".into()),
@@ -2597,6 +2615,14 @@ impl TopBar {
                         }
                         p.focus_edit = Some(prodpanel::F_ICS);
                     }
+                    Some(PHit::WeatherSetup) => {
+                        p.setup = true;
+                        if p.edits.len() >= 2 {
+                            p.edits[prodpanel::F_ICS].set(settings.get("agenda_ics").unwrap_or(""));
+                            p.edits[prodpanel::F_CITY].set(settings.get("clima_cidade").unwrap_or(""));
+                        }
+                        p.focus_edit = Some(prodpanel::F_CITY);
+                    }
                     Some(PHit::SetupSave) => req = submit(p, prodpanel::F_ICS, prod.as_deref_mut(), settings, &mut self.weather_on),
                     Some(PHit::SetupCancel) => {
                         p.setup = false;
@@ -2711,8 +2737,8 @@ fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D
     let group = |h: &Hit| match h {
         Hit::Start | Hit::Desktop | Hit::Settings | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
-        Hit::Clock => 3,
-        Hit::Weather | Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,
+        Hit::Clock | Hit::Weather => 3,
+        Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,
         _ => 2,
     };
     let mut boxes: [Option<(f32, f32)>; 5] = [None; 5];
@@ -2771,7 +2797,7 @@ fn close_note(p: &mut Panel, pr: &mut Prod) {
 /// Enter numa caixa de texto (ou o botão ao lado dela).
 fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Settings, weather_on: &mut bool) -> Request {
     match p.kind {
-        PanelKind::Calendar => {
+        PanelKind::Calendar | PanelKind::Weather => {
             let ics = p.edits[prodpanel::F_ICS].text.trim().to_string();
             let city = p.edits[prodpanel::F_CITY].text.trim().to_string();
             if city != settings.get("clima_cidade").unwrap_or("").trim() {
@@ -2780,7 +2806,9 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                     settings.set(k, "");
                 }
             }
-            settings.set("agenda_ics", &ics);
+            if p.kind == PanelKind::Calendar {
+                settings.set("agenda_ics", &ics);
+            }
             settings.set("clima_cidade", &city);
             settings.set_bool("clima", *weather_on);
             let _ = settings.save();

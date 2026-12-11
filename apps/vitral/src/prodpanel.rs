@@ -466,6 +466,8 @@ pub struct CalView<'a> {
     pub setup: bool,
     pub weather_on: bool,
     pub focus_edit: Option<usize>,
+    /// Só a parte do clima (configuração aberta pelo painel do clima).
+    pub weather_only: bool,
 }
 
 /// Dias do mês (dias desde 1970) que têm algum compromisso.
@@ -493,17 +495,20 @@ fn day_title(day: i64, today: i64) -> String {
     }
 }
 
-/// Parte de baixo do calendário, a partir de `y`.
+/// Parte de baixo do calendário, a partir de `y`. Devolve até onde desenhou.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &CalView, edits: &mut [TextEdit]) {
+pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &CalView, edits: &mut [TextEdit]) -> f32 {
     let pad = 14.0;
-    c.white(0.12);
-    c.fill_round(sr(c, rect(pad, y, pw - pad * 2.0, 1.0)), 0.0);
+    if !v.weather_only {
+        c.white(0.12);
+        c.fill_round(sr(c, rect(pad, y, pw - pad * 2.0, 1.0)), 0.0);
+    }
     let mut y = y + 10.0;
     if v.setup {
         c.white(0.95);
-        text::draw(c.d2d, &c.fonts.title, c.brush, "Agenda e clima", sr(c, rect(pad, y, pw, 22.0)));
+        text::draw(c.d2d, &c.fonts.title, c.brush, if v.weather_only { "Clima" } else { "Agenda e clima" }, sr(c, rect(pad, y, pw, 22.0)));
         y += 28.0;
+        if !v.weather_only {
         c.white(0.7);
         text::draw(c.d2d, &c.fonts.small, c.brush, "Link da agenda (formato iCal / ICS)", sr(c, rect(pad, y, pw, 16.0)));
         y += 18.0;
@@ -517,6 +522,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
             y += 16.0;
         }
         y += 8.0;
+        }
         c.white(0.7);
         text::draw(c.d2d, &c.fonts.small, c.brush, "Cidade do clima (vazio = localização do Windows)", sr(c, rect(pad, y, pw, 16.0)));
         y += 18.0;
@@ -553,51 +559,9 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         y += 42.0;
         c.white(0.4);
         text::draw(c.d2d, &c.fonts.small, c.brush, "O Vitral só usa a internet para clima, agenda e letras.", sr(c, rect(pad, y, pw - pad * 2.0, 16.0)));
-        return;
+        return y + 16.0 + pad;
     }
     let today = now_min().div_euclid(1440);
-    // Clima.
-    if v.weather_on {
-        let shared = v.prod.map(|p| p.shared.lock().unwrap());
-        match shared.as_ref().and_then(|s| s.weather.clone().map(|w| (w, s.place.clone()))) {
-            Some((w, place)) => {
-                draw_sky(c, pad + 22.0, y + 24.0, 34.0, weather::sky(w.code), w.is_day);
-                c.white(0.97);
-                text::draw(c.d2d, &c.fonts.clock, c.brush, &format!("{:.0}°", w.temp), sr(c, rect(pad + 48.0, y, 70.0, 34.0)));
-                // Próximos dias (à direita); o texto da esquerda para antes deles.
-                let cols: Vec<_> = w.days.iter().filter(|d| d.day > today).take(4).collect();
-                let cw = 36.0;
-                let mut x = pw - pad - cw * cols.len() as f32;
-                let tw = (x - (pad + 48.0) - 6.0).max(40.0);
-                c.white(0.65);
-                text::draw(c.d2d, &c.fonts.small, c.brush, weather::describe(w.code), sr(c, rect(pad + 48.0, y + 32.0, tw, 16.0)));
-                c.white(0.45);
-                text::draw(c.d2d, &c.fonts.small, c.brush, &place, sr(c, rect(pad + 48.0, y + 47.0, tw, 16.0)));
-                for d in cols {
-                    c.white(0.6);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, vitral_core::i18n::weekday_short(time::weekday(d.day) as usize).trim_end_matches('.'), sr(c, rect(x, y, cw, 14.0)));
-                    draw_sky(c, x + cw * 0.5, y + 24.0, 16.0, weather::sky(d.code), true);
-                    c.white(0.92);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.max), sr(c, rect(x, y + 36.0, cw, 15.0)));
-                    c.white(0.5);
-                    text::draw(c.d2d, &c.fonts.body_center, c.brush, &format!("{:.0}°", d.min), sr(c, rect(x, y + 51.0, cw, 15.0)));
-                    x += cw;
-                }
-            }
-            None => {
-                let msg = shared.as_ref().and_then(|s| s.weather_err.clone()).map(|e| format!("Clima: {e}")).unwrap_or_else(|| "Clima: buscando…".into());
-                let r = rect(pad, y + 8.0, pw - pad * 2.0, 40.0);
-                hover_bg(c, r, hover == Some(PHit::AgendaSetup), 8.0);
-                c.white(0.6);
-                text::draw(c.d2d, &c.fonts.body, c.brush, &msg, sr(c, rect(pad + 8.0, y + 8.0, pw - pad * 2.0 - 16.0, 40.0)));
-                hits.push((PHit::AgendaSetup, r));
-            }
-        }
-        y += 70.0;
-        c.white(0.12);
-        c.fill_round(sr(c, rect(pad, y, pw - pad * 2.0, 1.0)), 0.0);
-        y += 8.0;
-    }
     // Agenda do dia escolhido (engrenagem: configurar agenda e clima).
     c.white(0.9);
     text::draw(c.d2d, &c.fonts.title, c.brush, &day_title(v.day, today), sr(c, rect(pad, y, pw - pad * 2.0 - 34.0, 22.0)));
@@ -616,7 +580,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         let r = rect(pad, y, pw - pad * 2.0, 30.0);
         link(c, r, hover == Some(PHit::AgendaSetup), "Conectar sua agenda (Todoist, Google, Outlook…)");
         hits.push((PHit::AgendaSetup, r));
-        return;
+        return y + 30.0;
     }
     if let Some(e) = err.filter(|_| events.is_empty()) {
         c.color(1.0, 0.7, 0.4, 0.9);
@@ -647,5 +611,113 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
     if events.len() > shown {
         c.white(0.45);
         text::draw(c.d2d, &c.fonts.small, c.brush, &format!("+ {} compromissos", events.len() - shown), sr(c, rect(pad + 72.0, y, pw, 18.0)));
+        y += 18.0;
     }
+    y
+}
+
+// ---------- clima ----------
+
+fn day_name(day: i64, today: i64) -> String {
+    match day - today {
+        0 => "Hoje".into(),
+        1 => "Amanhã".into(),
+        _ => {
+            // "domingo" → "Domingo", como "Hoje" e "Amanhã" na mesma lista.
+            let name = vitral_core::i18n::weekday(time::weekday(day) as usize);
+            let mut ch = name.chars();
+            ch.next().map(|f| f.to_uppercase().chain(ch).collect()).unwrap_or_default()
+        }
+    }
+}
+
+/// Painel do clima: agora, hoje e os próximos dias. Devolve a altura usada.
+pub fn draw_weather(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, prod: Option<&Prod>) -> f32 {
+    let pad = 14.0;
+    let today = now_min().div_euclid(1440);
+    let mut y = pad;
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, "Clima", sr(c, rect(pad, y, pw - pad * 2.0 - 34.0, 22.0)));
+    // Engrenagem: cidade e liga/desliga.
+    let gear = rect(pw - pad - 28.0, y - 3.0, 28.0, 28.0);
+    hover_bg(c, gear, hover == Some(PHit::WeatherSetup), 8.0);
+    c.white(0.7);
+    text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::SETTINGS, sr(c, gear));
+    hits.push((PHit::WeatherSetup, gear));
+    y += 30.0;
+    let (data, err) = match prod.map(|p| p.shared.lock().unwrap()) {
+        Some(s) => (s.weather.clone().map(|w| (w, s.place.clone())), s.weather_err.clone()),
+        None => (None, None),
+    };
+    let Some((w, place)) = data else {
+        let msg = err.map(|e| format!("Clima: {e}")).unwrap_or_else(|| "Clima: buscando…".into());
+        let r = rect(pad, y, pw - pad * 2.0, 40.0);
+        hover_bg(c, r, hover == Some(PHit::WeatherSetup), 8.0);
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &msg, sr(c, rect(pad + 8.0, y, pw - pad * 2.0 - 16.0, 40.0)));
+        hits.push((PHit::WeatherSetup, r));
+        return y + 40.0 + pad;
+    };
+    // Agora: céu grande, temperatura, descrição e lugar.
+    draw_sky(c, pad + 30.0, y + 30.0, 50.0, weather::sky(w.code), w.is_day);
+    c.white(0.97);
+    text::draw(c.d2d, &c.fonts.big, c.brush, &format!("{:.0}°", w.temp), sr(c, rect(pad + 66.0, y, 110.0, 50.0)));
+    let now_day = w.days.iter().find(|d| d.day == today);
+    if let Some(d) = now_day {
+        // Máxima e mínima de hoje, à direita.
+        c.white(0.9);
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("↑ {:.0}°   ↓ {:.0}°", d.max, d.min), sr(c, rect(pw - pad - 140.0, y + 6.0, 140.0, 20.0)));
+        if let Some(rain) = d.rain {
+            c.color(0.55, 0.78, 1.0, 0.95);
+            text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("☂ {rain}%"), sr(c, rect(pw - pad - 140.0, y + 28.0, 140.0, 20.0)));
+        }
+    }
+    y += 54.0;
+    c.white(0.85);
+    text::draw(c.d2d, &c.fonts.body, c.brush, weather::describe(w.code), sr(c, rect(pad, y, pw - pad * 2.0, 20.0)));
+    y += 20.0;
+    if !place.is_empty() {
+        c.white(0.5);
+        text::draw(c.d2d, &c.fonts.small, c.brush, &place, sr(c, rect(pad, y, pw - pad * 2.0, 16.0)));
+        y += 18.0;
+    }
+    y += 8.0;
+    c.white(0.12);
+    c.fill_round(sr(c, rect(pad, y, pw - pad * 2.0, 1.0)), 0.0);
+    y += 10.0;
+    c.white(0.5);
+    text::draw(c.d2d, &c.fonts.small, c.brush, "Próximos dias", sr(c, rect(pad, y, pw - pad * 2.0, 16.0)));
+    y += 20.0;
+    // Dias: nome, céu, chance de chuva e faixa da mínima à máxima.
+    let days: Vec<_> = w.days.iter().filter(|d| d.day >= today).take(5).collect();
+    let lo = days.iter().map(|d| d.min).fold(f32::MAX, f32::min);
+    let hi = days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
+    let span = (hi - lo).max(1.0);
+    let (bx0, bx1) = (pad + 196.0, pw - pad - 40.0);
+    for d in days {
+        let rh = 34.0;
+        let cy = y + rh * 0.5;
+        c.white(0.92);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &day_name(d.day, today), sr(c, rect(pad, y, 104.0, rh)));
+        draw_sky(c, pad + 118.0, cy, 18.0, weather::sky(d.code), true);
+        if let Some(rain) = d.rain.filter(|r| *r >= 10) {
+            c.color(0.55, 0.78, 1.0, 0.95);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &format!("{rain}%"), sr(c, rect(pad + 132.0, y, 40.0, rh)));
+        }
+        c.white(0.55);
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}°", d.min), sr(c, rect(bx0 - 40.0, y, 34.0, rh)));
+        c.white(0.1);
+        c.fill_round(sr(c, rect(bx0, cy - 2.0, bx1 - bx0, 4.0)), c.s(2.0));
+        let a = bx0 + (d.min - lo) / span * (bx1 - bx0);
+        let b = bx0 + (d.max - lo) / span * (bx1 - bx0);
+        c.color(1.0, 0.72, 0.32, 0.95);
+        c.fill_round(sr(c, rect(a, cy - 2.0, (b - a).max(4.0), 4.0)), c.s(2.0));
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{:.0}°", d.max), sr(c, rect(bx1 + 6.0, y, 36.0, rh)));
+        y += rh;
+    }
+    y += 8.0;
+    c.white(0.35);
+    text::draw(c.d2d, &c.fonts.small, c.brush, "Dados do Open-Meteo.com", sr(c, rect(pad, y, pw - pad * 2.0, 16.0)));
+    y + 16.0 + pad
 }

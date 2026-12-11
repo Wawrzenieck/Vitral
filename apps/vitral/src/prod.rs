@@ -327,7 +327,7 @@ impl Prod {
             temp: 27.0,
             code: 2,
             is_day: true,
-            days: (1..5).map(|k| weather::Day { day: today + k, code: [1, 3, 61, 95][k as usize - 1], max: 29.0 - k as f32, min: 18.0 + k as f32 * 0.5, rain: None }).collect(),
+            days: (0..5).map(|k| weather::Day { day: today + k, code: [1, 1, 3, 61, 95][k as usize], max: 29.0 - k as f32, min: 18.0 + k as f32 * 0.5, rain: [None, Some(5), Some(20), Some(70), Some(90)][k as usize] }).collect(),
         });
         sh.place = "Curitiba, Paraná".into();
         let ics = format!(
