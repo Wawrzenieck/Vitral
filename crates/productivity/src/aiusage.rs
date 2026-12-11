@@ -522,10 +522,13 @@ pub fn parse_agy(out: &str, now: i64) -> Option<Vec<Usage>> {
         let target = if name.contains("gemini") { &mut gem } else { &mut others };
         for b in g.get("buckets").map(|b| b.arr()).unwrap_or(&[]) {
             let Some(left) = b.get("remaining_fraction").and_then(|f| f.num()) else { continue };
-            let resets_at = b.get("reset_time").and_then(|t| t.str()).and_then(parse_iso).unwrap_or(0);
             let window = format!("{} {}", b.get("window").and_then(|w| w.str()).unwrap_or(""), b.get("id").and_then(|w| w.str()).unwrap_or("")).to_lowercase();
             let week = window.contains("week");
-            let w = Window { used: ((1.0 - left.clamp(0.0, 1.0)) * 100.0) as f32, resets_at, minutes: if week { 10080 } else { 300 } };
+            let minutes: u32 = if week { 10080 } else { 300 };
+            // Sem hora de renovar: limite ainda não usado (0%). Se já houver gasto, conta a janela
+            // inteira a partir de agora, para não mostrar 0% por engano.
+            let resets_at = b.get("reset_time").and_then(|t| t.str()).and_then(parse_iso).unwrap_or(if left >= 1.0 { 0 } else { now + minutes as i64 * 60 });
+            let w = Window { used: ((1.0 - left.clamp(0.0, 1.0)) * 100.0) as f32, resets_at, minutes };
             let slot = if week { &mut target.week } else { &mut target.session };
             // Mais de um modelo no mesmo grupo: vale o mais gasto.
             if slot.as_ref().is_none_or(|o| o.used < w.used) {
@@ -711,6 +714,11 @@ mod tests {
         assert!(v[1].session.is_none());
         assert_eq!(short_name(AG_OTHERS), "Antigravity");
         assert!(parse_agy(r#"{"status":"ERROR"}"#, 5).is_none());
+        let used = r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.6,"reset_time":""}]}]}}}"#;
+        let v = parse_agy(used, 100).unwrap();
+        let s = v[0].session.as_ref().unwrap();
+        assert_eq!(s.resets_at, 100 + 300 * 60);
+        assert!((s.used - 40.0).abs() < 0.01);
     }
 
     #[test]
