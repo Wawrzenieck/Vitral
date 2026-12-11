@@ -30,7 +30,7 @@ pub struct Fonts {
     pub big: IDWriteTextFormat,
 }
 
-fn format(
+pub(crate) fn format(
     f: &IDWriteFactory,
     family: PCWSTR,
     weight: DWRITE_FONT_WEIGHT,

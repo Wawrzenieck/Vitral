@@ -1,25 +1,45 @@
-//! Configurações nativas. A janela manda comandos para o mesmo controlador dos menus.
+﻿//! Configurações nativas, no mesmo vidro do resto do Vitral (janela de vidro + Direct2D).
+//! A janela manda comandos para o mesmo controlador dos menus (`WM_APP_PREFERENCE`).
+//! Teclado: setas escolhem, Enter/Espaço mudam, Tab troca entre a lista de páginas e as opções,
+//! Ctrl+Tab/PgUp/PgDn trocam de página, Esc fecha.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::time::Instant;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ScreenToClient};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::{HSTRING, PCWSTR, w};
+use windows_core::w;
 
-const CLASS: PCWSTR = w!("VitralConfiguracoes");
+use vitral_glass::capture::Capture;
+use vitral_glass::{Quality, ShapeRect};
+use vitral_render::Gpu;
+
+use crate::draw::{Ctx, rect};
+use crate::glasswin::{GlassWin, panel_params};
+use crate::text;
+
 pub const WM_APP_PREFERENCE: u32 = WM_APP + 47;
-const CATEGORY_BASE: usize = 100;
-const ROW_BASE: usize = 200;
-const MAX_ROWS: usize = 7;
-const PREVIEW_TIMER: usize = 1;
+/// `wparam` de `WM_APP_PREFERENCE` quando a janela fechou sozinha (Esc ou X).
+pub const CLOSED: usize = usize::MAX;
+const WM_MOUSE_LEAVE: u32 = 0x02A3;
+
+// Medidas em DIP (multiplicadas pela escala do monitor).
+const W: f32 = 880.0;
+const H: f32 = 600.0;
+const RADIUS: f32 = 24.0;
+const SIDE: f32 = 214.0;
+const CX: f32 = 236.0;
+const ROWS_TOP: f32 = 104.0;
+const ROW_H: f32 = 60.0;
+const ROW_GAP: f32 = 8.0;
+const PREVIEW_H: f32 = 150.0;
+const TAB_TOP: f32 = 84.0;
+const TAB_H: f32 = 36.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -319,607 +339,704 @@ impl Snapshot {
     }
 }
 
-struct SettingsWindow {
-    hwnd: HWND,
+
+/// Ícone (Segoe MDL2) de cada página, na ordem de `PAGES`.
+const PAGE_ICONS: [&str; 10] = ["\u{E790}", "\u{E8D6}", "\u{E8A9}", "\u{E7C4}", "\u{E765}", "\u{E943}", "\u{E8EA}", "\u{E7F4}", "\u{E81E}", "\u{E713}"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    Tab(usize),
+    Row(usize),
+    Close,
+}
+
+struct Prefs {
+    win: GlassWin,
     owner: HWND,
-    tabs: [HWND; PAGES.len()],
-    rows: [HWND; MAX_ROWS],
-    page: Cell<usize>,
-    snapshot: RefCell<Snapshot>,
-    preview_started: Cell<Option<Instant>>,
-    preview_from: Cell<f32>,
+    dwrite: IDWriteFactory,
+    h1: IDWriteTextFormat,
+    brand: IDWriteTextFormat,
+    page: usize,
+    /// Opção escolhida pelo teclado (na página atual).
+    row: usize,
+    /// O teclado está na lista de páginas (e não nas opções).
+    in_tabs: bool,
+    /// Mostra o contorno de foco (só depois de usar o teclado).
+    keys: bool,
+    hover: Option<Hit>,
+    press: Option<Hit>,
+    mouse: Option<(f32, f32)>,
+    hits: Vec<(Hit, D2D_RECT_F)>,
+    scroll: f32,
+    snapshot: Snapshot,
+    preview_started: Option<Instant>,
+    preview_from: f32,
+    dirty: bool,
+    tracking: bool,
 }
 
 thread_local! {
-    static OPEN: RefCell<Option<Rc<SettingsWindow>>> = const { RefCell::new(None) };
+    static OPEN: RefCell<Option<Prefs>> = const { RefCell::new(None) };
 }
 
-fn current() -> Option<Rc<SettingsWindow>> {
-    OPEN.with(|slot| slot.borrow().clone())
+fn fonts(dwrite: &IDWriteFactory, s: f32) -> windows_core::Result<(IDWriteTextFormat, IDWriteTextFormat)> {
+    let ui = w!("Segoe UI");
+    Ok((
+        text::format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 26.0 * s, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        text::format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 21.0 * s, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+    ))
 }
 
-pub fn open(owner: HWND, snapshot: Snapshot) -> windows_core::Result<()> {
-    if let Some(window) = current() {
+/// Largura do texto em pixels.
+fn measure(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, t: &str) -> f32 {
+    let wide: Vec<u16> = t.encode_utf16().collect();
+    unsafe {
+        dwrite
+            .CreateTextLayout(&wide, fmt, 10_000.0, 100.0)
+            .and_then(|l| {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m).map(|_| m.widthIncludingTrailingWhitespace)
+            })
+            .unwrap_or(t.chars().count() as f32 * 7.0)
+    }
+}
+
+/// Abre (ou traz para a frente) as Configurações no monitor do mouse.
+pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows_core::Result<()> {
+    if let Some(h) = hwnd() {
         unsafe {
-            let _ = ShowWindow(window.hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(window.hwnd);
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = SetForegroundWindow(h);
         }
         return Ok(());
     }
-    let window = Rc::new(create(owner, snapshot)?);
-    OPEN.with(|slot| *slot.borrow_mut() = Some(window.clone()));
-    window.layout();
+    let mut pt = POINT::default();
     unsafe {
-        let _ = ShowWindow(window.hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(window.hwnd);
-        let _ = SetFocus(Some(window.tabs[0]));
+        let _ = GetCursorPos(&mut pt);
     }
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let area = crate::sys::monitor_info(hmon).rcWork;
+    let s = crate::sys::monitor_scale(hmon);
+    let w = ((W * s) as i32).min(area.right - area.left - 24);
+    let h = ((H * s) as i32).min(area.bottom - area.top - 24);
+    let left = (area.left + area.right - w) / 2;
+    let top = (area.top + area.bottom - h) / 2;
+    let mut params = panel_params(RADIUS);
+    params.tint = [0.035, 0.04, 0.055, 0.8];
+    params.cursor_radius = 140.0;
+    params.cursor_intensity = 0.07;
+    let mut win = GlassWin::new(gpu, RECT { left, top, right: left + w, bottom: top + h }, s, true, prints, params)?;
+    win.set_topmost(false);
+    let (h1, brand) = fonts(&gpu.dwrite, s)?;
+    win.show(true);
+    unsafe {
+        let _ = SetForegroundWindow(win.hwnd);
+        let _ = SetFocus(Some(win.hwnd));
+    }
+    let p = Prefs {
+        win,
+        owner,
+        dwrite: gpu.dwrite.clone(),
+        h1,
+        brand,
+        page: 0,
+        row: 0,
+        in_tabs: true,
+        keys: false,
+        hover: None,
+        press: None,
+        mouse: None,
+        hits: Vec::new(),
+        scroll: 0.0,
+        snapshot,
+        preview_started: None,
+        preview_from: 1.0,
+        dirty: true,
+        tracking: false,
+    };
+    OPEN.with(|o| *o.borrow_mut() = Some(p));
     Ok(())
 }
 
+/// Fecha (a janela some e a memória dela volta).
 pub fn close() {
-    if let Some(window) = OPEN.with(|slot| slot.borrow_mut().take()) {
-        unsafe {
-            let _ = DestroyWindow(window.hwnd);
-        }
-    }
-}
-
-pub fn handle_dialog(msg: &MSG) -> bool {
-    current().is_some_and(|window| unsafe {
-        if GetForegroundWindow() != window.hwnd {
-            return false;
-        }
-        if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x1b {
-            close();
-            return true;
-        }
-        IsDialogMessageW(window.hwnd, msg).as_bool()
-    })
+    // Tira primeiro: destruir a janela manda mensagens para ela mesma.
+    let p = OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    drop(p);
 }
 
 pub fn is_open() -> bool {
-    current().is_some()
+    OPEN.with(|o| o.try_borrow().map(|g| g.is_some()).unwrap_or(true))
 }
 
-/// O idioma mudou: título e abas da janela aberta.
+pub fn hwnd() -> Option<HWND> {
+    OPEN.with(|o| o.try_borrow().ok().and_then(|g| g.as_ref().map(|p| p.win.hwnd)))
+}
+
+/// Retângulo na tela (a captura do fundo usa).
+pub fn screen_rect() -> Option<RECT> {
+    OPEN.with(|o| o.try_borrow().ok().and_then(|g| g.as_ref().map(|p| p.win.rect)))
+}
+
+pub fn dirty() -> bool {
+    OPEN.with(|o| o.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|p| p.dirty)))
+}
+
+pub fn invalidate() {
+    with(|p| p.dirty = true);
+}
+
+/// O fundo atrás da janela mudou.
+pub fn mark_bg_dirty() {
+    with(|p| {
+        p.win.bg_dirty = true;
+        p.dirty = true;
+    });
+}
+
+/// O idioma mudou: só redesenhar (os textos são traduzidos ao desenhar).
 pub fn relabel() {
-    if let Some(window) = current() {
-        unsafe {
-            let _ = SetWindowTextW(window.hwnd, &crate::text::tw("Configurações do Vitral"));
-            for &tab in &window.tabs {
-                let _ = InvalidateRect(Some(tab), None, false);
+    invalidate();
+}
+
+fn with(f: impl FnOnce(&mut Prefs)) {
+    OPEN.with(|o| {
+        if let Ok(mut g) = o.try_borrow_mut() {
+            if let Some(p) = g.as_mut() {
+                f(p);
             }
-            let _ = InvalidateRect(Some(window.hwnd), None, true);
         }
-    }
+    });
 }
 
 pub fn sync(snapshot: Snapshot) {
-    if let Some(window) = current() {
-        let before = window.preview_size();
-        let old = window.snapshot.replace(snapshot);
-        let new = window.snapshot.borrow();
+    with(|p| {
+        let before = p.preview_size();
+        let old = std::mem::replace(&mut p.snapshot, snapshot);
+        let new = &p.snapshot;
         if !new.reduced && (old.scale != new.scale || old.notch != new.notch || old.reduced) {
-            window.preview_from.set(if old.reduced { before * 0.88 } else { before });
-            window.preview_started.set(Some(Instant::now()));
-            unsafe {
-                let _ = SetTimer(Some(window.hwnd), PREVIEW_TIMER, 16, None);
-            }
+            p.preview_from = if old.reduced { before * 0.88 } else { before };
+            p.preview_started = Some(Instant::now());
         } else if new.reduced {
-            window.stop_preview();
+            p.preview_started = None;
         }
-        drop(new);
-        window.layout();
+        p.dirty = true;
+    });
+}
+
+/// Desenha, se precisar. Erro: fecha a janela (o resto do Vitral segue).
+pub fn frame(gpu: &Gpu, capture: Option<&Capture>, quality: Quality) {
+    let failed = OPEN.with(|o| {
+        let Ok(mut g) = o.try_borrow_mut() else { return false };
+        let Some(p) = g.as_mut() else { return false };
+        if !p.dirty {
+            return false;
+        }
+        match p.frame(gpu, capture, quality) {
+            Ok(()) => false,
+            Err(e) => {
+                log::warn!("configurações: erro ao desenhar ({e})");
+                true
+            }
+        }
+    });
+    if failed {
+        close();
     }
 }
 
-fn create(owner: HWND, snapshot: Snapshot) -> windows_core::Result<SettingsWindow> {
-    unsafe {
-        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let _ = RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            // Ícone 1 do vitral.rc (o mesmo do exe).
-            hIcon: LoadIconW(Some(instance), windows_core::PCWSTR(1 as _)).unwrap_or_default(),
-            lpszClassName: CLASS,
-            ..Default::default()
-        });
-        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
-        let area = crate::sys::monitor_info(monitor).rcWork;
-        let s = crate::sys::monitor_scale(monitor);
-        let width = (850.0 * s) as i32;
-        let height = (590.0 * s) as i32;
-        let width = width.min((area.right - area.left - 24).max(1));
-        let height = height.min((area.bottom - area.top - 24).max(1));
-        let hwnd = CreateWindowExW(
-            WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW,
-            CLASS,
-            &crate::text::tw("Configurações do Vitral"),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
-            (area.left + area.right - width) / 2,
-            (area.top + area.bottom - height) / 2,
-            width,
-            height,
-            Some(owner),
-            None,
-            Some(instance),
-            None,
-        )?;
-        let dark = windows_core::BOOL(1);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark as *const windows_core::BOOL).cast(),
-            std::mem::size_of_val(&dark) as u32,
-        );
-        let controls = (|| {
-            let create_button = |id, title: &str| -> windows_core::Result<HWND> {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("BUTTON"),
-                    &HSTRING::from(title),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(hwnd),
-                    Some(HMENU(id as *mut _)),
-                    Some(instance),
-                    None,
-                )
-            };
-            let mut tabs = [HWND::default(); PAGES.len()];
-            for (i, page) in PAGES.iter().enumerate() {
-                tabs[i] = create_button(CATEGORY_BASE + i, page.0)?;
+/// Mensagens da janela. `None`: o Windows trata.
+pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let mut want_close = false;
+    let mut owner = None;
+    let r = OPEN.with(|o| {
+        let Ok(mut g) = o.try_borrow_mut() else { return None };
+        let p = g.as_mut()?;
+        owner = Some(p.owner);
+        let (r, close) = p.handle(msg, wp, lp);
+        want_close = close;
+        r
+    });
+    if want_close {
+        close();
+        if let Some(owner) = owner {
+            unsafe {
+                let _ = PostMessageW(Some(owner), WM_APP_PREFERENCE, WPARAM(CLOSED), LPARAM(0));
             }
-            let mut rows = [HWND::default(); MAX_ROWS];
-            for (i, row) in rows.iter_mut().enumerate() {
-                *row = create_button(ROW_BASE + i, "")?;
-            }
-            Ok(SettingsWindow {
-                hwnd,
-                owner,
-                tabs,
-                rows,
-                page: Cell::new(0),
-                snapshot: RefCell::new(snapshot),
-                preview_started: Cell::new(None),
-                preview_from: Cell::new(1.0),
-            })
-        })();
-        if controls.is_err() {
-            let _ = DestroyWindow(hwnd);
         }
-        controls
+        return Some(LRESULT(0));
+    }
+    r
+}
+
+fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// Valor de liga/desliga (vira uma chave em vez de texto).
+fn toggle_of(v: &str) -> Option<bool> {
+    match v {
+        "Ligado" => Some(true),
+        "Desligado" => Some(false),
+        _ => None,
     }
 }
 
-#[derive(Clone, Copy)]
-struct Layout {
-    s: f32,
-    width: i32,
-    height: i32,
-}
+impl Prefs {
+    fn s(&self) -> f32 {
+        self.win.scale
+    }
 
-impl Layout {
-    fn new(hwnd: HWND) -> Self {
-        let mut r = RECT::default();
-        unsafe {
-            let _ = GetClientRect(hwnd, &mut r);
+    fn rows(&self) -> &'static [Row] {
+        PAGES[self.page].2
+    }
+
+    fn has_preview(&self) -> bool {
+        self.page <= 1
+    }
+
+    fn content_h(&self) -> f32 {
+        let n = self.rows().len() as f32;
+        let mut h = n * (ROW_H + ROW_GAP) - ROW_GAP;
+        if self.has_preview() {
+            h += ROW_GAP + PREVIEW_H;
         }
-        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
-        let s = dpi.min(r.right as f32 / 690.0).min(r.bottom as f32 / 500.0).max(0.35);
-        Self {
-            s,
-            width: r.right,
-            height: r.bottom,
+        h
+    }
+
+    fn view_h(&self) -> f32 {
+        let (_, hp) = self.win.size_px();
+        hp / self.s() - ROWS_TOP - 18.0
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (self.content_h() - self.view_h()).max(0.0)
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        let v = v.clamp(0.0, self.max_scroll());
+        if (v - self.scroll).abs() > 0.1 {
+            self.scroll = v;
+            self.dirty = true;
         }
     }
 
-    fn px(self, v: f32) -> i32 {
-        (v * self.s).round() as i32
+    /// Rola até a opção escolhida ficar à mostra.
+    fn ensure_visible(&mut self) {
+        let top = self.row as f32 * (ROW_H + ROW_GAP);
+        let bottom = top + ROW_H;
+        let view = self.view_h();
+        if top < self.scroll {
+            self.set_scroll(top);
+        } else if bottom > self.scroll + view {
+            self.set_scroll(bottom - view);
+        }
     }
-}
 
-const BASE: COLORREF = COLORREF(0x001e_1914);
-const SIDEBAR: COLORREF = COLORREF(0x0028_2119);
-const CARD: COLORREF = COLORREF(0x0039_3026);
-const SELECTED: COLORREF = COLORREF(0x0052_4030);
-const TEXT: COLORREF = COLORREF(0x00fc_f6ee);
-const MUTED: COLORREF = COLORREF(0x00ce_c2b6);
-const BLUE: COLORREF = COLORREF(0x00ff_b873);
-
-fn box_fill(dc: HDC, r: RECT, color: COLORREF) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(dc, &r, brush);
-        let _ = DeleteObject(brush.into());
+    fn set_page(&mut self, page: usize) {
+        if page != self.page {
+            self.page = page;
+            self.row = 0;
+            self.scroll = 0.0;
+            self.hover = None;
+        }
+        self.dirty = true;
     }
-}
 
-fn rounded(dc: HDC, r: RECT, radius: i32, color: COLORREF) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let previous_brush = SelectObject(dc, brush.into());
-        let previous_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-        let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(dc, previous_pen);
-        SelectObject(dc, previous_brush);
-        let _ = DeleteObject(brush.into());
-    }
-}
-
-fn label(dc: HDC, value: &str, mut r: RECT, size: i32, weight: FONT_WEIGHT, color: COLORREF, align: DRAW_TEXT_FORMAT) {
-    unsafe {
-        let font = CreateFontW(
-            -size,
-            0,
-            0,
-            0,
-            weight.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
-        let previous = SelectObject(dc, font.into());
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, color);
-        let mut u: Vec<u16> = vitral_core::i18n::tr(value).encode_utf16().collect();
-        DrawTextW(
-            dc,
-            &mut u,
-            &mut r,
-            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        SelectObject(dc, previous);
-        let _ = DeleteObject(font.into());
-    }
-}
-
-impl SettingsWindow {
-    fn layout(&self) {
-        let l = Layout::new(self.hwnd);
-        let px = |n| l.px(n);
-        let page = &PAGES[self.page.get()];
-        let values: Vec<_> = page
-            .2
-            .iter()
-            .map(|row| {
-                let v = self.snapshot.borrow().text(row.0).to_string();
-                HSTRING::from(format!("{} · {}", vitral_core::i18n::tr(row.1), vitral_core::i18n::tr(&v)))
-            })
-            .collect();
-        unsafe {
-            for (i, &tab) in self.tabs.iter().enumerate() {
-                let _ = MoveWindow(tab, px(12.0), px(69.0 + i as f32 * 40.0), px(158.0), px(37.0), true);
-                let _ = InvalidateRect(Some(tab), None, false);
+    fn activate(&mut self, row: usize) {
+        if let Some(r) = self.rows().get(row) {
+            self.row = row;
+            unsafe {
+                let _ = PostMessageW(Some(self.owner), WM_APP_PREFERENCE, WPARAM(r.0.id()), LPARAM(0));
             }
-            for (i, &button) in self.rows.iter().enumerate() {
-                if let Some(value) = values.get(i) {
-                    let _ = SetWindowTextW(button, value);
-                    let _ = MoveWindow(
-                        button,
-                        px(199.0),
-                        px(100.0 + i as f32 * 52.0),
-                        (l.width - px(222.0)).max(1),
-                        px(46.0),
-                        true,
-                    );
-                    let _ = ShowWindow(button, SW_SHOWNOACTIVATE);
-                    let _ = InvalidateRect(Some(button), None, false);
-                } else {
-                    let _ = ShowWindow(button, SW_HIDE);
-                }
-            }
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            self.dirty = true;
         }
     }
 
     fn preview_size(&self) -> f32 {
-        let target = self.snapshot.borrow().scale;
-        self.preview_started.get().map_or(target, |start| {
+        let target = self.snapshot.scale;
+        self.preview_started.map_or(target, |start| {
             let t = (start.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
-            self.preview_from.get() + (target - self.preview_from.get()) * (1.0 - (1.0 - t).powi(3))
+            self.preview_from + (target - self.preview_from) * (1.0 - (1.0 - t).powi(3))
         })
     }
 
-    fn stop_preview(&self) {
-        self.preview_started.set(None);
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), PREVIEW_TIMER);
-        }
+    fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits.iter().rev().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h)
     }
 
-    fn paint(&self, dc: HDC) {
-        let l = Layout::new(self.hwnd);
-        let px = |n| l.px(n);
-        let page = &PAGES[self.page.get()];
-        box_fill(
-            dc,
-            RECT {
-                right: l.width,
-                bottom: l.height,
-                ..Default::default()
-            },
-            BASE,
-        );
-        box_fill(
-            dc,
-            RECT {
-                right: px(182.0),
-                bottom: l.height,
-                ..Default::default()
-            },
-            SIDEBAR,
-        );
-        label(
-            dc,
-            "Vitral",
-            RECT {
-                left: px(21.0),
-                top: px(19.0),
-                right: px(166.0),
-                bottom: px(54.0),
-            },
-            px(25.0),
-            FW_SEMIBOLD,
-            BLUE,
-            DT_LEFT,
-        );
-        label(
-            dc,
-            page.0,
-            RECT {
-                left: px(201.0),
-                top: px(13.0),
-                right: l.width - px(20.0),
-                bottom: px(59.0),
-            },
-            px(29.0),
-            FW_SEMIBOLD,
-            TEXT,
-            DT_LEFT,
-        );
-        label(
-            dc,
-            page.1,
-            RECT {
-                left: px(202.0),
-                top: px(60.0),
-                right: l.width - px(20.0),
-                bottom: px(83.0),
-            },
-            px(14.0),
-            FW_NORMAL,
-            MUTED,
-            DT_LEFT,
-        );
-        if self.page.get() <= 1 {
-            self.paint_preview(dc, l);
-        }
-    }
-
-    fn paint_preview(&self, dc: HDC, l: Layout) {
-        let px = |n| l.px(n);
-        let start = px(200.0);
-        let end = l.width - px(22.0);
-        let top = px(367.0);
-        let bottom = l.height - px(18.0);
-        let center = (start + end) / 2;
-        let size = self.preview_size();
-        let w = px(172.0 * size);
-        let h = px(32.0 * size);
-        let v = self.snapshot.borrow();
-        rounded(
-            dc,
-            RECT {
-                left: start,
-                top,
-                right: end,
-                bottom,
-            },
-            px(17.0),
-            CARD,
-        );
-        let s = RECT {
-            left: start + px(18.0),
-            top: top + px(14.0),
-            right: end - px(18.0),
-            bottom: bottom - px(12.0),
-        };
-        rounded(dc, s, px(12.0), COLORREF(0x0067_5540));
-        let landscape = RECT {
-            left: s.left + px(17.0),
-            top: s.top + px(14.0),
-            right: s.right - px(17.0),
-            bottom: s.bottom - px(14.0),
-        };
-        rounded(dc, landscape, px(15.0), COLORREF(0x0073_517a));
-        let y = s.top + if v.notch { 0 } else { px(10.0) };
-        let sample = RECT {
-            left: center - w / 2,
-            top: y,
-            right: center + w / 2,
-            bottom: y + h,
-        };
-        rounded(
-            dc,
-            sample,
-            px(if v.notch { 11.0 } else { 24.0 }),
-            if v.contrast {
-                COLORREF(0x0006_0403)
-            } else {
-                COLORREF(0x003d_3440)
-            },
-        );
-        label(dc, "Prévia da ilha", sample, px(13.0 * size), FW_SEMIBOLD, TEXT, DT_CENTER);
-    }
-
-    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
-        let id = item.CtlID as usize;
-        let l = Layout::new(self.hwnd);
-        let px = |n| l.px(n);
-        let dc = item.hDC;
-        let r = item.rcItem;
-        let focus = item.itemState.0 & ODS_FOCUS.0 != 0 || unsafe { GetFocus() == item.hwndItem };
-        let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let inset = |r: RECT, n: i32| RECT {
-            left: r.left + n,
-            top: r.top + n,
-            right: r.right - n,
-            bottom: r.bottom - n,
-        };
-        if let Some(page) = id.checked_sub(CATEGORY_BASE).and_then(|i| PAGES.get(i)) {
-            box_fill(dc, r, SIDEBAR);
-            let active = id == CATEGORY_BASE + self.page.get();
-            if focus || active || pressed {
-                rounded(dc, r, px(12.0), if focus { BLUE } else { SELECTED });
-                rounded(
-                    dc,
-                    inset(r, px(2.0).max(1)),
-                    px(10.0),
-                    if active || pressed { SELECTED } else { SIDEBAR },
-                );
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> (Option<LRESULT>, bool) {
+        let pt = || ((lp.0 & 0xffff) as i16 as f32, ((lp.0 >> 16) & 0xffff) as i16 as f32);
+        match msg {
+            WM_MOUSEACTIVATE => (Some(LRESULT(MA_ACTIVATE as isize)), false),
+            WM_NCHITTEST => {
+                // Arrastar pelo alto da janela (fora dos botões).
+                let mut p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
+                unsafe {
+                    let _ = ScreenToClient(self.win.hwnd, &mut p);
+                }
+                let (x, y) = (p.x as f32, p.y as f32);
+                if y < 72.0 * self.s() && self.hit(x, y).is_none() {
+                    return (Some(LRESULT(HTCAPTION as isize)), false);
+                }
+                (Some(LRESULT(HTCLIENT as isize)), false)
             }
-            label(
-                dc,
-                page.0,
-                RECT {
-                    left: r.left + px(12.0),
-                    right: r.right - px(8.0),
-                    ..r
-                },
-                px(14.0),
-                FW_SEMIBOLD,
-                if active { TEXT } else { MUTED },
-                DT_LEFT,
-            );
-            return;
+            WM_MOVE => {
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.win.hwnd, &mut r);
+                }
+                if r != self.win.rect {
+                    self.win.rect = r;
+                    self.win.bg_dirty = true;
+                    self.dirty = true;
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_ACTIVATE => {
+                self.dirty = true;
+                (None, false)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = pt();
+                if !self.tracking {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.win.hwnd, dwHoverTime: 0 };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                    self.tracking = true;
+                }
+                let h = self.hit(x, y);
+                if h != self.hover {
+                    self.hover = h;
+                    self.dirty = true;
+                }
+                // O brilho do vidro segue o mouse.
+                if self.mouse.is_none_or(|(mx, my)| (mx - x).abs() + (my - y).abs() > 6.0) {
+                    self.mouse = Some((x, y));
+                    self.dirty = true;
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_MOUSE_LEAVE => {
+                self.tracking = false;
+                self.hover = None;
+                self.mouse = None;
+                self.press = None;
+                self.dirty = true;
+                (Some(LRESULT(0)), false)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = pt();
+                self.press = self.hit(x, y);
+                self.keys = false;
+                self.dirty = true;
+                (Some(LRESULT(0)), false)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = pt();
+                let h = self.hit(x, y);
+                let pressed = self.press.take();
+                self.dirty = true;
+                if h.is_none() || h != pressed {
+                    return (Some(LRESULT(0)), false);
+                }
+                match h {
+                    Some(Hit::Close) => return (Some(LRESULT(0)), true),
+                    Some(Hit::Tab(i)) => {
+                        self.in_tabs = true;
+                        self.set_page(i);
+                    }
+                    Some(Hit::Row(i)) => {
+                        self.in_tabs = false;
+                        self.activate(i);
+                    }
+                    None => {}
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+                let v = self.scroll - delta * 64.0;
+                self.set_scroll(v);
+                (Some(LRESULT(0)), false)
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let n_pages = PAGES.len();
+                let prev = (self.page + n_pages - 1) % n_pages;
+                let next = (self.page + 1) % n_pages;
+                self.keys = true;
+                self.dirty = true;
+                match wp.0 {
+                    0x1B => return (Some(LRESULT(0)), true),
+                    0x09 if ctrl => self.set_page(if shift { prev } else { next }),
+                    0x09 => self.in_tabs = !self.in_tabs,
+                    0x21 => self.set_page(prev),
+                    0x22 => self.set_page(next),
+                    0x26 | 0x28 => {
+                        let up = wp.0 == 0x26;
+                        if self.in_tabs {
+                            self.set_page(if up { prev } else { next });
+                        } else {
+                            let n = self.rows().len();
+                            if n > 0 {
+                                self.row = if up { (self.row + n - 1) % n } else { (self.row + 1) % n };
+                                self.ensure_visible();
+                            }
+                        }
+                    }
+                    0x25 => self.in_tabs = true,
+                    0x27 => self.in_tabs = false,
+                    0x0D | 0x20 => {
+                        if self.in_tabs {
+                            self.in_tabs = false;
+                        } else {
+                            let row = self.row;
+                            self.activate(row);
+                        }
+                    }
+                    _ => return (None, false),
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_SETCURSOR => {
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, if self.hover.is_some() { IDC_HAND } else { IDC_ARROW }) {
+                        SetCursor(Some(c));
+                    }
+                }
+                (Some(LRESULT(1)), false)
+            }
+            WM_CLOSE => (Some(LRESULT(0)), true),
+            _ => (None, false),
         }
-        let page = &PAGES[self.page.get()];
-        let Some(row) = id.checked_sub(ROW_BASE).and_then(|i| page.2.get(i)) else {
-            return;
+    }
+
+    fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality) -> windows_core::Result<()> {
+        let s = self.s();
+        let (wp, hp) = self.win.size_px();
+        let shape = ShapeRect { x: 0.0, y: 0.0, w: wp, h: hp };
+        let animating = self.preview_started.is_some_and(|t| t.elapsed().as_millis() < 200);
+        if !animating {
+            self.preview_started = None;
+        }
+        // Tudo o que o desenho lê, separado da janela (que o vidro precisa mutável).
+        let max = self.max_scroll();
+        let view_h = self.view_h();
+        let content_h = self.content_h();
+        let psize = self.preview_size();
+        let has_preview = self.has_preview();
+        let (page_i, hover, press, keys, in_tabs, row_i, scroll) = (self.page, self.hover, self.press, self.keys, self.in_tabs, self.row, self.scroll);
+        let active = unsafe { GetForegroundWindow() } == self.win.hwnd;
+        let cursor = self.mouse;
+        let snapshot = &self.snapshot;
+        let (h1, brand, dwrite) = (&self.h1, &self.brand, &self.dwrite);
+        let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
+        let draw = |c: &Ctx| {
+            let d2d = c.d2d;
+            let stroke = |r: D2D_RECT_F, radius: f32, width: f32| unsafe {
+                d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, c.brush, width, None);
+            };
+            let (ar, ag, ab) = crate::appearance::accent();
+            let light = crate::appearance::light();
+            // Destaque mais claro para texto sobre o vidro escuro (mais escuro no modo claro).
+            let accent_text = |a: f32| {
+                if light {
+                    c.color(ar * 0.7, ag * 0.7, ab * 0.7, a);
+                } else {
+                    c.color(ar + (1.0 - ar) * 0.4, ag + (1.0 - ag) * 0.4, ab + (1.0 - ab) * 0.4, a);
+                }
+            };
+            // Brilho fino na borda (luz batendo no vidro).
+            c.white(0.12);
+            stroke(rect(0.5 * s, 0.5 * s, wp - s, hp - s), RADIUS * s, 1.0 * s);
+
+            // --- barra lateral ---
+            let side = rect(10.0 * s, 10.0 * s, (SIDE - 10.0) * s, hp - 20.0 * s);
+            c.white(0.045);
+            c.fill_round(side, (RADIUS - 8.0) * s);
+            c.white(0.07);
+            stroke(side, (RADIUS - 8.0) * s, 1.0 * s);
+            // Marca: engrenagem num círculo de destaque + nome.
+            let badge = rect(24.0 * s, 26.0 * s, 34.0 * s, 34.0 * s);
+            c.accent(0.9);
+            c.fill_round(badge, 17.0 * s);
+            c.color(1.0, 1.0, 1.0, 0.97);
+            text::draw(d2d, &c.fonts.icon_big, c.brush, "\u{E713}", badge);
+            c.white(0.95);
+            text::draw(d2d, brand, c.brush, "Vitral", rect(68.0 * s, 22.0 * s, 130.0 * s, 26.0 * s));
+            c.white(0.5);
+            text::draw(d2d, &c.fonts.small, c.brush, "Configurações", rect(69.0 * s, 46.0 * s, 130.0 * s, 16.0 * s));
+            for (i, page) in PAGES.iter().enumerate() {
+                let r = rect(20.0 * s, (TAB_TOP + i as f32 * (TAB_H + 4.0)) * s, (SIDE - 30.0) * s, TAB_H * s);
+                if r.bottom > hp - 34.0 * s {
+                    break;
+                }
+                let sel = i == page_i;
+                if sel {
+                    c.white(0.13);
+                    c.fill_round(r, 11.0 * s);
+                    c.white(0.10);
+                    stroke(r, 11.0 * s, 1.0 * s);
+                    c.accent(1.0);
+                    c.fill_round(rect(r.left + 6.0 * s, r.top + 10.0 * s, 3.0 * s, TAB_H * s - 20.0 * s), 1.5 * s);
+                } else if hover == Some(Hit::Tab(i)) {
+                    c.white(if press == Some(Hit::Tab(i)) { 0.10 } else { 0.06 });
+                    c.fill_round(r, 11.0 * s);
+                }
+                if keys && in_tabs && sel && active {
+                    c.accent(0.9);
+                    stroke(r, 11.0 * s, 1.5 * s);
+                }
+                if sel {
+                    accent_text(1.0);
+                } else {
+                    c.white(0.6);
+                }
+                text::draw(d2d, &c.fonts.icon, c.brush, PAGE_ICONS[i], rect(r.left + 14.0 * s, r.top, 20.0 * s, TAB_H * s));
+                c.white(if sel { 0.97 } else { 0.72 });
+                text::draw(d2d, if sel { &c.fonts.title } else { &c.fonts.body }, c.brush, page.0, rect(r.left + 42.0 * s, r.top, r.right - r.left - 48.0 * s, TAB_H * s));
+                hits.push((Hit::Tab(i), r));
+            }
+            c.white(0.32);
+            text::draw(d2d, &c.fonts.small, c.brush, concat!("Vitral ", env!("CARGO_PKG_VERSION")), rect(24.0 * s, hp - 34.0 * s, 160.0 * s, 16.0 * s));
+
+            // --- cabeçalho ---
+            let page = &PAGES[page_i];
+            let right = wp - 22.0 * s;
+            c.white(0.97);
+            text::draw(d2d, h1, c.brush, page.0, rect(CX * s, 22.0 * s, right - CX * s - 50.0 * s, 36.0 * s));
+            c.white(0.55);
+            text::draw(d2d, &c.fonts.body, c.brush, page.1, rect(CX * s + 1.0, 60.0 * s, right - CX * s - 50.0 * s, 20.0 * s));
+            // Fechar: círculo de vidro com X (vermelho ao passar o mouse).
+            let close = rect(wp - 52.0 * s, 22.0 * s, 30.0 * s, 30.0 * s);
+            if hover == Some(Hit::Close) {
+                c.color(0.9, 0.25, 0.25, if press == Some(Hit::Close) { 0.95 } else { 0.8 });
+                c.fill_round(close, 15.0 * s);
+                c.color(1.0, 1.0, 1.0, 1.0);
+            } else {
+                c.white(0.08);
+                c.fill_round(close, 15.0 * s);
+                c.white(0.75);
+            }
+            text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E8BB}", close);
+            hits.push((Hit::Close, close));
+
+            // --- opções (rolam se não couberem) ---
+            let view = rect(CX * s - 4.0 * s, ROWS_TOP * s - 6.0 * s, right - CX * s + 8.0 * s, hp - ROWS_TOP * s - 12.0 * s);
+            unsafe { d2d.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            let mut y = ROWS_TOP * s - scroll * s;
+            for (i, row) in page.2.iter().enumerate() {
+                let r = rect(CX * s, y, right - CX * s, ROW_H * s);
+                y += (ROW_H + ROW_GAP) * s;
+                if r.bottom < view.top || r.top > view.bottom {
+                    continue;
+                }
+                let over = hover == Some(Hit::Row(i));
+                c.white(if press == Some(Hit::Row(i)) { 0.14 } else if over { 0.10 } else { 0.06 });
+                c.fill_round(r, 16.0 * s);
+                c.white(if over { 0.15 } else { 0.08 });
+                stroke(r, 16.0 * s, 1.0 * s);
+                if keys && !in_tabs && row_i == i && active {
+                    c.accent(0.95);
+                    stroke(r, 16.0 * s, 2.0 * s);
+                }
+                let value = snapshot.text(row.0);
+                // Valor à direita: chave (liga/desliga) ou etiqueta com seta.
+                let ctrl_w = match toggle_of(value) {
+                    Some(on) => {
+                        let (tw, th) = (44.0 * s, 24.0 * s);
+                        let t = rect(r.right - 18.0 * s - tw, (r.top + r.bottom - th) * 0.5, tw, th);
+                        if on {
+                            c.accent(0.95);
+                            c.fill_round(t, th * 0.5);
+                        } else {
+                            c.white(0.14);
+                            c.fill_round(t, th * 0.5);
+                            c.white(0.2);
+                            stroke(t, th * 0.5, 1.0 * s);
+                        }
+                        let k = th - 6.0 * s;
+                        let kx = if on { t.right - 3.0 * s - k } else { t.left + 3.0 * s };
+                        c.color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.85 });
+                        c.fill_round(rect(kx, t.top + 3.0 * s, k, k), k * 0.5);
+                        tw + 18.0 * s
+                    }
+                    None => {
+                        let label = vitral_core::i18n::tr(value).into_owned();
+                        let lw = measure(dwrite, &c.fonts.button, &label).min(220.0 * s);
+                        let ch = 26.0 * s;
+                        let cw = lw + 40.0 * s;
+                        let chip = rect(r.right - 16.0 * s - cw, (r.top + r.bottom - ch) * 0.5, cw, ch);
+                        if !label.is_empty() {
+                            c.accent(if over { 0.28 } else { 0.18 });
+                            c.fill_round(chip, ch * 0.5);
+                            accent_text(1.0);
+                            text::draw(d2d, &c.fonts.button, c.brush, &label, rect(chip.left + 12.0 * s, chip.top, lw + 4.0 * s, ch));
+                        }
+                        accent_text(0.9);
+                        text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E76C}", rect(chip.right - 24.0 * s, chip.top, 14.0 * s, ch));
+                        cw + 16.0 * s
+                    }
+                };
+                let tw = r.right - r.left - 36.0 * s - ctrl_w;
+                c.white(0.96);
+                text::draw(d2d, &c.fonts.title, c.brush, row.1, rect(r.left + 18.0 * s, r.top + 9.0 * s, tw, 22.0 * s));
+                c.white(0.56);
+                text::draw(d2d, &c.fonts.small, c.brush, row.2, rect(r.left + 18.0 * s, r.top + 32.0 * s, tw, 18.0 * s));
+                // Só a parte visível recebe clique.
+                let clip = D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r };
+                if clip.bottom > clip.top {
+                    hits.push((Hit::Row(i), clip));
+                }
+            }
+            // Prévia da ilha (Aparência e Ilha), no fim da lista.
+            if has_preview {
+                let card = rect(CX * s, y, right - CX * s, PREVIEW_H * s);
+                if card.bottom > view.top && card.top < view.bottom {
+                    draw_preview(c, card, snapshot, psize);
+                }
+            }
+            unsafe { d2d.PopAxisAlignedClip() };
+            // Barrinha de rolagem quando há mais do que cabe.
+            if max > 0.5 {
+                let track = view.bottom - view.top - 16.0 * s;
+                let th = track * (view_h / content_h).clamp(0.1, 1.0);
+                let ty = view.top + 8.0 * s + (track - th) * (scroll / max);
+                c.white(0.25);
+                c.fill_round(rect(right + 4.0 * s, ty, 3.0 * s, th), 1.5 * s);
+            }
         };
-        box_fill(dc, r, BASE);
-        rounded(dc, r, px(12.0), if focus { BLUE } else { CARD });
-        rounded(dc, inset(r, px(2.0).max(1)), px(10.0), if pressed { SELECTED } else { CARD });
-        let v = self.snapshot.borrow();
-        let right = r.right - px(176.0);
-        label(
-            dc,
-            row.1,
-            RECT {
-                left: r.left + px(13.0),
-                right,
-                bottom: r.top + px(24.0),
-                ..r
-            },
-            px(14.0),
-            FW_SEMIBOLD,
-            TEXT,
-            DT_LEFT,
-        );
-        label(
-            dc,
-            row.2,
-            RECT {
-                left: r.left + px(13.0),
-                top: r.top + px(21.0),
-                right,
-                bottom: r.bottom - px(3.0),
-            },
-            px(11.5),
-            FW_NORMAL,
-            MUTED,
-            DT_LEFT,
-        );
-        let value = format!("{}  ›", vitral_core::i18n::tr(v.text(row.0)));
-        label(
-            dc,
-            &value,
-            RECT {
-                left: right + px(7.0),
-                right: r.right - px(13.0),
-                ..r
-            },
-            px(13.0),
-            FW_SEMIBOLD,
-            BLUE,
-            DT_RIGHT,
-        );
+        let result = self.win.draw(gpu, capture, quality, shape, cursor, draw);
+        self.hits = hits;
+        self.dirty = animating;
+        result
     }
 }
 
-unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+/// Prévia da ilha: uma "tela" pequena com a ilha no tamanho e no formato escolhidos.
+fn draw_preview(c: &Ctx, card: D2D_RECT_F, v: &Snapshot, size: f32) {
+    let s = c.scale;
+    let d2d = c.d2d;
+    c.white(0.05);
+    c.fill_round(card, 18.0 * s);
+    c.white(0.08);
     unsafe {
-        let Some(window) = current().filter(|w| w.hwnd == hwnd) else {
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        };
-        match msg {
-            WM_CLOSE => close(),
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_SIZE => window.layout(),
-            WM_GETMINMAXINFO => {
-                let limits = &mut *(lp.0 as *mut MINMAXINFO);
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let area = crate::sys::monitor_info(monitor).rcWork;
-                let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                limits.ptMinTrackSize = POINT {
-                    x: ((690.0 * scale) as i32).min((area.right - area.left - 20).max(1)),
-                    y: ((530.0 * scale) as i32).min((area.bottom - area.top - 20).max(1)),
-                };
-            }
-            WM_DPICHANGED => {
-                let rect = &*(lp.0 as *const RECT);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                window.layout();
-            }
-            WM_PAINT => {
-                let mut paint = PAINTSTRUCT::default();
-                let dc = BeginPaint(hwnd, &mut paint);
-                window.paint(dc);
-                let _ = EndPaint(hwnd, &paint);
-            }
-            WM_TIMER if wp.0 == PREVIEW_TIMER => {
-                if window.preview_started.get().is_some_and(|t| t.elapsed().as_millis() >= 190) {
-                    window.stop_preview();
-                }
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            }
-            WM_DRAWITEM if lp.0 != 0 => {
-                window.draw_button(&*(lp.0 as *const DRAWITEMSTRUCT));
-                return LRESULT(1);
-            }
-            WM_COMMAND => {
-                let id = wp.0 & 0xffff;
-                if id == IDCANCEL.0 as usize {
-                    close();
-                } else if (CATEGORY_BASE..CATEGORY_BASE + PAGES.len()).contains(&id) {
-                    window.page.set(id - CATEGORY_BASE);
-                    window.layout();
-                } else if let Some(row) = id.checked_sub(ROW_BASE).and_then(|i| PAGES[window.page.get()].2.get(i)) {
-                    let _ = PostMessageW(Some(window.owner), WM_APP_PREFERENCE, WPARAM(row.0.id()), LPARAM(0));
-                }
-            }
-            _ => return DefWindowProcW(hwnd, msg, wp, lp),
-        }
-        LRESULT(0)
+        d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 18.0 * s, radiusY: 18.0 * s }, c.brush, 1.0 * s, None);
     }
+    let screen = rect(card.left + 16.0 * s, card.top + 14.0 * s, card.right - card.left - 32.0 * s, card.bottom - card.top - 28.0 * s);
+    c.accent(0.22);
+    c.fill_round(screen, 12.0 * s);
+    c.white(0.05);
+    c.fill_round(rect(screen.left, screen.top + (screen.bottom - screen.top) * 0.55, screen.right - screen.left, (screen.bottom - screen.top) * 0.45), 12.0 * s);
+    let (w, h) = (172.0 * size * s, 32.0 * size * s);
+    let cx = (screen.left + screen.right) * 0.5;
+    let y = screen.top + if v.notch { 0.0 } else { 10.0 * s };
+    let pill = rect(cx - w * 0.5, y, w, h);
+    c.color(0.02, 0.02, 0.03, if v.contrast { 0.98 } else { 0.86 });
+    c.fill_round(pill, if v.notch { 11.0 * s } else { h * 0.5 });
+    c.color(1.0, 1.0, 1.0, 0.9);
+    text::draw(d2d, &c.fonts.button, c.brush, "Prévia da ilha", pill);
 }

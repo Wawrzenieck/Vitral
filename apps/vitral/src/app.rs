@@ -653,6 +653,7 @@ enum Owner {
     Bar,
     Launcher,
     Switcher,
+    Prefs,
 }
 
 enum Action {
@@ -669,9 +670,6 @@ fn main_loop() -> i32 {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return app().map(|a| a.finish()).unwrap_or(0);
-                }
-                if crate::preferences::handle_dialog(&msg) {
-                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -701,6 +699,9 @@ fn main_loop() -> i32 {
                     }
                     if app.launcher.as_ref().is_some_and(|l| l.dirty) {
                         app.launcher_frame();
+                    }
+                    if crate::preferences::dirty() {
+                        app.prefs_frame();
                     }
                     if app.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= Instant::now())) {
                         app.switcher_frame();
@@ -834,7 +835,7 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1631,6 +1632,10 @@ impl App {
             r.push(rc);
         }
         owner.resize(r.len(), Owner::Switcher);
+        if let Some(rc) = crate::preferences::screen_rect() {
+            r.push(rc);
+        }
+        owner.resize(r.len(), Owner::Prefs);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -2101,6 +2106,15 @@ impl App {
             return;
         }
         if !had && s.hwnd().is_some() {
+            self.sync_regions();
+        }
+    }
+
+    fn prefs_frame(&mut self) {
+        if let Some(g) = &self.gfx {
+            crate::preferences::frame(&g.gpu, self.capture.as_ref(), self.quality);
+        }
+        if !crate::preferences::is_open() {
             self.sync_regions();
         }
     }
@@ -3017,10 +3031,12 @@ impl App {
         }
     }
 
-    fn open_preferences(&self) {
-        if let Err(error) = crate::preferences::open(self.hwnd, self.preferences_snapshot()) {
+    fn open_preferences(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        if let Err(error) = crate::preferences::open(&g.gpu, self.hwnd, self.opts.prints, self.preferences_snapshot()) {
             log::warn!("não deu para abrir as configurações: {error}");
         }
+        self.sync_regions();
     }
 
     fn sync_preferences(&self) {
@@ -3712,7 +3728,11 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             if let Some(l) = &mut a.launcher {
                 l.dirty = true;
             }
+            crate::preferences::invalidate();
             return LRESULT(0);
+        }
+        if crate::preferences::hwnd() == Some(hwnd) {
+            return crate::preferences::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if a.switcher.as_ref().is_some_and(|s| s.hwnd() == Some(hwnd)) {
             let Some(s) = a.switcher.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
@@ -4068,7 +4088,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             crate::preferences::WM_APP_PREFERENCE => {
-                if crate::preferences::is_open() {
+                if wp.0 == crate::preferences::CLOSED {
+                    // Fechou pelo X ou Esc: devolve a memória de vídeo e esquece a área na captura.
+                    if let Some(g) = &a.gfx {
+                        g.gpu.trim();
+                    }
+                    a.sync_regions();
+                } else if crate::preferences::is_open() {
                     if let Some(action) = crate::preferences::Action::from_id(wp.0) {
                         a.apply_preference(action);
                     }
@@ -4159,6 +4185,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let (true, Some(l)) = (hit(Owner::Launcher), &mut a.launcher) {
                     l.win.bg_dirty = true;
                     l.dirty = true;
+                }
+                if hit(Owner::Prefs) {
+                    crate::preferences::mark_bg_dirty();
                 }
                 if let (true, Some(s)) = (hit(Owner::Switcher), &mut a.switcher) {
                     if let Some(w) = s.win_mut() {

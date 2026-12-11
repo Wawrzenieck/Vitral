@@ -121,3 +121,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 
 ## Engrenagem na barra de cima
 - [ ] À esquerda da casinha há uma engrenagem. Clicar abre as Configurações do Vitral; parar o mouse mostra a dica.
+
+## Configurações no vidro
+- [ ] Engrenagem da barra abre as Configurações em vidro, no meio da tela do mouse; dá para arrastar pelo alto da janela.
+- [ ] Páginas com ícones à esquerda; opções em cartões; liga/desliga vira chave; o resto mostra o valor numa etiqueta.
+- [ ] Páginas Ilha e Dock rolam com a rodinha e mostram a última opção (Esconder a barra do Windows).
+- [ ] Teclado: setas escolhem, Tab troca de lado, Enter muda, Ctrl+Tab troca de página, Esc fecha.
+- [ ] Fechar (X ou Esc) e abrir de novo: a memória volta ao que era antes de abrir.

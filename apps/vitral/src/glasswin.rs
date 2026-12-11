@@ -36,6 +36,8 @@ pub struct GlassWin {
     region_many: Option<u64>,
     /// De qual parte do Vitral é este vidro (cada parte liga ou desliga o fundo ao vivo).
     pub kind: crate::appearance::Surface,
+    /// Fica por cima das outras janelas (painéis); as Configurações não.
+    topmost: bool,
 }
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
@@ -99,7 +101,16 @@ impl GlassWin {
                 region: None,
                 region_many: None,
             kind: crate::appearance::Surface::Panels,
+            topmost: true,
             })
+        }
+    }
+
+    /// Deixa de ficar por cima de tudo (janela comum, como as Configurações).
+    pub fn set_topmost(&mut self, on: bool) {
+        self.topmost = on;
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
@@ -124,7 +135,7 @@ impl GlassWin {
         let resize = (rect.right - rect.left, rect.bottom - rect.top) != (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top);
         self.rect = rect;
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE);
+            let _ = SetWindowPos(self.hwnd, Some(if self.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }), rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE);
         }
         if resize {
             self.surface.resize(gpu, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32)?;
