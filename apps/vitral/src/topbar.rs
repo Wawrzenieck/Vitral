@@ -39,7 +39,7 @@ pub const WM_APP_BAR_APPBAR: u32 = WM_APP + 42;
 /// Dados do painel chegaram (rádios, brilho de monitor externo).
 pub const WM_APP_PANEL_DATA: u32 = WM_APP + 43;
 
-pub(crate) use crate::appearance::ACCENT;
+pub(crate) const ACCENT: (f32, f32, f32) = (0.29, 0.56, 1.0);
 /// Raio dos grupos de ícones soltos (meia altura: cápsula).
 const PILL_RADIUS: f32 = 13.0;
 const TIP_DELAY: Duration = Duration::from_millis(550);
@@ -372,7 +372,10 @@ impl TopBar {
         let h = (BAR_H * scale).round() as i32;
         let r = RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h };
         let floating = settings.get_bool("barra_flutuante", true);
-        let params = crate::appearance::glass(crate::appearance::Material::Chrome, if floating { PILL_RADIUS } else { 0.0 });
+        let mut params = panel_params(if floating { PILL_RADIUS } else { 0.0 });
+        params.tint = [0.04, 0.045, 0.06, 0.42];
+        params.edge_width = 6.0;
+        params.refraction = 6.0;
         let win = GlassWin::new(gpu, r, scale, false, prints, params)?;
         let mut b = Self {
             overflow: Vec::new(),
@@ -868,9 +871,7 @@ impl TopBar {
         };
         let width = w / s;
         let (left_edge, right_edge) = bar_edges(width);
-        let left_ai = self.ai_on && width < 1500.0 && left_edge >= 111.0;
-        let left_fixed = if left_ai { 114.0 } else { 72.0 };
-        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(180.0).min((left_edge - left_fixed - 12.0).max(0.0));
+        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - 84.0).max(0.0));
         let clock = if width >= 1050.0 {
             format!("{} {} de {}  {:02}:{:02}", DIAS[t.wDayOfWeek as usize % 7], t.wDay, &MESES[(t.wMonth as usize + 11) % 12][..3], t.wHour, t.wMinute)
         } else {
@@ -878,7 +879,7 @@ impl TopBar {
         };
         let clock_w = measure(&self.win.fonts.body_right, &clock) + 18.0;
         let mut overflow = Vec::new();
-        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on && !left_ai {
+        let ai_chips: Vec<(String, f32, f32)> = if self.ai_on {
             self.ai_chips().into_iter().map(|(l, u)| { let w = measure(&self.win.fonts.body, &l) + 24.0; (l, u, w) }).collect()
         } else {
             Vec::new()
@@ -941,14 +942,6 @@ impl TopBar {
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
             hits.push((Hit::Search, r));
             x += 36.0;
-            if left_ai {
-                let r = rect(x, 3.0, 36.0, bh - 6.0);
-                hl(c, r, Hit::Ai);
-                c.white(0.96);
-                text::draw(c.d2d, &c.fonts.button, c.brush, "IAs", sr(c, r));
-                hits.push((Hit::Ai, r));
-                x += 42.0;
-            }
             c.white(0.95);
             if name_w >= 24.0 {
                 name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
@@ -962,11 +955,11 @@ impl TopBar {
                         overflow.push(id);
                         continue;
                     }
-                    let r = rect(x, 5.0, *dw, bh - 10.0);
+                    let r = rect(x, 6.0, *dw, bh - 12.0);
                     if i == cur {
-                        c.color(ACCENT.0, ACCENT.1, ACCENT.2, 0.95);
-                        c.fill_round(sr(c, r), c.s(6.0));
-                        c.color(0.04, 0.08, 0.15, 1.0);
+                        c.white(0.85);
+                        c.fill_round(sr(c, r), c.s(5.0));
+                        c.color(0.05, 0.05, 0.07, 1.0);
                     } else {
                         hl(c, r, id);
                         c.white(0.7);
@@ -990,7 +983,7 @@ impl TopBar {
             // A faixa lateral deixa espaço para o menu, mesmo com todos os controles ligados.
             let floor = right_edge + 49.0;
             if let Some((charging, pct)) = battery {
-                let bw = 68.0;
+                let bw = 78.0;
                 if x - bw < floor {
                     overflow.push(Hit::Battery);
                 } else {
@@ -1077,8 +1070,6 @@ impl TopBar {
                 x -= fw + 4.0;
                 }
             }
-            let before_dev = x;
-            if floating && x - 54.0 >= floor { x -= 10.0; }
             // Servidores de desenvolvimento abertos.
             if dev_n > 0 {
                 let dw = 52.0;
@@ -1094,7 +1085,7 @@ impl TopBar {
                 }
             }
             // Uso das IAs: os limites mais perto de acabar (e os fixados), como "Codex 5h 42%".
-            if self.ai_on && !left_ai && ai_chips.is_empty() {
+            if self.ai_on && ai_chips.is_empty() {
                 if x - 40.0 >= floor {
                     let r = rect(x - 40.0, 3.0, 40.0, bh - 6.0);
                     hl(c, r, Hit::Ai);
@@ -1146,7 +1137,6 @@ impl TopBar {
                 x -= sw + 4.0;
                 }
             }
-            if before_dev - x <= 10.0 { x = before_dev; }
             // Bandeja (da direita para a esquerda, na ordem em que os programas abriram).
             if !icons.is_empty() && x - 26.0 - gap >= floor {
                 if floating {
@@ -2159,13 +2149,11 @@ fn bar_edges(width: f32) -> (f32, f32) {
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
         Hit::Start | Hit::Search | Hit::Desk(_) => 0,
-        Hit::Ai if hits.iter().find(|(hit, _)| hit == h).is_some_and(|(_, r)| r.left < 115.0) => 0,
         Hit::Tray(_) | Hit::More => 1,
-        Hit::Ai | Hit::Dev | Hit::Stats => 2,
-        Hit::Clock => 4,
-        _ => 3,
+        Hit::Clock => 3,
+        _ => 2,
     };
-    let mut boxes: [Option<(f32, f32)>; 5] = [None; 5];
+    let mut boxes: [Option<(f32, f32)>; 4] = [None; 4];
     let mut add = |g: usize, r: &D2D_RECT_F| {
         boxes[g] = Some(match boxes[g] {
             Some((l, rr)) => (l.min(r.left), rr.max(r.right)),
@@ -2423,10 +2411,7 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
 
 fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
     match on {
-        Some(true) => {
-            let (r, g, b) = crate::appearance::ACTION_FILL;
-            c.color(r, g, b, if hover { 1.0 } else { 0.85 });
-        }
+        Some(true) => c.color(ACCENT.0, ACCENT.1, ACCENT.2, if hover { 0.95 } else { 0.85 }),
         _ => c.white(if hover { 0.17 } else { 0.1 }),
     }
     c.fill_round(sr(c, r), c.s(12.0));

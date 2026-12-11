@@ -46,7 +46,7 @@ const PAD: f32 = 10.0;
 const BOTTOM: f32 = 6.0;
 const SEP_W: f32 = 14.0;
 /// Ampliação máxima e alcance (em ícones) da onda.
-const MAG: f32 = 1.5;
+const MAG: f32 = 1.6;
 const RANGE: f32 = 2.8;
 /// Quanto o mouse precisa andar com o botão apertado para virar arrastar (DIP).
 const DRAG_START: f32 = 6.0;
@@ -286,7 +286,15 @@ impl Dock {
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
             let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(48.0);
-            let params = crate::appearance::glass(crate::appearance::Material::Dock, 20.0);
+            let mut params = GlassParams::default();
+            params.corner_radius = 20.0;
+            params.shadow_opacity = 0.0;
+            params.tint = [0.06, 0.07, 0.09, 0.34];
+            params.body_alpha = 0.85;
+            params.refraction = 14.0;
+            params.edge_width = 12.0;
+            params.cursor_radius = 80.0;
+            params.cursor_intensity = 0.06;
             let mut d = Self {
                 hwnd,
                 hmon,
@@ -1074,9 +1082,8 @@ impl Dock {
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
-                    let (center, size) = pos.get(i).copied().unwrap_or((0.0, self.ic()));
-                    let lift = (size - self.ic()).max(0.0) + 10.0;
-                    let anchor = self.win_rect.left + (center * s).round() as i32;
+                    let lift = if self.magnify { self.ic() * (MAG - 1.0) + 34.0 } else { 10.0 };
+                    let anchor = self.win_rect.left + (pos.get(i).map_or(0.0, |p| p.0) * s) as i32;
                     let bottom = self.win_rect.top + ((self.body_bottom() - self.body_h() - lift) * s) as i32;
                     match Preview::new(env.gpu, i, &wins, anchor, bottom, self.hmon, s, self.prints) {
                         Ok(p) => self.preview = Some(p),
@@ -1141,7 +1148,6 @@ impl Dock {
         let body_bottom = self.body_bottom();
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
-        let preview_open = self.preview.is_some();
         let fg = self.foreground;
         let body_h = self.body_h();
         // Fora do monitor de casa (sem captura de lá) e em tela cheia: vidro sem captura.
@@ -1295,18 +1301,11 @@ impl Dock {
                     let y = body_bottom - if mini { 3.5 } else { 5.5 };
                     let a = if it.attention || focused { 0.95 } else { 0.55 } * fade;
                     if it.attention {
-                        let (r, g, b) = crate::appearance::ATTENTION;
-                        ctx.color(r, g, b, a);
-                    } else if focused {
-                        let (r, g, b) = crate::appearance::ACCENT;
-                        ctx.color(r, g, b, a);
+                        ctx.color(1.0, 0.62, 0.25, a);
                     } else {
                         ctx.white(a);
                     }
-                    if it.attention {
-                        // O losango distingue atenção mesmo sem a cor.
-                        text::draw(d2d, &g.fonts.small_icon, &g.brush, "◆", rect((cx - 8.0) * s, (y - 5.0) * s, 16.0 * s, 12.0 * s));
-                    } else if focused {
+                    if focused && !it.attention {
                         let w = dot * 3.0 + (n - 1.0) * step;
                         ctx.fill_round(rect((cx - w * 0.5) * s, y * s, w * s, dot * 0.75 * s), dot * 0.4 * s);
                     } else {
@@ -1319,7 +1318,7 @@ impl Dock {
                 }
             }
             // Nome do app sob o mouse (embaixo no mini dock), com a largura real do texto.
-            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open || preview_open) {
+            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
                 if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
                     let u: Vec<u16> = label.encode_utf16().collect();

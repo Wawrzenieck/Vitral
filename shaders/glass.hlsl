@@ -144,17 +144,21 @@ float4 PSComposite(VSOut i) : SV_Target {
     float nl = length(n);
     n = nl > 1e-4 ? n / nl : float2(0, 0);
 
-    // 0 na borda, 1 no miolo.
-    float depth = saturate(-d / max(edgeWidth, 1.0));
+    // O bisel termina antes de encontrar a outra borda, inclusive em formas bem finas.
+    float bevel = max(min(edgeWidth, min(shape.z, shape.w) * 0.5), 1.0);
+    float depth = saturate(-d / bevel);
     float edge = 1.0 - depth;
-    float bend = refraction * edge * edge * edge;
+    float edgeMask = edge * edge * edge;
+    float bend = refraction * edgeMask;
 
     float3 col;
     if (mode < 0.5) {
         float2 off = -n * bend;
-        float r = SampleBg(px + off * (1.0 + chroma)).r;
+        // A cor separa no contorno; o desvio fica neutro ao entrar no vidro.
+        float fringe = chroma * edge * edge;
+        float r = SampleBg(px + off * (1.0 + fringe)).r;
         float g = SampleBg(px + off).g;
-        float b = SampleBg(px + off * (1.0 - chroma)).b;
+        float b = SampleBg(px + off * (1.0 - fringe)).b;
         col = float3(r, g, b);
         float l = dot(col, float3(0.299, 0.587, 0.114));
         col = lerp(l.xxx, col, saturation);
@@ -166,14 +170,15 @@ float4 PSComposite(VSOut i) : SV_Target {
     }
 
     // Duas luzes: brilho especular concentrado na borda voltada para cada luz.
-    float edgeMask = pow(edge, 3.0);
-    float s1 = pow(saturate(dot(n, normalize(light1.xy))), light1.w) * light1.z;
-    float s2 = pow(saturate(dot(n, normalize(light2.xy))), light2.w) * light2.z;
+    float lightFacing1 = saturate(dot(n, normalize(light1.xy)));
+    float lightFacing2 = saturate(dot(n, normalize(light2.xy)));
+    float s1 = pow(lightFacing1, light1.w) * light1.z;
+    float s2 = pow(lightFacing2, light2.w) * light2.z;
     col += (light1Color.rgb * s1 + light2Color.rgb * s2) * edgeMask;
 
     // Filete de luz fino na borda.
     float rimLine = exp(-pow((d + 0.9 * scale) / (0.8 * scale), 2.0));
-    float rimLight = 0.35 + 0.65 * max(saturate(dot(n, normalize(light1.xy))), saturate(dot(n, normalize(light2.xy))));
+    float rimLight = 0.35 + 0.65 * max(lightFacing1, lightFacing2);
     col += rimLine * rimIntensity * rimLight;
 
     // Reflexo que acompanha o cursor.

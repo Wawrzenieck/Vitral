@@ -38,7 +38,16 @@ pub struct GlassWin {
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
 pub fn panel_params(radius: f32) -> GlassParams {
-    crate::appearance::glass(crate::appearance::Material::Panel, radius)
+    let mut p = GlassParams::default();
+    p.corner_radius = radius;
+    p.tint = [0.05, 0.055, 0.07, 0.5];
+    p.body_alpha = 0.92;
+    p.shadow_opacity = 0.0;
+    p.refraction = 10.0;
+    p.edge_width = 10.0;
+    p.cursor_radius = 70.0;
+    p.cursor_intensity = 0.05;
+    p
 }
 
 impl GlassWin {

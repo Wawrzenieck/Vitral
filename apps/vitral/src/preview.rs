@@ -183,10 +183,12 @@ impl Preview {
             for (i, t) in thumbs.iter().enumerate() {
                 let (cell, close) = (t.cell, t.close);
                 let hovered = hover.map(|h| h.0) == Some(i);
-                c.white(if hovered { 0.13 } else { 0.055 });
-                c.fill_round(sr(cell), c.s(10.0));
+                if hovered {
+                    c.white(0.13);
+                    c.fill_round(sr(cell), c.s(10.0));
+                }
                 c.white(0.92);
-                let tr = rect(cell.left + 8.0, cell.top, (cell.right - cell.left - if hovered { 32.0 } else { 14.0 }).max(0.0), t.title_h);
+                let tr = rect(cell.left + 8.0, cell.top + 2.0, (cell.right - cell.left - if hovered { 34.0 } else { 14.0 }).max(0.0), (t.title_h - 4.0).max(0.0));
                 text::draw(c.d2d, &c.fonts.small, c.brush, &t.title, sr(tr));
                 if hovered {
                     let on_close = hover.is_some_and(|h| h.1);

@@ -61,7 +61,7 @@ O que ela faz:
 - **Temporizador**: abra a ilha sem música e escolha 5, 15, 25 ou 45 min. A contagem aparece na pílula (ou como ícone, se houver música); no fim, aviso e um bip.
 - **Câmera e microfone em uso**: bolinhas na pílula enquanto algum app usa.
 - **Agentes de IA** (Claude Code etc.): veja [docs/AGENTES.md](docs/AGENTES.md). Com a ilha aberta, aparece quem está trabalhando e há quanto tempo.
-  A caixa **Agentes** abre os projetos, estados e tempos de cada sessão. Quando há mais de quatro sessões, use as setas ou a rodinha para mudar de página.
+  Clique no indicador do agente, nas linhas de agentes da ilha aberta ou em **Configurações → Vibe Coding → Sessões de agentes** para ver os projetos, estados e tempos. Use as setas ou a rodinha se houver mais de quatro sessões.
 - Mouse parado sobre a ilha (ou clique) abre: relógio, data e temporizador, ou o player completo. Ao tirar o mouse, ela espera um instante antes de fechar.
 - Some sozinha em tela cheia e jogos.
 

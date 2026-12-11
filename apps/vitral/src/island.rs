@@ -119,7 +119,6 @@ struct Content {
     lyrics: bool,
     indicators: u32,
     agents: usize,
-    agent_active: bool,
     agents_panel: bool,
     slim: bool,
 }
@@ -129,15 +128,14 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
     match kind {
         Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
-        Kind::Compact if !c.media && c.agent_active => (292.0 + extra, 34.0),
         Kind::Compact if !c.media => (124.0 + extra, 34.0),
-        Kind::Compact if c.lyrics => (320.0 + extra + if c.agent_active { 54.0 } else { 0.0 }, 34.0),
-        Kind::Compact => (230.0 + extra + if c.agent_active { 54.0 } else { 0.0 }, 34.0),
+        Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
+        Kind::Compact => (230.0 + extra, 34.0),
         Kind::Popup => (320.0, 50.0),
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
-        Kind::Expanded if c.media && c.lyrics => (458.0, if c.agents > 0 { 296.0 } else { 260.0 }),
-        Kind::Expanded if c.media => (458.0, if c.agents > 0 { 240.0 } else { 204.0 }),
-        Kind::Expanded => (380.0, if c.agents > 0 { 154.0 } else { 116.0 }),
+        Kind::Expanded if c.media && c.lyrics => (440.0, 246.0),
+        Kind::Expanded if c.media => (440.0, 192.0),
+        Kind::Expanded => (364.0, 124.0 + c.agents.min(3) as f32 * 26.0),
     }
 }
 
@@ -179,8 +177,7 @@ impl Island {
             media: self.has_media,
             lyrics: self.has_lyrics,
             indicators: self.indicators(),
-            agents: self.agents_shown,
-            agent_active: self.agents_active(),
+            agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
         }
@@ -193,7 +190,7 @@ impl Island {
 
     /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música).
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + (self.mic || self.mic_muted) as u32 + (self.timer.is_some() && self.has_media) as u32
+        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agents_active() as u32 + (self.timer.is_some() && self.has_media) as u32
     }
 
     pub fn agents_active(&self) -> bool {
@@ -297,7 +294,7 @@ impl Island {
             Kind::Expanded
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
-        } else if self.timer.is_some() || self.agents_active() {
+        } else if self.timer.is_some() {
             Kind::Compact
         } else {
             Kind::Idle
@@ -422,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_keep_their_summary_after_music_pauses() {
+    fn agents_keep_their_indicator_after_music_pauses() {
         let mut i = Island::new();
         let now = Instant::now();
         i.agents_working = 2;
@@ -432,7 +429,8 @@ mod tests {
         assert!(i.compact_media());
         i.set_media(true, false, now);
         i.update(now + PAUSE_LINGER);
-        assert_eq!(i.kind, Kind::Compact);
+        assert_eq!(i.kind, Kind::Idle);
+        assert_eq!(i.indicators(), 1);
         assert!(!i.compact_media());
         assert_eq!(i.agent_summary(), "2 trabalhando · 1 aguardando");
     }

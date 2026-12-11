@@ -7,7 +7,6 @@ use windows_core::{PCWSTR, w};
 
 pub struct Fonts {
     pub title: IDWriteTextFormat,
-    pub media_title: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
     pub clock: IDWriteTextFormat,
@@ -66,9 +65,8 @@ impl Fonts {
         let c = DWRITE_TEXT_ALIGNMENT_CENTER;
         Ok(Self {
             title: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0 * scale, l)?,
-            media_title: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 17.0 * scale, l)?,
             body: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, l)?,
-            small: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 11.5 * scale, l)?,
+            small: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 11.0 * scale, l)?,
             clock: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 28.0 * scale, l)?,
             icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0 * scale, c)?,
             icon_big: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 18.0 * scale, c)?,

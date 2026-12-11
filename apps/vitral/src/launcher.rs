@@ -281,7 +281,8 @@ impl Launcher {
         let left = m.left + ((m.right - m.left) - w) / 2;
         let top = m.top + ((m.bottom - m.top) as f32 * 0.18) as i32;
         let rc = RECT { left, top, right: left + w, bottom: (top + h).min(m.bottom - 8) };
-        let params = panel_params(18.0);
+        let mut params = panel_params(18.0);
+        params.tint = [0.04, 0.045, 0.06, 0.72];
         let win = GlassWin::new(gpu, rc, s, true, prints, params)?;
         crate::shelf::accept_drops(win.hwnd);
         win.show(true);

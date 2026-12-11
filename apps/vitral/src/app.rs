@@ -260,7 +260,16 @@ pub struct App {
 }
 
 fn island_params() -> GlassParams {
-    crate::appearance::glass(crate::appearance::Material::Chrome, 26.0)
+    let mut p = GlassParams::default();
+    // Ilha mais escura que o dock para o texto branco ficar legível sobre qualquer fundo.
+    p.tint = [0.04, 0.045, 0.06, 0.46];
+    p.body_alpha = 0.9;
+    p.shadow_opacity = 0.0;
+    p.refraction = 14.0;
+    p.edge_width = 12.0;
+    p.cursor_radius = 70.0;
+    p.cursor_intensity = 0.07;
+    p
 }
 
 /// Retângulo da janela: centralizada no topo do monitor (área inteira, não só a útil).
@@ -921,21 +930,17 @@ impl App {
         let (w, _h) = self.win_size();
         let shape = self.island.shape(w, self.scale);
         let visible = self.island.visible(w, self.scale);
-        self.params = if self.island.kind == Kind::Expanded {
-            crate::appearance::glass(crate::appearance::Material::Panel, self.island.corner_radius())
-        } else {
-            GlassParams { corner_radius: self.island.corner_radius(), ..island_params() }
-        };
+        self.params.corner_radius = self.island.corner_radius();
         let radius_px = self.params.corner_radius * self.scale;
         self.apply_region(shape, radius_px);
         let line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
         let next_line: Option<String> = self.lyric_next();
         // Vidro levemente tingido com a cor da capa enquanto mostra a música.
-        let base = self.params.tint;
+        let base = island_params().tint;
         let accent = self.media_art.as_ref().map(|a| a.accent);
         self.params.tint = match accent {
             Some(a) if self.island.has_media && matches!(self.island.kind, Kind::Compact | Kind::Expanded) => {
-                let k = 0.12;
+                let k = 0.22;
                 [base[0] + (a[0] * 0.5 - base[0]) * k, base[1] + (a[1] * 0.5 - base[1]) * k, base[2] + (a[2] * 0.5 - base[2]) * k, base[3]]
             }
             _ => base,
