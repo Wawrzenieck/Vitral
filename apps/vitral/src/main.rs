@@ -12,6 +12,7 @@ mod dock;
 mod minfx;
 mod draw;
 mod glasswin;
+mod game_overlay;
 mod island;
 mod launcher;
 mod shelf;
@@ -172,7 +173,7 @@ fn measure_fps() {
         unsafe {
             GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
         }
-        let f = fps.as_mut().map(|m| m.sample(pid));
+        let f = fps.as_mut().and_then(|m| m.sample(pid));
         let g = gpu.as_mut().and_then(|g| g.sample());
         let c = cpu.sample();
         write_out(&format!("processo {pid}: FPS {f:?}  CPU {c:?}%  GPU {g:?}%\n"));

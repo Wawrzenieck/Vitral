@@ -97,6 +97,8 @@ const TIMER_PASTE: usize = 9;
 const TIMER_RULES: usize = 10;
 /// Copiar da bandeja do Explorer os ícones de quem não respondeu ao aviso.
 const TIMER_TRAY_IMPORT: usize = 11;
+const TIMER_GAME_OVERLAY: usize = 12;
+const HK_GAME_OVERLAY: i32 = 5;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -176,6 +178,8 @@ pub struct App {
     hidden_fullscreen: bool,
     /// Modo jogo ativo (algo em tela cheia e o modo ligado no menu).
     game_mode: bool,
+    game_overlay: crate::game_overlay::GameOverlay,
+    game_overlay_timer: bool,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -290,6 +294,12 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let wc_dock = WNDCLASSEXW { lpfnWndProc: Some(dock_wndproc), lpszClassName: dock::CLASS_NAME, ..wc };
         RegisterClassExW(&wc_dock);
         let wc_panel = WNDCLASSEXW { lpfnWndProc: Some(panel_wndproc), lpszClassName: crate::glasswin::CLASS_NAME, ..wc };
+        let wc_game = WNDCLASSEXW {
+            lpfnWndProc: Some(crate::game_overlay::wndproc),
+            lpszClassName: crate::game_overlay::CLASS_NAME,
+            ..wc
+        };
+        let _ = RegisterClassExW(&wc_game);
         RegisterClassExW(&wc_panel);
 
         // Modo de segurança: duas aberturas seguidas que não chegaram a 30 s.
@@ -367,6 +377,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             user_hidden: false,
             hidden_fullscreen: false,
             game_mode: false,
+            game_overlay: Default::default(),
+            game_overlay_timer: false,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -475,7 +487,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             Err(e) => log::warn!("câmera/microfone: indisponível ({e})"),
         }
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q')] {
+        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
@@ -1068,6 +1080,28 @@ impl App {
         if want != self.game_mode {
             self.set_game_mode(want);
         }
+        self.update_game_overlay();
+    }
+
+    fn update_game_overlay(&mut self) {
+        let target = if !self.safe_mode && self.settings.get_bool("faixa_fps", false) && !sys::is_game_fullscreen() {
+            let foreground = unsafe { GetForegroundWindow() };
+            let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
+            sys::foreground_fullscreen_on(monitor, self.hwnd).map(|hwnd| (hwnd, monitor))
+        } else {
+            None
+        };
+        if target.is_some() != self.game_overlay_timer {
+            unsafe {
+                if target.is_some() {
+                    self.game_overlay_timer = SetTimer(Some(self.hwnd), TIMER_GAME_OVERLAY, 1000, None) != 0;
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_GAME_OVERLAY);
+                    self.game_overlay_timer = false;
+                }
+            }
+        }
+        self.game_overlay.update(target, self.print_visible);
     }
 
     /// Modo jogo: enquanto algo está em tela cheia, o Vitral fica com prioridade baixa,
@@ -2393,6 +2427,7 @@ impl App {
 
     fn finish(&mut self) -> i32 {
         crate::keyhook::stop();
+        self.game_overlay.shutdown();
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
@@ -2772,6 +2807,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(false),
                     HK_MIC => a.toggle_mic(),
+                    HK_GAME_OVERLAY => {
+                        let on = !a.settings.get_bool("faixa_fps", false);
+                        a.settings.set_bool("faixa_fps", on);
+                        a.save_settings();
+                        a.update_game_overlay();
+                    }
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
                         a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);
@@ -2801,6 +2842,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_CLOCK => a.dirty = true,
+                    TIMER_GAME_OVERLAY => a.update_game_overlay(),
                     TIMER_QUIT => PostQuitMessage(0),
                     TIMER_DOCK => {
                         if let Some(d) = &mut a.dock {

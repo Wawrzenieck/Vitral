@@ -80,34 +80,38 @@ fn notification_state() -> i32 {
 /// Há um jogo, vídeo ou apresentação em tela cheia no monitor `hmon`?
 /// Janelas apenas maximizadas (com barra de título) não contam.
 pub fn is_fullscreen_on(hmon: HMONITOR, ours: HWND) -> bool {
+    let state = notification_state();
+    state == QUNS_RUNNING_D3D_FULL_SCREEN.0
+        || state == QUNS_PRESENTATION_MODE.0
+        || foreground_fullscreen_on(hmon, ours).is_some()
+}
+
+/// Uma janela que cobre o monitor (inclusive em tela cheia sem bordas).
+pub fn foreground_fullscreen_on(hmon: HMONITOR, ours: HWND) -> Option<HWND> {
     unsafe {
-        let state = notification_state();
-        if state == QUNS_RUNNING_D3D_FULL_SCREEN.0 || state == QUNS_PRESENTATION_MODE.0 {
-            return true;
-        }
         let fg = GetForegroundWindow();
         if fg.is_invalid() || fg == ours {
-            return false;
+            return None;
         }
         let mut cls = [0u16; 64];
         let n = GetClassNameW(fg, &mut cls) as usize;
         let cls = String::from_utf16_lossy(&cls[..n]);
         if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
-            return false;
+            return None;
         }
         if MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != hmon {
-            return false;
+            return None;
         }
         let style = GetWindowLongW(fg, GWL_STYLE) as u32;
         if IsZoomed(fg).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
-            return false;
+            return None;
         }
         let mut r = RECT::default();
         if GetWindowRect(fg, &mut r).is_err() {
-            return false;
+            return None;
         }
         let m = monitor_info(hmon).rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+        (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom).then_some(fg)
     }
 }
 

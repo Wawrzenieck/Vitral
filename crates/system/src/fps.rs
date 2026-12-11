@@ -11,9 +11,10 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, WIN32_ERROR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::*;
-use windows_core::{GUID, PCWSTR, PWSTR};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_core::{GUID, PCWSTR, PWSTR, w};
 
 const SESSION: &str = "Vitral-FPS";
 /// Microsoft-Windows-DXGI: evento 42 = Present começou.
@@ -28,6 +29,7 @@ static COUNTS: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
 pub enum FpsError {
     /// Precisa estar no grupo "Usuários de log de desempenho" (ou ser administrador).
     NeedPermission,
+    Busy,
     Other(u32),
 }
 
@@ -35,6 +37,33 @@ pub struct FpsMeter {
     handle: CONTROLTRACE_HANDLE,
     thread: Option<JoinHandle<()>>,
     last: Instant,
+    _lease: SessionLease,
+}
+
+struct SessionLease(HANDLE);
+
+impl SessionLease {
+    fn acquire() -> Result<Self, FpsError> {
+        // O diagnóstico de terminal e a faixa compartilham o mesmo nome de sessão ETW.
+        let mutex = unsafe { CreateMutexW(None, false, w!("Global\\VitralFpsEtw")) }
+            .map_err(|e| FpsError::Other(e.code().0 as u32))?;
+        let wait = unsafe { WaitForSingleObject(mutex, 0) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            Ok(Self(mutex))
+        } else {
+            unsafe { let _ = CloseHandle(mutex); }
+            Err(FpsError::Busy)
+        }
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -81,6 +110,7 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
 
 impl FpsMeter {
     pub fn start() -> Result<Self, FpsError> {
+        let lease = SessionLease::acquire()?;
         let name = wide(SESSION);
         let mut handle = CONTROLTRACE_HANDLE::default();
         let mut props = properties();
@@ -97,42 +127,56 @@ impl FpsMeter {
         if err != WIN32_ERROR(0) {
             return Err(FpsError::Other(err.0));
         }
+        let mut enabled = false;
+        let mut last_error = WIN32_ERROR(0);
         for guid in [DXGI, D3D9] {
             let e = unsafe { EnableTraceEx2(handle, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 4, u64::MAX, 0, 0, None) };
             if e != WIN32_ERROR(0) {
                 log::warn!("fps: provedor {guid:?} não ligou ({})", e.0);
+                last_error = e;
+            } else {
+                enabled = true;
             }
+        }
+        if !enabled {
+            stop_session();
+            return Err(if last_error == ERROR_ACCESS_DENIED { FpsError::NeedPermission } else { FpsError::Other(last_error.0) });
+        }
+        let mut name = wide(SESSION);
+        let mut logfile = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name.as_mut_ptr()), ..Default::default() };
+        logfile.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        logfile.Anonymous2.EventRecordCallback = Some(on_event);
+        let trace = unsafe { OpenTraceW(&mut logfile) };
+        if trace.Value == u64::MAX {
+            let error = unsafe { windows::Win32::Foundation::GetLastError() };
+            stop_session();
+            return Err(if error == ERROR_ACCESS_DENIED { FpsError::NeedPermission } else { FpsError::Other(error.0) });
         }
         if let Ok(mut m) = COUNTS.lock() {
             *m = Some(HashMap::new());
         }
         let thread = std::thread::Builder::new().name("fps-etw".into()).stack_size(128 * 1024).spawn(move || {
-            let mut name = wide(SESSION);
-            let mut log = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name.as_mut_ptr()), ..Default::default() };
-            log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
-            log.Anonymous2.EventRecordCallback = Some(on_event);
-            let t = unsafe { OpenTraceW(&mut log) };
-            if t.Value == u64::MAX {
-                log::warn!("fps: não deu para ler a sessão");
-                return;
-            }
             // Fica aqui até a sessão ser parada.
-            let _ = unsafe { ProcessTrace(&[t], None, None) };
-            let _ = unsafe { CloseTrace(t) };
+            let _ = unsafe { ProcessTrace(&[trace], None, None) };
+            let _ = unsafe { CloseTrace(trace) };
         });
         let thread = match thread {
             Ok(t) => Some(t),
             Err(_) => {
+                unsafe { let _ = CloseTrace(trace); }
                 stop_session();
                 return Err(FpsError::Other(0));
             }
         };
         log::info!("fps: medindo pelo ETW");
-        Ok(Self { handle, thread, last: Instant::now() })
+        Ok(Self { handle, thread, last: Instant::now(), _lease: lease })
     }
 
     /// Quadros por segundo do processo `pid` desde a última leitura (zera a contagem de todos).
-    pub fn sample(&mut self, pid: u32) -> f32 {
+    pub fn sample(&mut self, pid: u32) -> Option<f32> {
+        if self.thread.as_ref().is_some_and(|t| t.is_finished()) {
+            return None;
+        }
         let dt = self.last.elapsed().as_secs_f32().max(0.05);
         self.last = Instant::now();
         let n = COUNTS.lock().ok().and_then(|mut m| {
@@ -141,7 +185,7 @@ impl FpsMeter {
             m.clear();
             n
         });
-        n.unwrap_or(0) as f32 / dt
+        n.map(|frames| frames as f32 / dt)
     }
 }
 
