@@ -392,14 +392,53 @@ mod keyboard_tests {
 
 /// Mostra a área de trabalho (como Win+D); clicar de novo traz as janelas de volta.
 pub fn toggle_desktop() {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+    // Feito pela própria Vitral: o "mostrar a área de trabalho" do Windows passa pela barra de
+    // tarefas e não funciona com ela escondida. 1º clique minimiza as janelas; 2º traz de volta.
+    use std::sync::Mutex;
+    static HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    struct S {
+        own: u32,
+        out: Vec<HWND>,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows_core::BOOL {
+        let s = unsafe { &mut *(lp.0 as *mut S) };
+        if crate::apps::is_app_window(h, s.own) {
+            s.out.push(h);
+        }
+        TRUE
+    }
+    let mut s = S { own: std::process::id(), out: Vec::new() };
     unsafe {
-        match CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER) {
-            Ok(sh) => {
-                let _ = sh.ToggleDesktop();
+        let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize));
+    }
+    // Da de cima para a de baixo; só as que estão à mostra.
+    let shown: Vec<HWND> = s.out.into_iter().filter(|h| unsafe { !IsIconic(*h).as_bool() }).collect();
+    let mut hidden = HIDDEN.lock().unwrap();
+    if shown.is_empty() && !hidden.is_empty() {
+        // Área de trabalho à mostra: devolve as janelas, a de baixo primeiro (a de cima fica na frente).
+        let list = std::mem::take(&mut *hidden);
+        let mut top = None;
+        for h in list.iter().rev().map(|h| HWND(*h as *mut _)) {
+            if unsafe { IsWindow(Some(h)).as_bool() && IsIconic(h).as_bool() } {
+                unsafe {
+                    let _ = ShowWindowAsync(h, SW_RESTORE);
+                }
+                top = Some(h);
             }
-            Err(e) => log::warn!("área de trabalho: não deu para chamar o Windows ({e})"),
+        }
+        if let Some(h) = top {
+            unsafe {
+                let _ = SetForegroundWindow(h);
+            }
+        }
+        log::info!("área de trabalho: {} janela(s) de volta", list.len());
+        return;
+    }
+    *hidden = shown.iter().map(|h| h.0 as isize).collect();
+    for h in &shown {
+        unsafe {
+            let _ = ShowWindowAsync(*h, SW_MINIMIZE);
         }
     }
+    log::info!("área de trabalho: {} janela(s) minimizada(s)", shown.len());
 }

@@ -1695,6 +1695,7 @@ impl App {
                 self.save_settings();
                 self.set_taskbar_hidden(hide);
             }
+            dock::Request::AllApps => self.toggle_launcher(crate::launcher::Mode::Apps),
             dock::Request::TurnOff => {
                 self.settings.set_bool("dock", false);
                 self.save_settings();
@@ -1859,7 +1860,7 @@ impl App {
         }
     }
 
-    fn toggle_launcher(&mut self, start: bool) {
+    fn toggle_launcher(&mut self, mode: crate::launcher::Mode) {
         if self.launcher.take().is_some() {
             if let Some(d) = &mut self.search {
                 d.closed();
@@ -1871,7 +1872,7 @@ impl App {
             return;
         }
         let (Some(g), Some(d)) = (&self.gfx, &mut self.search) else { return };
-        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints, start) {
+        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints, mode) {
             Ok(l) => self.launcher = Some(l),
             Err(e) => log::warn!("busca rápida: não abriu ({e})"),
         }
@@ -1881,6 +1882,11 @@ impl App {
     fn handle_launcher(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let (Some(l), Some(d)) = (&mut self.launcher, &mut self.search) else { return None };
         let (r, close, after) = l.handle(msg, wp, lp, d);
+        if let crate::launcher::After::PinDock(launch) = &after {
+            if let Some(dk) = &mut self.dock {
+                dk.pin_launch(launch, &mut self.settings);
+            }
+        }
         if close {
             // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
             // a busca pela metade.
@@ -1991,7 +1997,7 @@ impl App {
             CMD_NEXT | CMD_PREV if self.switcher.is_none() => {
                 // Fecha a busca, se estiver aberta: o Alt+Tab manda.
                 if self.launcher.is_some() {
-                    self.toggle_launcher(false);
+                    self.toggle_launcher(crate::launcher::Mode::Search);
                 }
                 self.switcher = crate::switcher::Switcher::new(self.hmon, self.opts.prints, cmd == CMD_PREV);
                 if self.switcher.is_none() {
@@ -2140,7 +2146,7 @@ impl App {
             topbar::Request::Start => {
                 // O menu Iniciar do Vitral é a busca com os apps mais usados e os botões de energia.
                 if self.search.is_some() && self.settings.get_bool("iniciar_do_vitral", true) {
-                    self.toggle_launcher(true);
+                    self.toggle_launcher(crate::launcher::Mode::Start);
                 } else {
                     vitral_shell::vdesk::open_start();
                 }
@@ -2558,6 +2564,13 @@ impl App {
                 if let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) {
                     b.demo_panel(&g.gpu, kind, tab);
                 }
+            }
+            "dock-todos-os-apps" => {
+                // A lista de apps chega de outro thread; a grade se redesenha quando ela chega.
+                if self.search.is_none() {
+                    self.search = Some(crate::launcher::SearchData::load());
+                }
+                self.toggle_launcher(crate::launcher::Mode::Apps);
             }
             "dock-lupa" => {
                 if let Some(d) = &mut self.dock {
@@ -3840,7 +3853,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 as i32 {
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
-                    HK_SEARCH => a.toggle_launcher(false),
+                    HK_SEARCH => a.toggle_launcher(crate::launcher::Mode::Search),
                     HK_MIC => a.toggle_mic(),
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),

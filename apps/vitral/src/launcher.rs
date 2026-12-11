@@ -41,6 +41,26 @@ const ROWS: usize = 9;
 const TOP: f32 = 70.0;
 const H: f32 = TOP + ROW * ROWS as f32 + 40.0;
 
+// Grade de todos os apps (botão do dock).
+const COLS: usize = 6;
+const GRID_ROWS: usize = 4;
+const CELL_W: f32 = 124.0;
+const CELL_H: f32 = 108.0;
+const GICON: f32 = 52.0;
+const GW: f32 = 20.0 * 2.0 + CELL_W * COLS as f32;
+const GH: f32 = TOP + CELL_H * GRID_ROWS as f32 + 44.0;
+
+/// Como a busca foi aberta.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Alt+Espaço: busca de tudo.
+    Search,
+    /// Botão Iniciar: apps mais usados e energia.
+    Start,
+    /// Botão do dock: grade com todos os apps.
+    Apps,
+}
+
 const G_SEARCH: &str = "\u{E721}";
 const G_FOLDER: &str = "\u{E8B7}";
 const G_PROMPT: &str = "\u{E82F}";
@@ -77,6 +97,9 @@ pub struct SearchData {
     /// Quantas vezes cada coisa foi escolhida (para subir na lista).
     usage: HashMap<String, u32>,
     usage_path: PathBuf,
+    /// Apps fixados no topo da grade de todos os apps (IDs, na ordem em que foram fixados).
+    grid_pins: Vec<String>,
+    grid_pins_path: PathBuf,
     /// Hora do último "recortar a tela" (para avisar quando a imagem chegar).
     pub snip_at: Option<Instant>,
     /// Prateleira de arquivos e imagens copiadas (a mais nova primeiro).
@@ -99,6 +122,8 @@ impl SearchData {
             .lines()
             .filter_map(|l| l.split_once('\t').and_then(|(n, k)| Some((k.to_string(), n.parse().ok()?))))
             .collect();
+        let grid_pins_path = dir.join("apps_fixados.txt");
+        let grid_pins = std::fs::read_to_string(&grid_pins_path).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         Self {
             history: History::load(Some(dir.join("copias_fixadas.txt"))),
             prompts: Prompts::load(Some(dir.join("prompts.txt"))),
@@ -109,6 +134,8 @@ impl SearchData {
             recent: Arc::new(Mutex::new(Vec::new())),
             usage,
             usage_path,
+            grid_pins,
+            grid_pins_path,
             snip_at: None,
             shelf: crate::shelf::Shelf::load(&dir),
             images: Vec::new(),
@@ -140,6 +167,23 @@ impl SearchData {
             }
         }
         true
+    }
+
+    /// Fixa ou solta um app no topo da grade. Devolve se ficou fixado.
+    fn toggle_grid_pin(&mut self, id: &str) -> bool {
+        let on = match self.grid_pins.iter().position(|p| p == id) {
+            Some(k) => {
+                self.grid_pins.remove(k);
+                false
+            }
+            None => {
+                self.grid_pins.push(id.to_string());
+                true
+            }
+        };
+        let body: String = self.grid_pins.iter().map(|p| format!("{p}\n")).collect();
+        let _ = std::fs::write(&self.grid_pins_path, body);
+        on
     }
 
     fn used(&mut self, key: &str) {
@@ -237,6 +281,8 @@ pub enum After {
     None,
     /// Colar na janela que estava na frente.
     Paste(HWND),
+    /// Fixar este app no dock (`shell:AppsFolder\<ID>`).
+    PinDock(String),
 }
 
 pub struct Launcher {
@@ -259,6 +305,8 @@ pub struct Launcher {
     /// Aberto pelo botão Iniciar: mostra os apps mais usados e os botões de energia.
     start: bool,
     power_hits: Vec<(u8, D2D_RECT_F)>,
+    /// Grade com todos os apps (aberta pelo botão do dock).
+    grid: bool,
     /// Botão de energia clicado uma vez (precisa de um segundo clique para valer).
     power_armed: Option<(u8, Instant)>,
     /// Linha apertada com o mouse (para arrastar arquivos da prateleira).
@@ -268,7 +316,8 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn open(gpu: &Gpu, data: &mut SearchData, notify: HWND, prints: bool, start: bool) -> windows_core::Result<Self> {
+    pub fn open(gpu: &Gpu, data: &mut SearchData, notify: HWND, prints: bool, mode: Mode) -> windows_core::Result<Self> {
+        let (start, grid) = (mode == Mode::Start, mode == Mode::Apps);
         let prev_fg = unsafe { GetForegroundWindow() };
         let mut pt = POINT::default();
         unsafe {
@@ -277,9 +326,10 @@ impl Launcher {
         let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
         let m = sys::monitor_info(hmon).rcWork;
         let s = sys::monitor_scale(hmon);
-        let (w, h) = ((W * s) as i32, (H * s) as i32);
+        let (w, h) = if grid { ((GW * s) as i32, (GH * s) as i32) } else { ((W * s) as i32, (H * s) as i32) };
         let left = m.left + ((m.right - m.left) - w) / 2;
-        let top = m.top + ((m.bottom - m.top) as f32 * 0.18) as i32;
+        // A grade fica no meio da tela, acima do dock; a busca, mais para cima.
+        let top = if grid { m.top + ((m.bottom - m.top) - h) / 2 } else { m.top + ((m.bottom - m.top) as f32 * 0.18) as i32 };
         let rc = RECT { left, top, right: left + w, bottom: (top + h).min(m.bottom - 8) };
         let mut params = panel_params(18.0);
         params.tint = [0.04, 0.045, 0.06, 0.72];
@@ -293,7 +343,7 @@ impl Launcher {
         data.refresh(notify);
         let mut l = Self {
             win,
-            edit: TextEdit::new("Buscar apps, projetos, prompts, copiados… ou faça uma conta", false),
+            edit: TextEdit::new(if grid { "Buscar um app" } else { "Buscar apps, projetos, prompts, copiados… ou faça uma conta" }, false),
             prev_fg,
             notify,
             items: Vec::new(),
@@ -309,6 +359,7 @@ impl Launcher {
             query: String::new(),
             start,
             power_hits: Vec::new(),
+            grid,
             power_armed: None,
             press: None,
             dragging: false,
@@ -326,6 +377,36 @@ impl Launcher {
         let raw = self.edit.text.clone();
         let q = search::normalize(raw.trim());
         let mut v: Vec<(Item, u32)> = Vec::new();
+        if self.grid {
+            // Grade: os fixados primeiro, depois todos em ordem alfabética; digitando, só os que combinam.
+            let apps = data.apps.lock().unwrap();
+            if q.is_empty() {
+                for p in &data.grid_pins {
+                    if let Some((name, id)) = apps.iter().find(|(_, id)| id == p) {
+                        v.push((Item::App { name: name.clone(), id: id.clone() }, 2));
+                    }
+                }
+            }
+            for (name, id) in apps.iter() {
+                if q.is_empty() && data.grid_pins.contains(id) {
+                    continue;
+                }
+                let sc = if q.is_empty() { 1 } else { search::score(&q, &search::normalize(name)) };
+                if sc > 0 {
+                    v.push((Item::App { name: name.clone(), id: id.clone() }, sc));
+                }
+            }
+            drop(apps);
+            if !q.is_empty() {
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+            }
+            self.items = v;
+            self.query = raw;
+            self.sel = 0;
+            self.first = 0;
+            self.dirty = true;
+            return;
+        }
         let boost = |key: &str| data.usage.get(key).map_or(0, |n| (*n).min(20) * 2);
         let projects = data.projects.lock().unwrap().clone();
         if q.is_empty() && self.start {
@@ -554,6 +635,9 @@ impl Launcher {
     }
 
     pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, data: &SearchData) -> windows_core::Result<()> {
+        if self.grid {
+            return self.frame_grid(gpu, capture, quality, data);
+        }
         // A janela cresce e encolhe com o número de resultados.
         let s = self.win.scale;
         let ph = TOP + ROW * self.items.len().clamp(1, ROWS) as f32 + 40.0;
@@ -680,11 +764,115 @@ impl Launcher {
         Ok(())
     }
 
+    /// Grade de todos os apps: ícones grandes com o nome embaixo.
+    fn frame_grid(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, data: &SearchData) -> windows_core::Result<()> {
+        let s = self.win.scale;
+        let (w, h) = self.win.size_px();
+        let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
+        let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
+        let page = COLS * GRID_ROWS;
+        let cells: Vec<(usize, String, String, bool)> = self
+            .items
+            .iter()
+            .enumerate()
+            .skip(self.first)
+            .take(page)
+            .filter_map(|(i, (it, _))| match it {
+                Item::App { name, id } => Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id))),
+                _ => None,
+            })
+            .collect();
+        // Ícones carregados aos poucos (10 por quadro), para a grade abrir na hora.
+        let px = (GICON * s) as u32;
+        let mut pending = false;
+        let mut loaded = 0;
+        for (_, _, id, _) in &cells {
+            if !self.icons.contains_key(id) {
+                if loaded < 10 {
+                    let bmp = apps::load_icon(gpu, &AppRef { launch: id.clone(), name: String::new(), exe: None, aumid: None }, px);
+                    self.icons.insert(id.clone(), bmp);
+                    loaded += 1;
+                } else {
+                    pending = true;
+                }
+            }
+        }
+        let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
+        let loading = data.apps.lock().unwrap().is_empty();
+        let hint = self.hint.clone().unwrap_or_else(|| "Clique para abrir  ·  botão direito fixa  ·  digite para buscar  ·  Esc fecha".to_string());
+        let dw = gpu.dwrite.clone();
+        let icons = &self.icons;
+        let edit = &mut self.edit;
+        let (sel, first, total) = (self.sel, self.first, self.items.len());
+        let mut hits = Vec::new();
+        self.win.draw(gpu, capture, quality, shape, cursor, |c| {
+            let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
+            c.white(0.55);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, G_SEARCH, sr(rect(20.0, 14.0, 30.0, 40.0)));
+            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, GW - 74.0, 32.0)), true, false);
+            c.white(0.1);
+            c.fill_round(sr(rect(16.0, TOP - 6.0, GW - 32.0, 1.0)), 0.0);
+            if cells.is_empty() {
+                c.white(0.55);
+                let msg = if loading { "Lendo os apps…" } else { "Nenhum app com esse nome" };
+                text::draw(c.d2d, &c.fonts.body_center, c.brush, msg, sr(rect(0.0, TOP + 60.0, GW, 24.0)));
+            }
+            for (k, (i, name, id, pinned)) in cells.iter().enumerate() {
+                let (col, row) = (k % COLS, k / COLS);
+                let r = rect(20.0 + col as f32 * CELL_W, TOP + row as f32 * CELL_H, CELL_W, CELL_H - 4.0);
+                if *i == sel || hover == Some(*i) {
+                    c.white(if *i == sel { 0.14 } else { 0.08 });
+                    c.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(12.0));
+                }
+                hits.push((*i, r));
+                let ir = rect(r.left + (CELL_W - GICON) * 0.5, r.top + 12.0, GICON, GICON);
+                match icons.get(id).and_then(|b| b.as_ref()) {
+                    Some(bmp) => unsafe {
+                        c.d2d.DrawBitmap(bmp, Some(&sr(ir)), c.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    },
+                    None => {
+                        c.white(0.08);
+                        c.fill_round(sr(ir), c.s(12.0));
+                        c.white(0.85);
+                        text::draw(c.d2d, &c.fonts.icon_big, c.brush, G_APP, sr(rect(ir.left, ir.top + 8.0, GICON, GICON - 8.0)));
+                    }
+                }
+                if *pinned {
+                    c.accent(1.0);
+                    text::draw(c.d2d, &c.fonts.small_icon, c.brush, G_PIN, sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
+                }
+                let short: String = if name.chars().count() > 16 { name.chars().take(15).collect::<String>() + "…" } else { name.clone() };
+                c.white(0.92);
+                text::draw(c.d2d, &c.fonts.body_center, c.brush, &short, sr(rect(r.left + 4.0, r.top + 12.0 + GICON + 10.0, CELL_W - 8.0, 20.0)));
+            }
+            if total > page {
+                // Barrinha de rolagem.
+                let rows = total.div_ceil(COLS);
+                let track = CELL_H * GRID_ROWS as f32 - 8.0;
+                let hh = (track * GRID_ROWS as f32 / rows as f32).max(18.0);
+                let yy = TOP + (track - hh) * (first / COLS) as f32 / (rows - GRID_ROWS) as f32;
+                c.white(0.18);
+                c.fill_round(sr(rect(GW - 10.0, yy, 3.0, hh)), c.s(1.5));
+            }
+            c.white(0.42);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, GH - 32.0, GW - 48.0, 18.0)));
+        })?;
+        self.hits = hits;
+        let fresh = self.opened.elapsed() < Duration::from_millis(500);
+        self.dirty = fresh || pending;
+        if fresh {
+            self.win.bg_dirty = true;
+        }
+        Ok(())
+    }
+
     fn ensure_visible(&mut self) {
+        // Na grade, a rolagem anda de linha em linha.
+        let (step, page) = if self.grid { (COLS, COLS * GRID_ROWS) } else { (1, ROWS) };
         if self.sel < self.first {
-            self.first = self.sel;
-        } else if self.sel >= self.first + ROWS {
-            self.first = self.sel + 1 - ROWS;
+            self.first = self.sel / step * step;
+        } else if self.sel >= self.first + page {
+            self.first = (self.sel / step + 1) * step - page;
         }
     }
 
@@ -711,6 +899,26 @@ impl Launcher {
                         self.edit.set("");
                         self.rebuild(data);
                     }
+                    VK_LEFT | VK_RIGHT if self.grid && self.edit.text.is_empty() => {
+                        let n = self.items.len();
+                        if n > 0 {
+                            self.sel = if vk == VK_RIGHT { (self.sel + 1).min(n - 1) } else { self.sel.saturating_sub(1) };
+                            self.ensure_visible();
+                        }
+                    }
+                    VK_DOWN | VK_UP | VK_NEXT | VK_PRIOR if self.grid => {
+                        let n = self.items.len();
+                        if n > 0 {
+                            let page = COLS * GRID_ROWS;
+                            self.sel = match vk {
+                                VK_DOWN => (self.sel + COLS).min(n - 1),
+                                VK_UP => self.sel.saturating_sub(COLS),
+                                VK_NEXT => (self.sel + page).min(n - 1),
+                                _ => self.sel.saturating_sub(page),
+                            };
+                            self.ensure_visible();
+                        }
+                    }
                     VK_DOWN | VK_UP | VK_NEXT | VK_PRIOR => {
                         let n = self.items.len();
                         if n > 0 {
@@ -726,6 +934,13 @@ impl Launcher {
                     VK_RETURN => {
                         let m = if alt { Mod::Alt } else if ctrl { Mod::Ctrl } else if shift { Mod::Shift } else { Mod::None };
                         return self.act(self.sel, m, data);
+                    }
+                    VK_P if ctrl && self.grid => {
+                        if let Some((Item::App { id, .. }, _)) = self.items.get(self.sel).cloned() {
+                            let on = data.toggle_grid_pin(&id);
+                            self.rebuild(data);
+                            self.hint = Some(if on { "Fixado no topo da grade." } else { "Tirado dos fixados." }.into());
+                        }
                     }
                     VK_P if ctrl => {
                         if let Some((Item::Clip(i), _)) = self.items.get(self.sel).cloned() {
@@ -817,8 +1032,13 @@ impl Launcher {
             }
             WM_MOUSEWHEEL => {
                 let d = ((wp.0 >> 16) & 0xffff) as i16;
-                let max = self.items.len().saturating_sub(ROWS);
-                self.first = if d < 0 { (self.first + 2).min(max) } else { self.first.saturating_sub(2) };
+                if self.grid {
+                    let max = self.items.len().div_ceil(COLS).saturating_sub(GRID_ROWS) * COLS;
+                    self.first = if d < 0 { (self.first + COLS).min(max) } else { self.first.saturating_sub(COLS) };
+                } else {
+                    let max = self.items.len().saturating_sub(ROWS);
+                    self.first = if d < 0 { (self.first + 2).min(max) } else { self.first.saturating_sub(2) };
+                }
                 self.dirty = true;
                 (done, false, After::None)
             }
@@ -852,6 +1072,41 @@ impl Launcher {
                 if let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) {
                     self.sel = i;
                     return self.act(i, Mod::None, data);
+                }
+                (done, false, After::None)
+            }
+            WM_RBUTTONUP if self.grid => {
+                let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) else { return (done, false, After::None) };
+                let Some((Item::App { name, id }, _)) = self.items.get(i).cloned() else { return (done, false, After::None) };
+                self.sel = i;
+                self.dirty = true;
+                let pinned = data.grid_pins.contains(&id);
+                let c = unsafe {
+                    let Ok(menu) = CreatePopupMenu() else { return (done, false, After::None) };
+                    let _ = AppendMenuW(menu, MF_STRING, 1, &text::tw("Abrir"));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                    let _ = AppendMenuW(menu, MF_STRING, 2, &text::tw(if pinned { "Tirar do topo da grade" } else { "Fixar no topo da grade" }));
+                    crate::menu::set_icon(menu, 2, '\u{E718}');
+                    let _ = AppendMenuW(menu, MF_STRING, 3, &text::tw("Fixar no dock"));
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, self.win.hwnd);
+                    let _ = DestroyMenu(menu);
+                    c
+                };
+                match c {
+                    1 => return self.act(i, Mod::None, data),
+                    2 => {
+                        let on = data.toggle_grid_pin(&id);
+                        self.rebuild(data);
+                        self.hint = Some(if on { crate::text::trf("{} fixado no topo da grade.", &name) } else { crate::text::trf("{} saiu dos fixados.", &name) });
+                    }
+                    3 => {
+                        self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
+                        self.dirty = true;
+                        return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
+                    }
+                    _ => {}
                 }
                 (done, false, After::None)
             }

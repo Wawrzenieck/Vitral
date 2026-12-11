@@ -186,7 +186,23 @@ impl AutoHide {
 }
 
 /// Tamanhos dos ícones (nome, DIP, valor salvo).
-pub const ICON_SIZES: [(&str, f32, &str); 3] = [("Pequenos", 40.0, "pequeno"), ("Médios", 48.0, "medio"), ("Grandes", 58.0, "grande")];
+pub const ICON_SIZES: [(&str, f32, &str); 3] = [("Pequenos", 38.0, "pequeno"), ("Médios", 44.0, "medio"), ("Grandes", 54.0, "grande")];
+
+/// Botão "Todos os apps" (logo do Windows) no meio do dock. Fica salvo junto com os fixados,
+/// para guardar o lugar se a pessoa arrastar.
+pub const ALL_APPS: &str = "vitral:todos-os-apps";
+
+fn is_all_apps(it: &Item) -> bool {
+    it.app.launch == ALL_APPS
+}
+
+fn all_apps_item(icon: f32) -> Item {
+    let app = AppRef { launch: ALL_APPS.into(), name: "Todos os apps".into(), exe: None, aumid: None };
+    let mut it = Item::new(app, true, icon, false);
+    it.appear.target = 1.0;
+    it.icon_tried = true;
+    it
+}
 
 struct Item {
     app: AppRef,
@@ -257,6 +273,8 @@ pub enum Request {
     ToggleTaskbar,
     /// Desligar o dock.
     TurnOff,
+    /// Abrir (ou fechar) a grade com todos os apps.
+    AllApps,
 }
 
 pub struct Dock {
@@ -372,7 +390,7 @@ impl Dock {
         if edge != self.edge || full_bar != self.full_bar {
             self.set_edge(edge, full_bar);
         }
-        let icon = ICON_SIZES.iter().find(|item| Some(item.2) == settings.get("dock_tamanho")).map_or(48.0, |item| item.1);
+        let icon = ICON_SIZES.iter().find(|item| Some(item.2) == settings.get("dock_tamanho")).map_or(44.0, |item| item.1);
         if icon != self.icon {
             self.icon = icon;
             let size = self.ic();
@@ -426,7 +444,7 @@ impl Dock {
             let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-            let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(48.0);
+            let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(44.0);
             let mut params = GlassParams::default();
             params.corner_radius = 20.0;
             params.shadow_opacity = 0.0;
@@ -499,10 +517,21 @@ impl Dock {
                 Some(s) => s.split('|').filter(|p| !p.is_empty()).map(String::from).collect(),
                 None => apps::taskbar_pins(),
             };
-            for p in pins {
-                let a = AppRef::from_launch(&p);
+            for p in &pins {
+                if p == ALL_APPS {
+                    if !d.items.iter().any(is_all_apps) {
+                        d.items.push(all_apps_item(icon));
+                    }
+                    continue;
+                }
+                let a = AppRef::from_launch(p);
                 log::debug!("dock: fixado {:?} exe={:?} id={:?} ({p})", a.name, a.exe, a.aumid);
                 d.items.push(Item::new(a, true, icon, true));
+            }
+            // Primeira vez: o botão de todos os apps vai no meio dos fixados.
+            if !d.items.iter().any(is_all_apps) {
+                let at = d.items.len() / 2;
+                d.items.insert(at, all_apps_item(icon));
             }
             d.refresh_windows();
             for it in &mut d.items {
@@ -971,6 +1000,7 @@ impl Dock {
         if files.is_empty() {
             return;
         }
+        let on = on.filter(|&i| !self.items.get(i).is_some_and(is_all_apps));
         if let Some(it) = on.and_then(|i| self.items.get(i)) {
             let target = std::path::Path::new(&it.app.launch);
             if !it.app.launch.contains('?') && target.is_dir() {
@@ -1031,6 +1061,33 @@ impl Dock {
             self.save_pins(settings);
             self.dirty = true;
         }
+    }
+
+    /// Fixa um app no fim dos fixados (pela grade de todos os apps). Já fixado: não repete.
+    pub fn pin_launch(&mut self, launch: &str, settings: &mut Settings) {
+        let app = AppRef::from_launch(launch);
+        let same = |it: &Item| it.app.launch.eq_ignore_ascii_case(launch) || (app.aumid.is_some() && it.app.aumid == app.aumid);
+        if self.items.iter().any(|it| it.pinned && same(it)) {
+            return;
+        }
+        let at = self.pinned_count();
+        match self.items.iter().position(|it| !it.pinned && same(it)) {
+            Some(j) => {
+                let mut x = self.items.remove(j);
+                x.pinned = true;
+                x.app = app;
+                self.items.insert(at.min(self.items.len()), x);
+            }
+            None => {
+                let mut x = Item::new(app, true, self.ic(), false);
+                x.appear.target = 1.0;
+                self.items.insert(at.min(self.items.len()), x);
+            }
+        }
+        log::info!("dock: fixado pela grade {launch}");
+        self.save_pins(settings);
+        self.region = None;
+        self.dirty = true;
     }
 
     fn save_pins(&self, settings: &mut Settings) {
@@ -1541,6 +1598,9 @@ impl Dock {
         for it in &mut self.items {
             if !it.icon_tried {
                 it.icon_tried = true;
+                if is_all_apps(it) {
+                    continue;
+                }
                 crate::watchdog::busy(crate::watchdog::Ui::Dock);
                 let px = ((self.icon * MAG * s).ceil() as u32).clamp(32, 256);
                 // Ordem: o que a pessoa escolheu, o pacote de ícones, o do próprio app.
@@ -1664,6 +1724,19 @@ impl Dock {
                 }
                 let bmp_alpha = alpha * if down { 0.82 } else { 1.0 };
                 match &it.icon {
+                    // Todos os apps: as quatro janelas do logo do Windows.
+                    _ if is_all_apps(it) => {
+                        let (w, h) = (r.right - r.left, r.bottom - r.top);
+                        let side = w * 0.62;
+                        let gap = side * 0.07;
+                        let cell = (side - gap) / 2.0;
+                        let (x0, y0) = (r.left + (w - side) * 0.5, r.top + (h - side) * 0.5);
+                        ctx.color(0.25, 0.62, 1.0, bmp_alpha);
+                        for k in 0..4 {
+                            let (cx0, cy0) = (x0 + (k % 2) as f32 * (cell + gap), y0 + (k / 2) as f32 * (cell + gap));
+                            ctx.fill_round(D2D_RECT_F { left: cx0, top: cy0, right: cx0 + cell, bottom: cy0 + cell }, cell * 0.12);
+                        }
+                    }
                     // Grupo de apps: quadrado de vidro com até 4 ícones dentro.
                     _ if !it.minis.is_empty() => {
                         ctx.white(0.22 * bmp_alpha);
@@ -2037,7 +2110,7 @@ impl Dock {
                 let pressed = self.pressed.take();
                 if let Some(i) = self.dragging.take() {
                     let top = self.body_bottom() - self.body_h();
-                    if y < top - REMOVE_ABOVE {
+                    if y < top - REMOVE_ABOVE && !self.items.get(i).is_some_and(is_all_apps) {
                         if let Some(it) = self.items.get_mut(i) {
                             log::info!("dock: desafixado {}", it.app.name);
                             it.pinned = false;
@@ -2053,7 +2126,11 @@ impl Dock {
                     self.save_pins(settings);
                 } else if let Some((i, _, _)) = pressed {
                     if self.hit(x, y) == Some(i) {
-                        self.click(i);
+                        if self.items.get(i).is_some_and(is_all_apps) {
+                            req = Request::AllApps;
+                        } else {
+                            self.click(i);
+                        }
                     }
                 }
                 if !unsafe { cursor_inside(self.hwnd) } {
@@ -2066,13 +2143,18 @@ impl Dock {
             WM_MBUTTONUP => {
                 let (x, y) = pt();
                 if let Some(i) = self.hit(x, y) {
-                    self.launch(i);
+                    if self.items.get(i).is_some_and(is_all_apps) {
+                        req = Request::AllApps;
+                    } else {
+                        self.launch(i);
+                    }
                 }
                 Some(LRESULT(0))
             }
             WM_RBUTTONUP => {
                 let (x, y) = pt();
-                req = self.menu(self.hit(x, y), settings);
+                let on = self.hit(x, y).filter(|&i| !self.items.get(i).is_some_and(is_all_apps));
+                req = self.menu(on, settings);
                 Some(LRESULT(0))
             }
             m if m == WM_APP_DOCK_APPBAR => {
@@ -2293,7 +2375,16 @@ impl Dock {
             it.pinned = false;
         }
         let mut at = 0;
+        let mut has_all = false;
         for p in pins {
+            if p == ALL_APPS {
+                if !has_all {
+                    has_all = true;
+                    self.items.insert(at.min(self.items.len()), all_apps_item(ic));
+                    at += 1;
+                }
+                continue;
+            }
             let a = AppRef::from_launch(p);
             if let Some(k) = self.items.iter().position(|it| it.app.launch == a.launch || (a.exe.is_some() && it.app.exe == a.exe && it.app.aumid == a.aumid)) {
                 let mut it = self.items.remove(k);
@@ -2306,6 +2397,10 @@ impl Dock {
                 self.items.insert(at.min(self.items.len()), it);
             }
             at += 1;
+        }
+        // Primeira vez: o botão de todos os apps vai no meio dos fixados.
+        if !has_all {
+            self.items.insert((at / 2).min(self.items.len()), all_apps_item(ic));
         }
         self.pressed = None;
         self.dragging = None;

@@ -99,3 +99,14 @@ e depois saia e entre de novo no Windows:
 ```powershell
 Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 ```
+
+## Dock: botão de todos os apps e casinha da barra
+- [ ] O dock está um pouco menor que antes (ícones médios: 44 em vez de 48).
+- [ ] No meio dos fixados há um botão azul com 4 quadrados. Clicar abre a grade com todos os apps do PC,
+      em ordem alfabética, com ícone e nome. Clicar num app abre o app e fecha a grade. Esc fecha.
+- [ ] Na grade, digitar filtra (ex.: "cla" mostra o Claude). Rodinha do mouse e setas andam pela grade.
+- [ ] Botão direito num app da grade: "Fixar no topo da grade" (ele passa a ser o primeiro, com um alfinete)
+      e "Fixar no dock" (ele aparece no fim dos fixados do dock). Fechar e abrir a Vitral mantém os dois.
+- [ ] O botão de apps pode ser arrastado para outro lugar do dock e fica lá; arrastar para fora não o remove.
+- [ ] Casinha da barra de cima: 1º clique minimiza todas as janelas e mostra a área de trabalho;
+      2º clique traz todas de volta, a que estava na frente continua na frente.
