@@ -14,7 +14,7 @@ vitral.exe --agente "Nome do agente" erro ["texto"]
 - `pronto` e `erro`: a sessão fica em **Agentes** por até 30 minutos.
 - A ilha tenta identificar o projeto pela pasta atual. Use `--projeto "Nome ou caminho"` para indicar outro projeto e `--sessao "identificador"` para separar sessões do mesmo agente no mesmo projeto. Passe os mesmos valores ao atualizar o estado.
 - O texto é opcional (até 200 letras).
-- Se a ilha não estiver aberta, o comando termina sem fazer nada.
+- Se o Vitral não estiver rodando, o comando termina sem mostrar um aviso.
 
 ## Claude Code
 

@@ -217,3 +217,23 @@ faixa de jogos e navegador desligados para comparar as duas versões no mesmo ce
 - O build release e os testes do workspace passaram. Os testes gráficos foram executados
   no Windows 10 (build 19045). Windows 11, jogos em produção e o comportamento de
   memória por uma hora ficam para uma rodada posterior.
+
+## 10/12/2026 — Refinamento visual, agentes e Configurações (Windows 10, release)
+
+Comparação com `scripts\medir.ps1`, cerca de 40 segundos por versão após 6 segundos
+de aquecimento. Ilha, dock e barra superior ativos, com a mesma configuração nas
+duas versões. Bandeja, clima, consulta de IAs e faixa de jogos desligados.
+
+| Versão | RAM privada (média / pico) | CPU (média / pico) |
+|---|---|---|
+| Fase 7 | 18,7 / 18,8 MB | 0,012% / 0,16% |
+| Interface refinada | 18,8 / 19,4 MB | 0,029% / 0,33% |
+
+- Na amostra curta, a média subiu 0,1 MB e 0,017 ponto percentual de CPU. A medição
+  ficou abaixo de 40 MB e 0,5% de CPU; não foi feito teste prolongado nesta rodada.
+- 65 testes automatizados passaram. Foram verificados no Windows 10 a gravação de
+  contraste, movimento e tamanho, o menu **Mais** em um monitor de 1080 px de largura
+  e três avisos de agentes, incluindo dois projetos distintos do Codex.
+- Teste manual: abra **Ctrl+Alt+Shift+S**, experimente a prévia de tamanho e contraste,
+  confira o menu **Mais** em uma tela estreita e passe o mouse sobre um app aberto no
+  dock para ver a miniatura.
