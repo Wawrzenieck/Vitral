@@ -283,6 +283,8 @@ pub struct App {
     msg_bar_returned: u32,
     /// Modo de segurança: abriu depois de 2 falhas seguidas.
     safe_mode: bool,
+    /// Notificações só na ilha (balões e aviso de volume do Windows fora da tela).
+    only_island: bool,
     win_rect: RECT,
     region: Option<(i32, i32, i32, i32, i32)>,
     start: Instant,
@@ -477,6 +479,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             msg_taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             msg_bar_returned: RegisterWindowMessageW(w!("VitralBarraDevolvida")),
             safe_mode,
+            only_island: false,
             win_rect: r,
             region: None,
             start,
@@ -1289,6 +1292,13 @@ impl App {
     /// Liga ou desliga as notificações na ilha.
     fn sync_toasts(&mut self) {
         let on = self.settings.get_bool("notificacoes_ilha", true) && !self.safe_mode;
+        // Só na ilha: os balões e o aviso de volume do Windows saem da tela.
+        let only = on && self.settings.get_bool("notificacoes_so_ilha", true);
+        crate::toasts::set_hide_banners(only);
+        if only != self.only_island {
+            self.only_island = only;
+            crate::sys::windows_volume_osd(!only);
+        }
         unsafe {
             if on {
                 if self.toasts.is_none() {
@@ -2126,7 +2136,6 @@ impl App {
                     d.shelf.clear();
                 }
             }
-            topbar::Request::Search => self.toggle_launcher(false),
             topbar::Request::Start => {
                 // O menu Iniciar do Vitral é a busca com os apps mais usados e os botões de energia.
                 if self.search.is_some() && self.settings.get_bool("iniciar_do_vitral", true) {
@@ -2526,9 +2535,12 @@ impl App {
                 self.island.agents_shown = 4;
                 self.island.agents_panel = true;
             }
-            "barra-controles" | "barra-calendario" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
+            "barra-controles" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
                 let (kind, tab) = match what {
-                    "barra-controles" => (topbar::PanelKind::Control, 0),
+                    "barra-controles" => (topbar::PanelKind::Net, 0),
+                    "barra-som" => (topbar::PanelKind::Sound, 0),
+                    "barra-energia" => (topbar::PanelKind::Power, 0),
+                    "barra-ias" => (topbar::PanelKind::Ai, 0),
                     "barra-calendario" => (topbar::PanelKind::Calendar, 0),
                     "barra-foco" => (topbar::PanelKind::Focus, 0),
                     "barra-tarefas" => (topbar::PanelKind::Focus, 1),
@@ -2922,6 +2934,7 @@ impl App {
             (Action::GlassWidgets, state(flag("vidro_widgets", true))),
             (Action::PrintVisible, state(self.print_visible)),
             (Action::Notifications, state(self.toasts.is_some())),
+            (Action::NotifyOnly, state(self.only_island)),
             (Action::Language, match self.settings.get("idioma") {
                 Some("auto") => "Do Windows (automático)",
                 v => v.and_then(vitral_core::i18n::Lang::from_code).unwrap_or(vitral_core::i18n::Lang::Pt).native_name(),
@@ -3299,6 +3312,13 @@ impl App {
                 self.sync_preferences();
                 return;
             }
+            NotifyOnly => {
+                self.toggle_preference("notificacoes_so_ilha", true);
+                self.save_settings();
+                self.sync_toasts();
+                self.sync_preferences();
+                return;
+            }
             GlassDock | GlassBar | GlassIsland | GlassPanels | GlassWidgets => {
                 use crate::appearance::Surface;
                 let surface = match action {
@@ -3468,6 +3488,10 @@ impl App {
             self.unhook_tray();
             vitral_shell::taskbar::restore();
             log::info!("barra de tarefas devolvida ao sair");
+        }
+        if self.only_island {
+            crate::toasts::put_back();
+            crate::sys::windows_volume_osd(true);
         }
         if !self.opts.demo.is_some() && self.opts.quit_after.is_none() {
             started_ok();
@@ -3984,6 +4008,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let level = wp.0 as f32 / 1000.0;
                 log::debug!("volume: {:.0}%{}", level * 100.0, if lp.0 != 0 { " (mudo)" } else { "" });
                 a.island.show_popup(Popup::Volume { level, muted: lp.0 != 0 }, Instant::now());
+                if a.only_island {
+                    // O aviso do Windows nasce na primeira tecla de volume: esconde de novo.
+                    crate::sys::windows_volume_osd(false);
+                }
                 if let Some(b) = &mut a.topbar {
                     b.set_volume(Some((level, lp.0 != 0)));
                 }

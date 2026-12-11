@@ -133,6 +133,15 @@ pub fn open_task_view() {
     }
 }
 
+/// Abre o painel "Conectar"/"Projetar" do Windows (Win+K): transmitir a tela para TVs e monitores sem fio.
+pub fn open_cast() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_K;
+    let seq = [key(VK_LWIN, false), key(VK_K, false), key(VK_K, true), key(VK_LWIN, true)];
+    unsafe {
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Abre o menu Iniciar do Windows (tecla Windows).
 pub fn open_start() {
     let seq = [key(VK_LWIN, false), key(VK_LWIN, true)];

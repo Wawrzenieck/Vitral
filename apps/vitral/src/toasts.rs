@@ -5,8 +5,12 @@
 //! processo, sem injetar DLL) avisa quando a janela do balão aparece no ShellExperienceHost,
 //! e uma thread curta lê os textos dela pela Automação da Interface do Usuário.
 //! Nada sai do PC; o texto só vai para a ilha.
+//!
+//! "Só na ilha": o balão do Windows é tirado da tela assim que aparece (continua indo para a
+//! central de notificações). A posição dele é guardada e devolvida ao desligar ou ao sair.
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
@@ -19,6 +23,58 @@ pub const WM_APP_TOAST: u32 = WM_APP + 49;
 
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 static HOST_PID: AtomicU32 = AtomicU32::new(0);
+static HIDE_BANNERS: AtomicBool = AtomicBool::new(false);
+/// Balão tirado da tela e onde ele estava (para devolver).
+static MOVED: Mutex<Option<(isize, i32, i32)>> = Mutex::new(None);
+
+/// Liga ou desliga "só na ilha" (tirar o balão do Windows da tela).
+pub fn set_hide_banners(on: bool) {
+    HIDE_BANNERS.store(on, Ordering::Relaxed);
+    if !on {
+        put_back();
+    }
+}
+
+/// Devolve o balão para onde o Windows o tinha posto.
+pub fn put_back() {
+    let moved = MOVED.lock().ok().and_then(|mut m| m.take());
+    if let Some((h, x, y)) = moved {
+        let hwnd = HWND(h as *mut _);
+        unsafe {
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    }
+}
+
+/// Janela de balão (pequena, num canto), e não a central de notificações (alta).
+fn is_banner(hwnd: HWND) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    unsafe {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let (mw, mh) = (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        (w > 0 && h > 0 && w < mw / 2 && h < mh / 2).then_some(r)
+    }
+}
+
+fn hide_banner(hwnd: HWND) {
+    let Some(r) = is_banner(hwnd) else { return };
+    unsafe {
+        let right = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        if r.left >= right {
+            return;
+        }
+        if let Ok(mut m) = MOVED.lock() {
+            *m = Some((hwnd.0 as isize, r.left, r.top));
+        }
+        let _ = SetWindowPos(hwnd, None, right + 200, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
 
 pub struct Notification {
     pub app: String,
@@ -39,6 +95,7 @@ impl Drop for Watcher {
             }
         }
         OWNER.store(0, Ordering::Relaxed);
+        put_back();
     }
 }
 
@@ -74,6 +131,9 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, id_
         return;
     }
     let owner = OWNER.load(Ordering::Relaxed);
+    if owner != 0 && HIDE_BANNERS.load(Ordering::Relaxed) {
+        hide_banner(hwnd);
+    }
     if owner != 0 {
         unsafe {
             let _ = PostMessageW(Some(HWND(owner as *mut _)), WM_APP_TOAST, WPARAM(hwnd.0 as usize), LPARAM(0));

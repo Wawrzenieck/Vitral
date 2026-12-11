@@ -103,9 +103,12 @@ Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 Ícones em grupos de vidro nas laterais do monitor da ilha, com a ilha independente no centro. Em telas estreitas, **Mais** abre os controles e ícones que ficaram sem espaço. O botão **IAs** abre os limites e horários de renovação. A barra é ligada por padrão, e as janelas maximizadas param embaixo dela.
 
-- **Esquerda**: botão Iniciar (abre o menu Iniciar do Windows), nome do app em uso e as **áreas de trabalho** (quando há mais de uma; clique para trocar).
+- **Esquerda**: a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso e as **áreas de trabalho** (quando há mais de uma; clique para trocar).
 - **Direita**: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
-- **Clique na rede, som ou bateria**: painel de controles com Wi-Fi e Bluetooth (liga/desliga), volume, brilho (tela do notebook ou monitor externo com DDC/CI), bateria e atalhos para as configurações.
+- **Clique na rede**: só conexões: Wi-Fi e Bluetooth (liga/desliga), Projetar (Win+K), modo avião, ponto de acesso, VPN e atalhos.
+- **Clique no som**: só som: volume, mudo, saída de áudio e volume por app.
+- **Clique na bateria**: bateria, brilho (tela do notebook ou monitor externo com DDC/CI) e energia.
+- **Servidores locais** (localhost, para quem programa): desligado por padrão; ligue no botão direito da barra → "Mostrar servidores locais (localhost)".
 - **Clique no relógio**: calendário do mês (setas ou rodinha trocam o mês).
 - **Rodinha sobre o som**: muda o volume.
 - Some em tela cheia e jogos. Desligar: botão direito na barra → "Desligar a barra superior" (ou na ilha → "Barra superior").
@@ -156,9 +159,11 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 - **Temas instaláveis**: arquivos `.ini` em `%APPDATA%\Vitral\temas` (cor, opacidade, cantos, refração, brilho,
   granulado, saturação e destaque). Menu da ilha → Tema → "Abrir a pasta dos temas…" cria um exemplo comentado.
 - **Vidro ao vivo por parte** (dock, barra, ilha, painéis, widgets): Configurações → Vidro.
-- **Idioma do teclado** na barra (só com 2 ou mais layouts): clique troca o layout do app em uso.
+- **Idioma do teclado** na barra (só com 2 ou mais layouts): o clique abre a lista dos idiomas instalados para escolher, e "Adicionar ou remover idiomas…".
 - **Calendário do Windows** somado aos links ICS (só no Vitral instalado pelo pacote MSIX).
-- **Menu próprio de vidro** no clique direito e **menu do sistema** no botão Iniciar da barra.
+- **Menu próprio de vidro** no clique direito e **menu do sistema** no botão direito da lupa.
+- **Notificações só na ilha** (ligado por padrão): os balões e o aviso de volume do Windows saem da tela e a ilha mostra o aviso;
+  tudo continua na central de notificações. Desligar: Configurações → Ilha → "Só na ilha".
 
 ## Pacote e instalação
 

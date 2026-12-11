@@ -60,6 +60,7 @@ pub enum Action {
     WallpaperBattery,
     Widgets,
     Notifications,
+    NotifyOnly,
     Language,
     GlassDock,
     GlassBar,
@@ -122,7 +123,12 @@ const PAGES: [Page; 10] = [
             Row(
                 Action::Notifications,
                 "Notificações na ilha",
-                "Repete na ilha os avisos dos apps (o texto não sai do PC).",
+                "Mostra na ilha os avisos dos apps (o texto não sai do PC).",
+            ),
+            Row(
+                Action::NotifyOnly,
+                "Só na ilha",
+                "Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações.",
             ),
         ],
     ),

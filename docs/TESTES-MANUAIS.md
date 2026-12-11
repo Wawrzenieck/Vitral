@@ -26,12 +26,22 @@ Abrir o Vitral:
 - [ ] Badges: com o WhatsApp ou o Telegram aberto e uma mensagem nova, aparece o número no ícone.
 
 ## Barra superior
-- [ ] Com 2 idiomas de teclado, aparece "ENG BR" (ou parecido) ao lado do relógio; o clique troca.
+- [ ] Com 2 idiomas de teclado, aparece "ENG BR" (ou parecido) ao lado do relógio; o clique abre a lista
+      dos idiomas. Escolha outro e digite algo no Bloco de Notas para conferir.
 - [ ] Botão direito na barra → "Mostrar uso de CPU, memória e rede": aparecem CPU, RAM, ↓ e ↑.
       Baixe algo e veja a velocidade subir.
-- [ ] Clique no logo (botão Iniciar da barra): abre o menu do sistema de vidro.
+- [ ] Clique na lupa (canto esquerdo): abre o Iniciar do Vitral. Botão direito na lupa: menu do sistema.
+- [ ] Clique no Wi-Fi: só conexões (Wi-Fi, Bluetooth, Projetar, Modo avião, Ponto de acesso, VPN).
+      Clique no som: só som. Clique na bateria: bateria e brilho.
+- [ ] O "</> 2" dos servidores locais não aparece mais. Botão direito na barra →
+      "Mostrar servidores locais (localhost)" traz de volta; desligue de novo.
+- [ ] Clique em "IAs": cartões com o selo de cada IA, a porcentagem e a barra. O alfinete fixa na barra, o X oculta.
 
 ## Ilha
+- [ ] Notificações só na ilha: peça a alguém uma mensagem no WhatsApp (ou outro app). O balão do Windows
+      não aparece; a ilha mostra o aviso. A mensagem continua na central de notificações (Win+A ou Win+N).
+- [ ] Aperte as teclas de volume: só a ilha mostra o volume (o quadrinho do Windows não aparece).
+- [ ] Configurações → Ilha → desligue "Só na ilha": o balão e o aviso de volume do Windows voltam.
 - [ ] Botão direito na ilha → Posição: teste "No topo, à esquerda", "Na lateral direita" e volte para "No topo, no meio".
 - [ ] Botão direito na ilha → Tema → "Abrir a pasta dos temas…": abre a pasta com "Pôr do sol.ini".
       Escolha o tema "Pôr do sol" e depois volte para o seu tema.

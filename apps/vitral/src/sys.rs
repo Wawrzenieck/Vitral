@@ -290,6 +290,82 @@ fn variant_klid(id: u32) -> Option<u32> {
     map.get(&id).copied()
 }
 
+/// Aviso de volume/brilho do próprio Windows (canto da tela). `false` esconde
+/// (a ilha já mostra); `true` devolve. A janela só existe depois da primeira tecla de volume.
+pub fn windows_volume_osd(show: bool) {
+    unsafe {
+        let mut h = None;
+        while let Ok(w) = FindWindowExW(None, h, windows_core::w!("NativeHWNDHost"), windows_core::PCWSTR::null()) {
+            if FindWindowExW(Some(w), None, windows_core::w!("DirectUIHWND"), windows_core::PCWSTR::null()).is_ok() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(w, Some(&mut pid));
+                let explorer = crate::apps::process_exe(pid).is_some_and(|e| e.to_lowercase().ends_with("\\explorer.exe"));
+                if explorer && GetWindowTextLengthW(w) == 0 {
+                    let _ = ShowWindow(w, if show { SW_RESTORE } else { SW_MINIMIZE });
+                }
+            }
+            h = Some(w);
+        }
+    }
+}
+
+/// Um idioma de teclado instalado.
+pub struct KeyboardLayout {
+    pub hkl: isize,
+    /// "Português (Brasil)".
+    pub language: String,
+    /// "ABNT2", "Estados Unidos-Internacional"… (vazio se não der para ler).
+    pub layout: String,
+    pub current: bool,
+}
+
+/// Todos os idiomas de teclado instalados, na ordem do Windows.
+pub fn keyboard_layouts(fg: HWND) -> Vec<KeyboardLayout> {
+    use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SLOCALIZEDDISPLAYNAME};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+    unsafe {
+        let n = GetKeyboardLayoutList(None);
+        let mut list = vec![HKL::default(); n.max(0) as usize];
+        let n = GetKeyboardLayoutList(Some(&mut list)) as usize;
+        list.truncate(n);
+        let tid = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let cur = GetKeyboardLayout(tid);
+        list.iter()
+            .map(|h| {
+                let lcid = (h.0 as usize & 0xFFFF) as u32;
+                let mut buf = [0u16; 128];
+                let len = GetLocaleInfoW(lcid, LOCALE_SLOCALIZEDDISPLAYNAME, Some(&mut buf));
+                let language = if len > 1 { String::from_utf16_lossy(&buf[..len as usize - 1]) } else { format!("{lcid:04X}") };
+                KeyboardLayout { hkl: h.0 as isize, language, layout: layout_name(h.0 as isize).unwrap_or_default(), current: h.0 == cur.0 }
+            })
+            .collect()
+    }
+}
+
+/// Nome do layout (as teclas), já no idioma do Windows, lido do registro.
+fn layout_name(hkl: isize) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegLoadMUIStringW, RegOpenKeyExW};
+    let hi = ((hkl as usize >> 16) & 0xFFFF) as u32;
+    let klid = if hi & 0xF000 == 0xF000 { variant_klid(hi & 0x0FFF)? } else { hi };
+    let path = format!("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\{klid:08X}");
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, &windows_core::HSTRING::from(path), None, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let mut buf = [0u16; 128];
+        let mut size = 0u32;
+        let r = RegLoadMUIStringW(key, windows_core::w!("Layout Display Name"), Some(windows_core::PWSTR(buf.as_mut_ptr())), (buf.len() * 2) as u32, Some(&mut size), 0, windows_core::PCWSTR::null());
+        let _ = RegCloseKey(key);
+        if r.is_err() {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]);
+        (!s.is_empty()).then_some(s)
+    }
+}
+
 /// Troca o layout do teclado da janela (como Win+Espaço).
 pub fn switch_keyboard(fg: HWND, next: isize) {
     unsafe {

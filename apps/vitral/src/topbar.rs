@@ -59,7 +59,6 @@ enum Hit {
     Focus,
     Ai,
     Dev,
-    Search,
     More,
 }
 
@@ -71,8 +70,6 @@ pub enum Request {
     Pomodoro,
     /// Os lembretes mudaram (reprogramar o aviso).
     Reminders,
-    /// Abrir a busca rápida.
-    Search,
     /// Abrir o menu Iniciar do Vitral.
     Start,
     /// O atalho da busca mudou (registrar de novo).
@@ -97,7 +94,12 @@ pub enum Request {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelKind {
-    Control,
+    /// Rede: Wi-Fi, Bluetooth, Projetar, modo avião, ponto de acesso, VPN.
+    Net,
+    /// Som: volume, saídas e volume por programa.
+    Sound,
+    /// Energia: bateria e brilho.
+    Power,
     Ai,
     Dev,
     Calendar,
@@ -123,6 +125,11 @@ pub(crate) enum PHit {
     BtSettings,
     Settings,
     Power,
+    Cast,
+    Airplane,
+    Hotspot,
+    Vpn,
+    PowerSettings,
     PrevMonth,
     NextMonth,
     Today,
@@ -312,6 +319,8 @@ pub struct TopBar {
     notify: HWND,
     pub frames: u64,
     weather_on: bool,
+    /// Indicador dos servidores de desenvolvimento (localhost). Desligado por padrão.
+    dev_on: bool,
     dwrite: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     /// Minutos do Pomodoro mostrados na barra.
     pomo_shown: Option<u64>,
@@ -436,6 +445,7 @@ impl TopBar {
             notify,
             frames: 0,
             weather_on: settings.get_bool("clima", true),
+            dev_on: settings.get_bool("barra_servidores", false),
             floating,
             pills: Vec::new(),
             dwrite: gpu.dwrite.clone(),
@@ -747,6 +757,9 @@ impl TopBar {
 
     /// Relê as portas dos servidores de desenvolvimento (a cada 10 s; 2 s com o painel aberto).
     pub fn refresh_dev(&mut self) {
+        if !self.dev_on {
+            return;
+        }
         let open = self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Dev);
         let every = if open { 2 } else { 10 };
         if self.dev_at.is_some_and(|t| t.elapsed().as_secs() < every) {
@@ -948,7 +961,7 @@ impl TopBar {
         };
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
 
-        let dev_n = self.dev.lock().unwrap().len();
+        let dev_n = if self.dev_on { self.dev.lock().unwrap().len() } else { 0 };
         self.pomo_shown = pomo.map(|(l, _, _)| (l.as_millis() as u64).div_ceil(60_000));
         let bh = BAR_H;
         self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
@@ -961,20 +974,13 @@ impl TopBar {
             };
             // --- esquerda ---
             let mut x = 8.0;
+            // Lupa: o menu Iniciar do Vitral (busca, apps mais usados e energia).
+            // Botão direito: menu do sistema.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Start);
             c.white(0.92);
-            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                c.fill_round(sr(c, rect(x + 9.0 + dx * 6.5, cy - 6.0 + dy * 6.5, 5.5, 5.5)), c.s(1.4));
-            }
-            hits.push((Hit::Start, r));
-            x += 32.0;
-            // Busca rápida.
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Search);
-            c.white(0.9);
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
-            hits.push((Hit::Search, r));
+            hits.push((Hit::Start, r));
             x += 36.0;
             c.white(0.95);
             if name_w >= 24.0 {
@@ -1316,9 +1322,11 @@ impl TopBar {
         }
         self.tip = None;
         let s = self.scale;
-        let audio = if kind == PanelKind::Control { AudioView::load() } else { AudioView::default() };
+        let audio = if kind == PanelKind::Sound { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
-            PanelKind::Control => (330.0, 330.0 + audio.extra_h()),
+            PanelKind::Net => (330.0, 316.0),
+            PanelKind::Sound => (330.0, 128.0 + audio.extra_h()),
+            PanelKind::Power => (330.0, 190.0),
             PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (320.0, 570.0),
@@ -1335,7 +1343,7 @@ impl TopBar {
         let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
         win.show(true);
         let data = Arc::new(Mutex::new(PanelData::default()));
-        if kind == PanelKind::Control {
+        if matches!(kind, PanelKind::Net | PanelKind::Power) {
             // Rádios e brilho externo demoram: busca fora da interface.
             let d = data.clone();
             let hmon = self.hmon.0 as isize;
@@ -1357,7 +1365,7 @@ impl TopBar {
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
             PanelKind::Calendar => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
-            PanelKind::Control | PanelKind::Ai | PanelKind::Dev => Vec::new(),
+            PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Vec::new(),
         };
         self.panel = Some(Panel {
             kind,
@@ -1407,15 +1415,8 @@ impl TopBar {
         let (ai_pinned, ai_hidden) = (self.ai_pinned.clone(), self.ai_hidden.clone());
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
-        if p.kind == PanelKind::Control && p.drag.is_none() && p.audio.loaded.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
-            let old_h = p.audio.extra_h();
+        if p.kind == PanelKind::Sound && p.drag.is_none() && p.audio.loaded.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             p.audio = AudioView::load();
-            let dh = ((p.audio.extra_h() - old_h) * p.win.scale) as i32;
-            if dh != 0 {
-                let mut rc = p.win.rect;
-                rc.bottom += dh;
-                let _ = p.win.move_to(gpu, rc);
-            }
         }
         let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, .. } = p;
         let (w, h) = win.size_px();
@@ -1437,7 +1438,9 @@ impl TopBar {
         let mut ch = 0.0;
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
-            PanelKind::Control => draw_control(c, pw, &mut hits, hover, radios, &net, vol, bat, bright, audio),
+            PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net),
+            PanelKind::Sound => ch = draw_sound(c, pw, &mut hits, hover, vol, audio),
+            PanelKind::Power => ch = draw_power(c, pw, &mut hits, hover, bat, bright),
             PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
@@ -1455,7 +1458,7 @@ impl TopBar {
         *phits = hits;
         *content_h = ch;
         *dirty = false;
-        if kind == PanelKind::Ai && (ch - ph).abs() > 2.0 {
+        if matches!(kind, PanelKind::Ai | PanelKind::Net | PanelKind::Sound | PanelKind::Power) && ch > 0.0 && (ch - ph).abs() > 2.0 {
             // O conteúdo mudou de tamanho: ajusta a janela e redesenha.
             let m = sys::monitor_info(self.hmon).rcMonitor;
             let mut rc = win.rect;
@@ -1562,7 +1565,6 @@ impl TopBar {
     fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
         match h {
         Hit::Start => return Request::Start,
-        Hit::Search => return Request::Search,
         Hit::Desk(i) => {
             if let Some((_, cur)) = self.desks {
                 vitral_shell::vdesk::switch(i as i32 - cur as i32);
@@ -1592,23 +1594,17 @@ impl TopBar {
             }
         }
         Hit::Net | Hit::Volume | Hit::Battery => {
+            let kind = match h {
+                Hit::Net => PanelKind::Net,
+                Hit::Volume => PanelKind::Sound,
+                _ => PanelKind::Power,
+            };
             if let Some(g) = gpu {
-                let _ = self.open_panel(g, PanelKind::Control, r);
+                let _ = self.open_panel(g, kind, r);
             }
         }
         Hit::Stats => open_uri("taskmgr.exe"),
-        Hit::Lang => {
-            if let Some((_, next)) = self.lang {
-                log::info!("teclado: trocando para {next:#x}");
-                crate::sys::switch_keyboard(self.lang_hwnd, next);
-                unsafe {
-                    let _ = SetForegroundWindow(self.lang_hwnd);
-                }
-                // O Windows troca o layout logo depois: confere de novo em seguida.
-                self.lang = None;
-                self.dirty = true;
-            }
-        }
+        Hit::Lang => self.lang_menu(r),
         Hit::Tray(_) | Hit::More => {}
         }
         Request::None
@@ -1685,6 +1681,48 @@ impl TopBar {
     }
 
     /// Menu do sistema (botão direito no logo): atalhos do Windows e energia, em vidro.
+    /// Escolher o idioma do teclado (da janela em uso).
+    fn lang_menu(&mut self, r: D2D_RECT_F) {
+        const C_PREFS: usize = 1;
+        const C_LANG: usize = 10;
+        let target = self.lang_hwnd;
+        let list = crate::sys::keyboard_layouts(target);
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (k, l) in list.iter().enumerate().take(30) {
+                let label = if l.layout.is_empty() { l.language.clone() } else { format!("{}\t{}", l.language, l.layout) };
+                let flag = if l.current { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                let _ = AppendMenuW(menu, flag, C_LANG + k, &HSTRING::from(label.replace('&', "&&")));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, C_PREFS, &crate::text::tw("Adicionar ou remover idiomas…"));
+            crate::menu::set_icon(menu, C_PREFS, '\u{E775}');
+            let x = self.win.rect.left + ((r.right * self.scale) as i32);
+            let y = self.win.rect.top + ((r.bottom * self.scale) as i32) + (4.0 * self.scale) as i32;
+            let _ = SetForegroundWindow(self.hwnd);
+            let c = crate::menu::track(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, self.hwnd);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            c
+        };
+        match cmd {
+            C_PREFS => open_uri("ms-settings:regionlanguage"),
+            c if c >= C_LANG => {
+                if let Some(l) = list.get(c - C_LANG) {
+                    log::info!("teclado: trocando para {} ({:#x})", l.language, l.hkl);
+                    crate::sys::switch_keyboard(target, l.hkl);
+                    unsafe {
+                        let _ = SetForegroundWindow(target);
+                    }
+                    // O Windows troca o layout logo depois: confere de novo em seguida.
+                    self.lang = None;
+                }
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     fn system_menu(&mut self, r: D2D_RECT_F) {
         const ITEMS: &[(&str, &str, char)] = &[
             ("Sobre este computador", "ms-settings:about", '\u{E7F4}'),
@@ -1784,6 +1822,7 @@ impl TopBar {
         const C_BROWSER: usize = 57;
         const C_FPS_PERM: usize = 69;
         const C_PHONE: usize = 68;
+        const C_DEV: usize = 70;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
@@ -1795,6 +1834,7 @@ impl TopBar {
             crate::menu::set_icon(menu, C_PHONE, '\u{E8EA}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU, memória e rede"));
+            let _ = AppendMenuW(menu, if self.dev_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_DEV, &crate::text::tw("Mostrar servidores locais (localhost)"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
             let _ = AppendMenuW(menu, if self.ai_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_AI, &crate::text::tw("Mostrar o uso das IAs (Codex, Claude, Gemini)"));
             if self.ai_on {
@@ -1899,6 +1939,20 @@ impl TopBar {
                 self.netm = Default::default();
                 self.netm.sample();
                 self.net_speed = None;
+            }
+            C_DEV => {
+                self.dev_on = !self.dev_on;
+                settings.set_bool("barra_servidores", self.dev_on);
+                let _ = settings.save();
+                if self.dev_on {
+                    self.dev_at = None;
+                    self.refresh_dev();
+                } else {
+                    self.dev.lock().unwrap().clear();
+                    if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Dev) {
+                        self.panel = None;
+                    }
+                }
             }
             C_FLOAT => {
                 self.floating = !self.floating;
@@ -2206,12 +2260,32 @@ impl TopBar {
                         open_uri("ms-availablenetworks:");
                         close = true;
                     }
+                    Some(PHit::Cast) => {
+                        vitral_shell::vdesk::open_cast();
+                        close = true;
+                    }
+                    Some(PHit::Airplane) => {
+                        open_uri("ms-settings:network-airplanemode");
+                        close = true;
+                    }
+                    Some(PHit::Hotspot) => {
+                        open_uri("ms-settings:network-mobilehotspot");
+                        close = true;
+                    }
+                    Some(PHit::Vpn) => {
+                        open_uri("ms-settings:network-vpn");
+                        close = true;
+                    }
+                    Some(PHit::PowerSettings) => {
+                        open_uri("ms-settings:powersleep");
+                        close = true;
+                    }
                     Some(PHit::BtSettings) => {
                         open_uri("ms-settings:bluetooth");
                         close = true;
                     }
                     Some(PHit::Settings) => {
-                        open_uri("ms-settings:");
+                        open_uri("ms-settings:network");
                         close = true;
                     }
                     Some(PHit::Power) => {
@@ -2322,7 +2396,7 @@ fn bar_edges(width: f32) -> (f32, f32) {
 
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Search | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock => 3,
         _ => 2,
@@ -2439,7 +2513,7 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                 _ => Request::None,
             }
         }
-        PanelKind::Control | PanelKind::Ai | PanelKind::Dev => Request::None,
+        PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Request::None,
     }
 }
 
@@ -2675,49 +2749,79 @@ fn draw_dev(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
 #[allow(clippy::too_many_arguments)]
 fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &[vitral_productivity::aiusage::Usage], pinned: &[String], hidden: &[String], keys: &mut Vec<String>) -> f32 {
     use vitral_productivity::aiusage::Status;
-    let pad = 16.0;
+    let pad = 14.0;
     let w = pw - pad * 2.0;
     let now = unix_now();
     let mut y = pad;
     c.white(0.95);
-    text::draw(c.d2d, &c.fonts.title, c.brush, "Uso das IAs", sr(c, rect(pad, y, w, 20.0)));
+    text::draw(c.d2d, &c.fonts.title, c.brush, "Uso das IAs", sr(c, rect(pad + 2.0, y, w, 20.0)));
     c.white(0.45);
-    text::draw(c.d2d, &c.fonts.body_right, c.brush, "o que acaba antes vem primeiro", sr(c, rect(pad + w * 0.4, y + 2.0, w * 0.6, 18.0)));
-    y += 30.0;
+    text::draw(c.d2d, &c.fonts.small, c.brush, "O que acaba antes aparece primeiro", sr(c, rect(pad + 2.0, y + 20.0, w, 16.0)));
+    y += 44.0;
     if v.is_empty() {
         c.white(0.6);
-        text::draw(c.d2d, &c.fonts.small, c.brush, "Lendo…", sr(c, rect(pad, y, w, 16.0)));
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Lendo…", sr(c, rect(pad + 2.0, y, w, 16.0)));
         return y + 30.0;
     }
+    // Selo redondo com a inicial da IA, na cor dela.
+    let badge = |x: f32, y: f32, name: &str| {
+        let (r, g, b) = ai_brand(name);
+        c.color(r, g, b, 0.22);
+        c.fill_round(sr(c, rect(x, y, 30.0, 30.0)), c.s(15.0));
+        c.color(r, g, b, 1.0);
+        let initial: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+        text::draw(c.d2d, &c.fonts.lyric, c.brush, &initial, sr(c, rect(x, y + 5.0, 30.0, 20.0)));
+    };
     keys.clear();
     for m in vitral_productivity::aiusage::metrics(v, now).into_iter().filter(|m| !hidden.contains(&m.key)) {
         let i = keys.len() as u8;
         keys.push(m.key.clone());
         let used = m.used(now);
-        c.white(0.07);
-        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, 80.0)), c.s(10.0));
-        c.white(0.92);
-        text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{} · {}", m.short, m.label), sr(c, rect(pad, y - 1.0, w * 0.7, 18.0)));
-        c.white(0.95);
-        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{used:.0}%"), sr(c, rect(pad + w * 0.5, y - 1.0, w * 0.5, 18.0)));
-        let by = y + 20.0;
-        c.white(0.14);
-        c.fill_round(sr(c, rect(pad, by, w, 6.0)), c.s(3.0));
         let col = ai_color(used);
+        c.white(0.06);
+        c.fill_round(sr(c, rect(pad, y, w, 100.0)), c.s(12.0));
+        let x = pad + 10.0;
+        let iw = w - 20.0;
+        badge(x, y + 10.0, m.short);
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.title, c.brush, m.short, sr(c, rect(x + 40.0, y + 9.0, iw - 120.0, 18.0)));
+        c.white(0.5);
+        text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(m.label), sr(c, rect(x + 40.0, y + 26.0, iw - 120.0, 16.0)));
+        c.color(col.0, col.1, col.2, 1.0);
+        text::draw(c.d2d, &c.fonts.title_right, c.brush, &format!("{used:.0}%"), sr(c, rect(x + iw - 80.0, y + 14.0, 80.0, 20.0)));
+        // Barra de uso.
+        let by = y + 50.0;
+        c.white(0.12);
+        c.fill_round(sr(c, rect(x, by, iw, 8.0)), c.s(4.0));
         c.color(col.0, col.1, col.2, 0.95);
         if used > 0.5 {
-            c.fill_round(sr(c, rect(pad, by, (w * used / 100.0).max(6.0), 6.0)), c.s(3.0));
+            c.fill_round(sr(c, rect(x, by, (iw * used.min(100.0) / 100.0).max(8.0), 8.0)), c.s(4.0));
         }
         let when = if now >= m.win.resets_at {
-            "Já renovou".to_string()
+            vitral_core::i18n::tr("Já renovou").into_owned()
         } else {
             let local = prod::utc_to_local(m.win.resets_at.div_euclid(60));
             format!("{} · {}", crate::text::trf("Renova {}", &vitral_core::i18n::tr(&vitral_productivity::time::describe(local, prod::now_min()))), vitral_core::i18n::tr(&ai_in(m.win.resets_at - now)))
         };
-        c.white(0.55);
-        text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(pad, by + 10.0, w, 16.0)));
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x, by + 13.0, iw - 64.0, 16.0)));
+        // Fixar na barra e ocultar: ícones à direita.
+        let is_pinned = pinned.contains(&m.key);
+        for (k, (id, g)) in [(PHit::AiPin(i), if is_pinned { "\u{E841}" } else { "\u{E718}" }), (PHit::AiHide(i), "\u{E711}")].into_iter().enumerate() {
+            let r = rect(x + iw - 56.0 + k as f32 * 30.0, by + 12.0, 26.0, 24.0);
+            if hover == Some(id) {
+                c.white(0.14);
+                c.fill_round(sr(c, r), c.s(7.0));
+            }
+            if k == 0 && is_pinned {
+                c.accent(1.0);
+            } else {
+                c.white(if hover == Some(id) { 0.95 } else { 0.6 });
+            }
+            text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
+            hits.push((id, r));
+        }
         // Previsão no ritmo atual.
-        let py = by + 28.0;
         let (txt, warn) = match m.pace(now) {
             Some(p) => match p.runs_out_at {
                 Some(t) if t <= now => ("Acabou: espere renovar".to_string(), true),
@@ -2730,22 +2834,18 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         if warn {
             c.color(1.0, 0.62, 0.36, 1.0);
         } else {
-            c.white(0.5);
+            c.white(0.45);
         }
-        text::draw(c.d2d, &c.fonts.small, c.brush, &txt, sr(c, rect(pad, py + 3.0, w - 128.0, 16.0)));
-        let is_pinned = pinned.contains(&m.key);
-        for (k, (id, label)) in [(PHit::AiPin(i), if is_pinned { "Fixado" } else { "Fixar" }), (PHit::AiHide(i), "Ocultar")].into_iter().enumerate() {
-            let r = rect(pad + w - 122.0 + k as f32 * 64.0, py, 58.0, 22.0);
-            link(c, r, hover == Some(id) || (k == 0 && is_pinned), label);
-            hits.push((id, r));
-        }
-        y += 88.0;
+        text::draw(c.d2d, &c.fonts.small_icon, c.brush, if warn { "\u{E7BA}" } else { "\u{E916}" }, sr(c, rect(x, by + 31.0, 12.0, 16.0)));
+        text::draw(c.d2d, &c.fonts.small, c.brush, &vitral_core::i18n::tr(&txt), sr(c, rect(x + 16.0, by + 30.0, iw - 80.0, 16.0)));
+        y += 108.0;
     }
     for u in v.iter().filter(|u| u.status != Status::Ok) {
-        c.white(0.07);
-        c.fill_round(sr(c, rect(pad - 6.0, y - 6.0, w + 12.0, 46.0)), c.s(10.0));
+        c.white(0.05);
+        c.fill_round(sr(c, rect(pad, y, w, 52.0)), c.s(12.0));
+        badge(pad + 10.0, y + 11.0, u.provider);
         c.white(0.85);
-        text::draw(c.d2d, &c.fonts.body, c.brush, u.provider, sr(c, rect(pad, y - 1.0, w, 18.0)));
+        text::draw(c.d2d, &c.fonts.body, c.brush, u.provider, sr(c, rect(pad + 50.0, y + 8.0, w - 60.0, 18.0)));
         let msg = match u.status {
             Status::NotInstalled => "Não encontrado neste PC.",
             Status::NoData => "Use uma vez para aparecerem os números.",
@@ -2754,9 +2854,9 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
             Status::Offline => "Sem resposta do servidor agora; tento de novo em 3 min.",
             _ => "Para ver os números, instale o Antigravity CLI (agy).",
         };
-        c.white(0.55);
-        text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad, y + 19.0, w, 16.0)));
-        y += 54.0;
+        c.white(0.5);
+        text::draw(c.d2d, &c.fonts.small, c.brush, msg, sr(c, rect(pad + 50.0, y + 27.0, w - 60.0, 16.0)));
+        y += 60.0;
     }
     if !hidden.is_empty() {
         let r = rect(pad, y, w, 28.0);
@@ -2764,7 +2864,21 @@ fn draw_ai(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<P
         hits.push((PHit::AiUnhide, r));
         y += 36.0;
     }
-    y + 4.0
+    y + 2.0
+}
+
+/// Cor de cada IA (para o selo).
+fn ai_brand(name: &str) -> (f32, f32, f32) {
+    let n = name.to_lowercase();
+    if n.contains("claude") {
+        (0.93, 0.55, 0.40)
+    } else if n.contains("codex") || n.contains("openai") || n.contains("chatgpt") {
+        (0.45, 0.85, 0.70)
+    } else if n.contains("gemini") || n.contains("antigravity") {
+        (0.45, 0.62, 1.0)
+    } else {
+        (0.75, 0.75, 0.8)
+    }
 }
 
 fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {
@@ -2852,11 +2966,11 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
     y + 40.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState, vol: Option<(f32, bool)>, bat: Option<(bool, u8)>, bright: Option<u32>, audio: &AudioView) {
+/// Painel da rede: só o que é conexão. Devolve a altura do conteúdo.
+fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, radios: Option<Radios>, net: &NetState) -> f32 {
     let pad = 14.0;
     let tw = (pw - pad * 3.0) * 0.5;
-    let mut y = pad;
+    let th = 74.0;
     let wifi_on = radios.and_then(|r| r.wifi);
     let wifi_sub = match (wifi_on, net.kind) {
         (Some(false), _) => "Desligado".to_string(),
@@ -2866,9 +2980,6 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         (None, _) => "Sem Wi-Fi".to_string(),
         _ => "Sem conexão".to_string(),
     };
-    let r = rect(pad, y, tw, 74.0);
-    tile(c, r, wifi_on, hover == Some(PHit::Wifi), glyph::WIFI, "Wi-Fi", &wifi_sub);
-    hits.push((PHit::Wifi, r));
     let bt = radios.and_then(|r| r.bluetooth);
     let bt_sub = match bt {
         Some(true) => "Ligado",
@@ -2876,13 +2987,40 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         None if radios.is_none() => "…",
         None => "Indisponível",
     };
-    let r = rect(pad * 2.0 + tw, y, tw, 74.0);
-    tile(c, r, bt, hover == Some(PHit::Bluetooth), glyph::BLUETOOTH, "Bluetooth", bt_sub);
-    hits.push((PHit::Bluetooth, r));
-    y += 74.0 + 16.0;
-    // Som.
+    // Os de cima ligam e desligam; os outros abrem o que o Windows oferece para eles.
+    let tiles: [(PHit, Option<bool>, &str, &str, String); 6] = [
+        (PHit::Wifi, wifi_on, glyph::WIFI, "Wi-Fi", wifi_sub),
+        (PHit::Bluetooth, bt, glyph::BLUETOOTH, "Bluetooth", bt_sub.to_string()),
+        (PHit::Cast, Some(false), "\u{EC15}", "Projetar", "TV ou monitor sem fio".to_string()),
+        (PHit::Airplane, Some(false), "\u{E709}", "Modo avião", "Configurar".to_string()),
+        (PHit::Hotspot, Some(false), "\u{E88A}", "Ponto de acesso", "Compartilhar a internet".to_string()),
+        (PHit::Vpn, Some(false), "\u{E705}", "VPN", "Conectar".to_string()),
+    ];
+    let mut y = pad;
+    for (k, (id, on, g, title, sub)) in tiles.iter().enumerate() {
+        let r = rect(pad + (k % 2) as f32 * (tw + pad), y, tw, th);
+        tile(c, r, *on, hover == Some(*id), g, title, sub);
+        hits.push((*id, r));
+        if k % 2 == 1 {
+            y += th + 10.0;
+        }
+    }
+    y += 6.0;
+    let lw = (pw - pad * 2.0 - 16.0) / 3.0;
+    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::BtSettings, "Dispositivos"), (PHit::Settings, "Configurações")].into_iter().enumerate() {
+        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
+        link(c, r, hover == Some(id), label);
+        hits.push((id, r));
+    }
+    y + 30.0 + pad
+}
+
+/// Painel do som: volume, saídas e volume de cada programa.
+fn draw_sound(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, vol: Option<(f32, bool)>, audio: &AudioView) -> f32 {
+    let pad = 14.0;
+    let mut y = pad;
     c.white(0.6);
-    text::draw(c.d2d, &c.fonts.small, c.brush, "Som", sr(c, rect(pad, y, 100.0, 14.0)));
+    text::draw(c.d2d, &c.fonts.small, c.brush, "Volume", sr(c, rect(pad, y, 100.0, 14.0)));
     y += 18.0;
     let (v, muted) = vol.unwrap_or((0.0, false));
     let r = rect(pad, y, 28.0, 28.0);
@@ -2899,8 +3037,21 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
     c.white(0.8);
     text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}%", v * 100.0), sr(c, rect(pw - pad - 40.0, y, 40.0, 28.0)));
     y += 28.0 + 12.0;
-    y = draw_audio(c, pw, pad, y, hits, hover, audio);
-    // Brilho.
+    draw_audio(c, pw, pad, y, hits, hover, audio) - 10.0 + pad
+}
+
+/// Painel da energia: bateria e brilho.
+fn draw_power(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, bat: Option<(bool, u8)>, bright: Option<u32>) -> f32 {
+    let pad = 14.0;
+    let mut y = pad;
+    if let Some((charging, pct)) = bat {
+        let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
+        draw::battery_icon(c, c.s(pad + 2.0), c.s(y + 14.0), pct as f32 / 100.0, col, charging);
+        c.white(0.95);
+        let t = format!("{pct}%{}", if charging { " · carregando" } else { "" });
+        text::draw(c.d2d, &c.fonts.title, c.brush, &t, sr(c, rect(pad + 38.0, y, pw - pad * 2.0 - 38.0, 28.0)));
+        y += 28.0 + 12.0;
+    }
     if let Some(b) = bright {
         c.white(0.6);
         text::draw(c.d2d, &c.fonts.small, c.brush, "Brilho", sr(c, rect(pad, y, 100.0, 14.0)));
@@ -2912,27 +3063,15 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         hits.push((PHit::Brightness, r));
         c.white(0.8);
         text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{b}%"), sr(c, rect(pw - pad - 40.0, y, 40.0, 28.0)));
-        y += 28.0 + 12.0;
+        y += 28.0 + 14.0;
     }
-    // Bateria.
-    if let Some((charging, pct)) = bat {
-        let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
-        draw::battery_icon(c, c.s(pad + 2.0), c.s(y + 14.0), pct as f32 / 100.0, col, charging);
-        c.white(0.9);
-        let t = format!("{pct}%{}", if charging { " · carregando" } else { "" });
-        text::draw(c.d2d, &c.fonts.body, c.brush, &t, sr(c, rect(pad + 38.0, y, 140.0, 28.0)));
-        let r = rect(pw - pad - 132.0, y, 132.0, 28.0);
-        link(c, r, hover == Some(PHit::Power), "Economia de energia");
-        hits.push((PHit::Power, r));
-        y += 28.0 + 12.0;
-    }
-    // Atalhos.
-    let lw = (pw - pad * 2.0 - 16.0) / 3.0;
-    for (k, (id, label)) in [(PHit::Networks, "Redes"), (PHit::BtSettings, "Dispositivos"), (PHit::Settings, "Configurações")].into_iter().enumerate() {
+    let lw = (pw - pad * 2.0 - 8.0) * 0.5;
+    for (k, (id, label)) in [(PHit::Power, "Economia de energia"), (PHit::PowerSettings, "Energia e suspensão")].into_iter().enumerate() {
         let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
         link(c, r, hover == Some(id), label);
         hits.push((id, r));
     }
+    y + 30.0 + pad
 }
 
 /// Grade do mês. Devolve onde a parte de baixo (clima e agenda) começa.
