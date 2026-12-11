@@ -627,4 +627,9 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Fixado no topo da grade.", "Pinned to the top of the grid.", "Fijado arriba en la cuadrícula.", "已固定到网格顶部。"),
     ("Tirado dos fixados.", "Unpinned.", "Quitado de los fijados.", "已取消固定。"),
     ("App do Google fixo no centro (o X volta à tela inicial)", "Google app pinned to the center (X goes back to its home)", "App de Google fijo en el centro (la X vuelve al inicio)", "Google 应用固定在中央（X 返回首页）"),
+    ("App do Google no centro", "Google app in the center", "App de Google en el centro", "Google 应用居中"),
+    ("Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download.", "Keeps the Google app in the middle of the screen, above the dock; X goes back to its home. Without it, opens the download page.", "Fija el app de Google en el centro de la pantalla, sobre el dock; la X vuelve al inicio. Sin él, abre la página de descarga.", "将 Google 应用固定在屏幕中间、程序坞上方；X 返回首页。未安装时打开下载页面。"),
+    ("App do Google no centro da tela", "Google app in the center of the screen", "App de Google en el centro de la pantalla", "Google 应用位于屏幕中央"),
+    ("Instalar o app do Google…", "Install the Google app…", "Instalar el app de Google…", "安装 Google 应用…"),
+    ("Não instalado", "Not installed", "No instalado", "未安装"),
 ];

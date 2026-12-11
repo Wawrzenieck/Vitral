@@ -40,6 +40,7 @@ pub enum Action {
     DockEdge,
     Mini,
     Taskbar,
+    Google,
     Bar,
     Floating,
     Stats,
@@ -165,6 +166,11 @@ const PAGES: [Page; 10] = [
                 Action::Mini,
                 "Mini dock no topo",
                 "Deixa os ícones pequenos visíveis em tela cheia compatível.",
+            ),
+            Row(
+                Action::Google,
+                "App do Google no centro",
+                "Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download.",
             ),
             Row(
                 Action::Taskbar,

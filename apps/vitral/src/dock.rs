@@ -271,6 +271,8 @@ pub enum Request {
     None,
     /// Ligar/desligar o esconder da barra do Windows.
     ToggleTaskbar,
+    /// O app do Google fixo foi ligado ou desligado.
+    Google,
     /// Desligar o dock.
     TurnOff,
     /// Abrir (ou fechar) a grade com todos os apps.
@@ -2421,6 +2423,7 @@ impl Dock {
         const C_SIZE: usize = 20;
         const C_TASKBAR: usize = 30;
         const C_OFF: usize = 31;
+        const C_GOOGLE: usize = 32;
         const C_ADMIN: usize = 4;
         const C_FOLDER: usize = 5;
         const C_EDGE: usize = 40;
@@ -2559,6 +2562,12 @@ impl Dock {
             let _ = AppendMenuW(menu, check(self.magnify), C_MAG, &crate::text::tw("Ampliar ao passar o mouse"));
             let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
+            if crate::googlebar::installed() {
+                let on = settings.get_bool(crate::googlebar::KEY, crate::googlebar::DEFAULT);
+                let _ = AppendMenuW(menu, check(on), C_GOOGLE, &crate::text::tw("App do Google no centro da tela"));
+            } else {
+                let _ = AppendMenuW(menu, MF_STRING, C_GOOGLE, &crate::text::tw("Instalar o app do Google…"));
+            }
             let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar o dock"));
             crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
             self.popup(menu)
@@ -2782,6 +2791,15 @@ impl Dock {
                 self.update_appbar();
             }
             C_TASKBAR => return Request::ToggleTaskbar,
+            C_GOOGLE => {
+                if crate::googlebar::installed() {
+                    let on = !settings.get_bool(crate::googlebar::KEY, crate::googlebar::DEFAULT);
+                    settings.set_bool(crate::googlebar::KEY, on);
+                    let _ = settings.save();
+                    return Request::Google;
+                }
+                crate::googlebar::open_download();
+            }
             C_OFF => return Request::TurnOff,
             _ => {}
         }

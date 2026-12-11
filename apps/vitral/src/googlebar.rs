@@ -18,6 +18,25 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PWSTR, w};
 
+/// Opção (ligada por padrão; desliga no menu do dock ou nas Configurações → Dock).
+pub const KEY: &str = "google_fixo";
+pub const DEFAULT: bool = true;
+/// Página oficial de download do app do Google para Windows.
+pub const DOWNLOAD: &str = "https://search.google/google-app/desktop/";
+
+/// O app do Google está instalado (ou aberto)?
+pub fn installed() -> bool {
+    find().is_some()
+        || std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::path::Path::new(&d).join("Google\\Google\\latest\\google.exe").exists())
+}
+
+/// Abre a página de download no navegador.
+pub fn open_download() {
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &windows::core::HSTRING::from(DOWNLOAD), windows::core::PCWSTR::null(), windows::core::PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
 /// Mensagem ao dono: a janela do Google mudou (wparam = evento).
 pub const WM_APP_GOOGLE: u32 = WM_APP + 52;
 

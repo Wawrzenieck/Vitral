@@ -1321,7 +1321,7 @@ impl App {
 
     /// App do Google fixo: centralizado, na altura que o usuário deixou, e de volta quando o X o esconde.
     fn sync_google(&mut self) {
-        let on = self.settings.get_bool("google_fixo", false) && !self.safe_mode;
+        let on = self.settings.get_bool(crate::googlebar::KEY, crate::googlebar::DEFAULT) && !self.safe_mode;
         unsafe {
             if on {
                 if self.google.is_none() {
@@ -1737,6 +1737,7 @@ impl App {
                 self.set_taskbar_hidden(hide);
             }
             dock::Request::AllApps => self.toggle_launcher(crate::launcher::Mode::Apps),
+            dock::Request::Google => self.sync_google(),
             dock::Request::TurnOff => {
                 self.settings.set_bool("dock", false);
                 self.save_settings();
@@ -2967,6 +2968,7 @@ impl App {
                 }
             }),
             (Action::Mini, state(flag("dock_mini_sempre", false))),
+            (Action::Google, if !crate::googlebar::installed() { "Não instalado" } else { state(flag(crate::googlebar::KEY, crate::googlebar::DEFAULT)) }),
             (Action::Taskbar, if self.safe_mode || self.dock.is_none() { "Indisponível" } else { state(self.taskbar_hidden) }),
             (Action::Bar, state(self.topbar.is_some())),
             (Action::Floating, state(flag("barra_flutuante", true))),
@@ -3170,6 +3172,14 @@ impl App {
                 }
                 if let Some(dock) = &mut self.dock {
                     dock.apply_preferences(&self.settings);
+                }
+            }
+            Google => {
+                if crate::googlebar::installed() {
+                    self.toggle_preference(crate::googlebar::KEY, crate::googlebar::DEFAULT);
+                    self.sync_google();
+                } else {
+                    crate::googlebar::open_download();
                 }
             }
             Taskbar => {
