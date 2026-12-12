@@ -384,6 +384,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
                 return 1;
             }
         };
+        let _watchdog_window = watchdog::WindowGuard::attach(hwnd);
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let r = place_on(hmon, scale, island::Pos::Center, 0);
@@ -680,6 +681,8 @@ fn main_loop() -> i32 {
             watchdog::progress(watchdog::Ui::Messages);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    watchdog::detach_window();
+                    watchdog::idle();
                     return app().map(|a| a.finish()).unwrap_or(0);
                 }
                 let _ = TranslateMessage(&msg);
@@ -3917,6 +3920,9 @@ fn parse_copydata(cds: &COPYDATASTRUCT) -> Option<Vec<String>> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NULL {
+        return LRESULT(0);
+    }
     unsafe {
         let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
         if a.hwnd != hwnd {
@@ -4439,6 +4445,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_ENDSESSION => {
                 // Windows desligando ou saindo da conta: devolve a barra e não conta como falha.
                 if wp.0 != 0 {
+                    watchdog::detach_window();
+                    watchdog::idle();
                     log::info!("o Windows está encerrando a sessão");
                     if a.taskbar_hidden {
                         a.unhook_tray();
@@ -4452,6 +4460,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_DESTROY => {
+                watchdog::detach_window();
+                watchdog::idle();
                 PostQuitMessage(0);
                 LRESULT(0)
             }

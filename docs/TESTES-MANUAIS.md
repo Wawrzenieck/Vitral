@@ -163,6 +163,7 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 
 - [ ] Mantenha o dock, a ilha ou um painel animando por mais de 20 segundos. Continue interagindo com a interface e confirme que o processo permanece aberto com o mesmo PID.
 - [ ] Mantenha um menu aberto por mais de 20 segundos. Feche o menu e confirme que a interface continua respondendo e que o processo não reiniciou.
+- [ ] Mantenha abertos por mais de 20 segundos, separadamente, o relatório de Consumo, o diálogo de Exportar configurações e um menu nativo do Windows. Continue interagindo com o diálogo disponível. Ao fechar cada um, confirme que o Vitral mantém o PID e que não registrou travamento.
 - [ ] Na sessão de testes, inicie uma instância limpa com `VITRAL_TESTE=interface`. Após a pausa induzida, confira em `vitral.log` a etapa registrada e o reinício. Deve ficar somente uma instância do Vitral.
 - [ ] Repita com a barra original substituída e confira que ela volta se o Vitral não retornar. Teste também Ctrl+Alt+Shift+F12 e verifique todas as telas.
 - [ ] Suspenda o computador por pelo menos 30 segundos com o Vitral ativo. Ao retornar, confira que o Vitral continua com o mesmo PID e que a suspensão não gerou aviso de travamento.

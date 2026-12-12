@@ -1,7 +1,7 @@
 //! Vigia da thread da interface: se ela ficar presa por mais de 4 s, registra no log em que
 //! etapa estava (e quanto tempo durou); se passar de 15 s, a ilha se reinicia sozinha.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +57,29 @@ impl Ui {
 
 /// Etapa e início do trabalho na mesma leitura. Zero significa que a UI está ociosa.
 static ACTIVITY: AtomicU64 = AtomicU64::new(0);
+/// Janela principal da interface para confirmar responsividade em loops modais.
+static UI_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Mantém o HWND principal registrado no vigia enquanto a janela da ilha existir.
+pub struct WindowGuard;
+
+impl WindowGuard {
+    pub fn attach(hwnd: windows::Win32::Foundation::HWND) -> Self {
+        UI_HWND.store(hwnd.0 as isize, Release);
+        Self
+    }
+}
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        detach_window();
+        idle();
+    }
+}
+
+pub fn detach_window() {
+    UI_HWND.store(0, Release);
+}
 
 fn clock() -> u64 {
     // O tempo de suspensão e hibernação não conta como tempo de travamento.
@@ -89,44 +112,183 @@ pub fn idle() {
 }
 
 
+/// Intervalo alvo entre verificações do vigia.
+const POLL_INTERVAL_MS: u64 = 2_000;
+/// Pausa mínima após uma sondagem longa, para evitar giro ocupado sob contenção.
+const MIN_POLL_SLEEP_MS: u64 = 200;
+/// Tempo sem resposta antes de registrar aviso no log.
+const WARN_AFTER_MS: u64 = 4_000;
+/// Tempo máximo de espera da sondagem WM_NULL.
+const PROBE_TIMEOUT_MS: u32 = 1_000;
 /// Depois de tanto tempo presa, a interface é dada como travada e a ilha se reinicia.
 const RESTART_AFTER_MS: u64 = 15_000;
 /// Reinícios automáticos por sessão (depois disso só registra, para não entrar em laço).
 const MAX_RESTARTS: u32 = 3;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Probe {
+    NoWindow,
+    InvalidWindow,
+    Responsive,
+    Hung,
+}
+
+fn probe_window() -> Probe {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
+    };
+    let raw = UI_HWND.load(Acquire);
+    if raw == 0 {
+        return Probe::NoWindow;
+    }
+    let hwnd = HWND(raw as *mut _);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Probe::InvalidWindow;
+        }
+        let mut result = 0usize;
+        let ok = SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            PROBE_TIMEOUT_MS,
+            Some(&mut result),
+        )
+        .0 != 0;
+        if ok {
+            Probe::Responsive
+        } else if UI_HWND.load(Acquire) != raw || !IsWindow(Some(hwnd)).as_bool() {
+            Probe::InvalidWindow
+        } else {
+            Probe::Hung
+        }
+    }
+}
+
+fn next_sleep_ms(elapsed_ms: u64) -> u64 {
+    POLL_INTERVAL_MS.saturating_sub(elapsed_ms).max(MIN_POLL_SLEEP_MS)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Step {
+    recovered: Option<(Ui, u64)>,
+    warn: Option<Ui>,
+    restart: Option<Ui>,
+    gave_up: bool,
+}
+
+struct Monitor {
+    restarts: u32,
+    /// `(since_do_ciclo, inicio_efetivo_da_trava, etapa)` do aviso já registrado.
+    reported: Option<(u64, u64, Ui)>,
+    /// `(since_do_ciclo, ultimo_clock_responsivo)` confirmado por WM_NULL no ciclo atual.
+    alive_in_cycle: Option<(u64, u64)>,
+    gave_up: bool,
+}
+
+impl Monitor {
+    fn new(restarts: u32) -> Self {
+        Self { restarts, reported: None, alive_in_cycle: None, gave_up: false }
+    }
+
+    fn step(
+        &mut self,
+        snapshot: u64,
+        mut now_fn: impl FnMut() -> u64,
+        mut current_activity: impl FnMut() -> u64,
+        mut probe_fn: impl FnMut() -> Probe,
+    ) -> Step {
+        let mut out = Step::default();
+        let (since, stage) = unpack_activity(snapshot);
+
+        if let Some((s, hang_since, st)) = self.reported {
+            if s != since {
+                out.recovered = Some((st, now_fn().saturating_sub(hang_since)));
+                self.reported = None;
+            }
+        }
+        if self.alive_in_cycle.is_some_and(|(s, _)| s != since) {
+            self.alive_in_cycle = None;
+        }
+        if since == 0 || stage == Ui::Menu {
+            return out;
+        }
+
+        let hang_since = match self.alive_in_cycle {
+            Some((s, alive)) if s == since => since.max(alive),
+            _ => since,
+        };
+        let mut now = now_fn();
+        let mut stuck = now.saturating_sub(hang_since);
+
+        let need_warn = self.reported.is_none() && stuck > WARN_AFTER_MS;
+        let need_restart_probe = !self.gave_up && stuck > RESTART_AFTER_MS.saturating_sub(PROBE_TIMEOUT_MS as u64);
+        if !need_warn && !need_restart_probe {
+            return out;
+        }
+
+        let probe = probe_fn();
+        now = now_fn();
+        match probe {
+            Probe::Responsive => {
+                if let Some((_, prev_hang, st)) = self.reported.take() {
+                    out.recovered = Some((st, now.saturating_sub(prev_hang)));
+                }
+                self.alive_in_cycle = Some((since, now));
+                return out;
+            }
+            Probe::InvalidWindow => return out,
+            Probe::NoWindow | Probe::Hung => {}
+        }
+
+        if current_activity() != snapshot {
+            return out;
+        }
+
+        stuck = now.saturating_sub(hang_since);
+        if self.reported.is_none() && stuck > WARN_AFTER_MS {
+            out.warn = Some(stage);
+            self.reported = Some((since, hang_since, stage));
+        }
+        if stuck > RESTART_AFTER_MS && !self.gave_up {
+            if self.restarts >= MAX_RESTARTS {
+                out.gave_up = true;
+                self.gave_up = true;
+            } else {
+                out.restart = Some(stage);
+            }
+        }
+        out
+    }
+}
+
 pub fn start(restarts: u32) {
     clock();
     let _ = std::thread::Builder::new().name("vitral-vigia-ui".into()).stack_size(64 * 1024).spawn(move || {
-        let mut reported: Option<(u64, Ui)> = None;
-        let mut gave_up = false;
+        let mut monitor = Monitor::new(restarts);
+        let mut wait = Duration::from_millis(POLL_INTERVAL_MS);
         loop {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(wait);
+            let tick_start = clock();
             let snapshot = ACTIVITY.load(Relaxed);
-            let (since, stage) = unpack_activity(snapshot);
-            match reported {
-                Some((s, st)) if s != since => {
-                    let took = clock().saturating_sub(s) as f32 / 1000.0;
-                    log::warn!("interface voltou a responder (ficou presa em \"{}\" por cerca de {took:.0} s)", st.label());
-                    reported = None;
-                }
-                _ => {}
+            let step = monitor.step(snapshot, clock, || ACTIVITY.load(Relaxed), probe_window);
+            if let Some((st, took_ms)) = step.recovered {
+                let took = took_ms as f32 / 1000.0;
+                log::warn!("interface voltou a responder (ficou presa em \"{}\" por cerca de {took:.0} s)", st.label());
             }
-            if since == 0 || stage == Ui::Menu {
-                continue;
-            }
-            let stuck = clock().saturating_sub(since);
-            if reported.is_none() && stuck > 4000 {
+            if let Some(stage) = step.warn {
                 log::warn!("interface presa há mais de 4 s em \"{}\" ({})", stage.label(), context());
-                reported = Some((since, stage));
             }
-            if stuck > RESTART_AFTER_MS && !gave_up && ACTIVITY.load(Relaxed) == snapshot {
-                if restarts >= MAX_RESTARTS {
-                    log::error!("interface travada de novo, mas já houve {restarts} reinícios nesta sessão; não reinicio mais");
-                    gave_up = true;
-                    continue;
-                }
+            if step.gave_up {
+                log::error!("interface travada de novo, mas já houve {restarts} reinícios nesta sessão; não reinicio mais");
+            }
+            if let Some(stage) = step.restart && ACTIVITY.load(Relaxed) == snapshot {
                 restart_now(stage, restarts + 1);
             }
+            wait = Duration::from_millis(next_sleep_ms(clock().saturating_sub(tick_start)));
         }
     });
 }
@@ -189,5 +351,120 @@ pub fn test_hang() {
     if std::env::var("VITRAL_TESTE").as_deref() == Ok("interface") && !DONE.swap(true, Relaxed) {
         log::warn!("teste: prendendo a interface de propósito");
         std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn responsive_modal_avoids_warn_and_restart_even_when_timer_changes_stage() {
+        let mut m = Monitor::new(0);
+        let probes = Cell::new(0u32);
+        let t = Cell::new(1_000u64);
+        let since = 1_000u64;
+
+        for i in 1..=12 {
+            t.set(since + i * 2_000);
+            let stage = if i % 2 == 0 { Ui::Taskbar } else { Ui::Messages };
+            let snap = activity(since, stage);
+            let step = m.step(
+                snap,
+                || t.get(),
+                || snap,
+                || {
+                    probes.set(probes.get() + 1);
+                    Probe::Responsive
+                },
+            );
+            assert_eq!(step, Step::default());
+        }
+        // Sonda só quando passa de 4 s desde a última confirmação, não a cada tick de 2 s.
+        assert_eq!(probes.get(), 4);
+    }
+
+    #[test]
+    fn hang_after_responsive_modal_counts_from_last_alive() {
+        let mut m = Monitor::new(0);
+        let since = 1_000u64;
+        let snap = activity(since, Ui::Messages);
+        let t = Cell::new(21_000u64);
+
+        // Modal responsivo em t = 21 s.
+        let s = m.step(snap, || t.get(), || snap, || Probe::Responsive);
+        assert_eq!(s, Step::default());
+
+        // Trava a partir de 21 s: em 25 s (4 s) ainda não avisa; em 25.1 s (> 4 s) avisa.
+        t.set(25_000);
+        assert_eq!(m.step(snap, || t.get(), || snap, || Probe::Hung), Step::default());
+
+        t.set(25_100);
+        let s = m.step(
+            snap,
+            || t.get(),
+            || snap,
+            || {
+                t.set(t.get() + PROBE_TIMEOUT_MS as u64);
+                Probe::Hung
+            },
+        );
+        assert_eq!(s.warn, Some(Ui::Messages));
+        assert_eq!(s.restart, None);
+
+        // Em 35.1 s (14.1 s desde last_alive), sonda de 1 s completa 15.1 s e reinicia sem atraso extra.
+        t.set(35_100);
+        let s = m.step(
+            snap,
+            || t.get(),
+            || snap,
+            || {
+                t.set(t.get() + PROBE_TIMEOUT_MS as u64);
+                Probe::Hung
+            },
+        );
+        assert_eq!(s.restart, Some(Ui::Messages));
+    }
+
+    #[test]
+    fn real_hang_does_not_probe_between_warn_and_restart_window() {
+        let mut m = Monitor::new(0);
+        let since = 1_000u64;
+        let snap = activity(since, Ui::DrawIsland);
+        let probes = Cell::new(0u32);
+        let t = Cell::new(5_100u64);
+
+        let warn = m.step(
+            snap,
+            || t.get(),
+            || snap,
+            || {
+                probes.set(probes.get() + 1);
+                Probe::Hung
+            },
+        );
+        assert_eq!(warn.warn, Some(Ui::DrawIsland));
+        assert_eq!(probes.get(), 1);
+
+        for ms in [7_100, 9_100, 11_100, 13_100] {
+            t.set(ms);
+            assert_eq!(m.step(snap, || t.get(), || snap, || {
+                probes.set(probes.get() + 1);
+                Probe::Hung
+            }), Step::default());
+        }
+        assert_eq!(probes.get(), 1);
+    }
+
+    #[test]
+    fn invalid_window_or_progress_during_probe_cancels_restart() {
+        let mut m = Monitor::new(0);
+        let snap = activity(1_000, Ui::Messages);
+        assert_eq!(m.step(snap, || 20_000, || snap, || Probe::InvalidWindow), Step::default());
+        assert_eq!(m.step(snap, || 20_000, || activity(19_500, Ui::Messages), || Probe::Hung), Step::default());
+        assert_eq!(next_sleep_ms(0), POLL_INTERVAL_MS);
+        assert_eq!(next_sleep_ms(1_000), 1_000);
+        assert_eq!(next_sleep_ms(5_000), MIN_POLL_SLEEP_MS);
     }
 }
