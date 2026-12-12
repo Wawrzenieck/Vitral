@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -16,6 +17,15 @@ use windows_core::{HSTRING, RuntimeType};
 use crate::{Error, ImgFmt, Result};
 
 const WAIT: Duration = Duration::from_secs(120);
+const CANCEL_DRAIN: Duration = Duration::from_secs(5);
+
+pub(crate) enum WaitOp<T> {
+    Done(T),
+    /// `released`: a operação WinRT já saiu de `AsyncStatus::Started` e foi fechada com `Close()`.
+    Cancelled { released: bool },
+    /// Falha em estado terminal (operação já encerrada e fechada com `Close()`).
+    Failed(Error),
+}
 
 /// Espera uma operação do Windows terminar (sem travar para sempre).
 pub(crate) fn wait<T: RuntimeType + 'static>(op: IAsyncOperation<T>) -> Result<T> {
@@ -29,6 +39,60 @@ pub(crate) fn wait<T: RuntimeType + 'static>(op: IAsyncOperation<T>) -> Result<T
     }
     Ok(op.GetResults()?)
 }
+
+/// Espera uma operação WinRT com suporte a cancelamento cooperativo.
+/// Só chama `Close()` após sair de `AsyncStatus::Started` e só chama `GetResults()` antes de `Close()`.
+pub(crate) fn wait_cancellable<T: RuntimeType + 'static>(op: IAsyncOperation<T>, cancel: &AtomicBool) -> Result<WaitOp<T>> {
+    let started = Instant::now();
+    let mut cancel_at: Option<Instant> = None;
+    let mut timed_out = false;
+    let timeout = || Error::new("O Windows demorou demais para converter.", "tempo esgotado");
+
+    let status = loop {
+        let status = match op.Status() {
+            Ok(status) => status,
+            Err(e) => {
+                let _ = op.Cancel();
+                return Err(e.into());
+            }
+        };
+        if status != AsyncStatus::Started {
+            break status;
+        }
+        if let Some(at) = cancel_at {
+            if at.elapsed() >= CANCEL_DRAIN {
+                return if timed_out { Err(timeout()) } else { Ok(WaitOp::Cancelled { released: false }) };
+            }
+        } else if cancel.load(Ordering::Acquire) || started.elapsed() >= WAIT {
+            timed_out = !cancel.load(Ordering::Acquire);
+            let _ = op.Cancel();
+            cancel_at = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let result = match status {
+        AsyncStatus::Completed | AsyncStatus::Error => Some(op.GetResults()),
+        AsyncStatus::Canceled => None,
+        _ => {
+            let _ = op.Cancel();
+            return Err(Error::new("O Windows não conseguiu converter este arquivo.", "estado assíncrono inesperado"));
+        }
+    };
+    let _ = op.Close();
+    if timed_out {
+        return Ok(WaitOp::Failed(timeout()));
+    }
+    if cancel.load(Ordering::Acquire) || cancel_at.is_some() || status == AsyncStatus::Canceled {
+        return Ok(WaitOp::Cancelled { released: true });
+    }
+    Ok(match result {
+        Some(Ok(v)) if status == AsyncStatus::Completed => WaitOp::Done(v),
+        Some(Err(e)) => WaitOp::Failed(e.into()),
+        _ => WaitOp::Failed(Error::new("O Windows não conseguiu converter este arquivo.", "operação WinRT em estado de erro")),
+    })
+}
+
 
 pub(crate) fn wait_action(op: IAsyncAction) -> Result<()> {
     let t0 = Instant::now();
@@ -44,6 +108,10 @@ pub(crate) fn wait_action(op: IAsyncAction) -> Result<()> {
 
 pub(crate) fn storage_file(p: &Path) -> Result<StorageFile> {
     wait(StorageFile::GetFileFromPathAsync(&HSTRING::from(p.as_os_str()))?)
+}
+
+pub(crate) fn storage_file_cancellable(p: &Path, cancel: &AtomicBool) -> Result<WaitOp<StorageFile>> {
+    wait_cancellable(StorageFile::GetFileFromPathAsync(&HSTRING::from(p.as_os_str()))?, cancel)
 }
 
 /// Cria `out` (que ainda não existe) pelo caminho do Windows Runtime.

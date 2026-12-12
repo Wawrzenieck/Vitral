@@ -200,4 +200,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Selecione vários arquivos de texto grandes, converta para RTF e clique em **Cancelar** no centro da roda. Repita ativando com Enter.
 - [ ] Confirme que os originais e resultados já concluídos continuam intactos. A conversão não deixa um arquivo de saída incompleto nem um temporário após cancelar.
 - [ ] Repita com RTF, DOCX ou ODT para TXT. Teste com um TXT de mesmo nome no destino. O arquivo existente deve permanecer intacto.
-- [ ] Pressione Esc durante a conversão. A roda fecha e a tarefa continua em segundo plano. Para áudio e vídeo, a roda mantém o andamento normal sem o botão **Cancelar**.
+- [ ] Pressione Esc durante a conversão. A roda fecha e a tarefa continua em segundo plano.
+
+## Cancelamento de áudio e vídeo
+
+- [ ] Inicie um WAV para MP3 e um MP4 para WMV com arquivos longos. Na roda, use **Cancelar** durante a conversão e verifique que o original permanece intacto.
+- [ ] Se o driver demorar para liberar o temporário, aguarde a limpeza em segundo plano. A versão final não deve aparecer para uma conversão cancelada.
+- [ ] Converta até o fim e repita com um arquivo de mesmo nome já no destino. Preserve o existente e abra normalmente o novo arquivo com sufixo.

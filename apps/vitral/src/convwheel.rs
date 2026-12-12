@@ -598,7 +598,7 @@ impl Wheel {
 
                 let done = Arc::new(AtomicBool::new(false));
                 let done2 = done.clone();
-                let cancel = matches!(action, Action::TextToRtf | Action::ToText).then(|| Arc::new(AtomicBool::new(false)));
+                let cancel = matches!(action, Action::TextToRtf | Action::ToText | Action::Media(_)).then(|| Arc::new(AtomicBool::new(false)));
                 let worker_cancel = cancel.clone();
                 let last_sent_pct = AtomicU32::new(0);
                 let files = self.files.clone();
@@ -616,8 +616,13 @@ impl Wheel {
                         }
                     };
                     let r = if let Some(cancel) = worker_cancel {
-                        vitral_convert::run_text_batch(action, &files, &f, &cancel)
-                            .map(|batch| (batch.files, batch.cancelled))
+                        if matches!(action, Action::Media(_)) {
+                            vitral_convert::run_media_batch(action, &files, &f, &cancel)
+                                .map(|batch| (batch.files, batch.cancelled))
+                        } else {
+                            vitral_convert::run_text_batch(action, &files, &f, &cancel)
+                                .map(|batch| (batch.files, batch.cancelled))
+                        }
                     } else {
                         let result = vitral_convert::run(action, &files, &office, &f);
                         unsafe { windows::Win32::System::Com::CoUninitialize() };
