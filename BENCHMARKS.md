@@ -374,6 +374,7 @@ Flow ligado, com as 9 receitas prontas desligadas (o padrão). Nada novo fica ve
 Windows e o horário usa um único temporizador. 2 minutos com o PC sem uso pesado: **25,3 MB de RAM privada média**
 (28,2 MB de pico) e **0,144% de CPU média** (2,7% de pico). Nenhuma piora em relação à Ilha 2.0.
 Primeiro quadro em 995 ms. CSV: `medicoes/vitral-2026-12-12_16-38-57.csv`.
+
 ## 2026-12-12 — Ilha 2.0 (atividades simultâneas)
 
 Build release novo (inclui as mudanças do vigia e da conversão em segundo plano), Vitral recém-aberto,
