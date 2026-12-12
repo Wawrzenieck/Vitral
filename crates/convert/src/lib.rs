@@ -88,6 +88,8 @@ pub enum Action {
     Image(ImgFmt),
     /// Imagens → um PDF só (uma página por imagem).
     ImagesToPdf,
+    /// Foto grande → foto menor (1920 px no lado maior), para mandar por mensagem.
+    Shrink,
     /// PDF → uma imagem por página.
     PdfPages(ImgFmt),
     /// Imagem ou PDF → texto, com o leitor de texto do Windows.
@@ -163,6 +165,7 @@ impl Action {
         Some(match self {
             Action::Image(f) | Action::PdfPages(f) => f.ext(),
             Action::ImagesToPdf => "pdf",
+            Action::Shrink => "jpg",
             Action::Ocr | Action::ToText => "txt",
             Action::Compress(p) | Action::Repack(p) => p.ext(),
             Action::Extract => return None,
@@ -177,6 +180,7 @@ impl Action {
         match self {
             Action::Extract => "Extrair",
             Action::Ocr => "Texto",
+            Action::Shrink => "Reduzir",
             a => match a.ext().unwrap_or("") {
                 "png" => "PNG",
                 "jpg" => "JPG",
@@ -214,6 +218,7 @@ impl Action {
             Action::Image(ImgFmt::Tiff) => "Para impressão",
             Action::Image(ImgFmt::Gif) => "Até 256 cores",
             Action::ImagesToPdf => "Junta tudo num PDF",
+            Action::Shrink => "Menor, para mandar",
             Action::PdfPages(_) => "Uma imagem por página",
             Action::Ocr => "Lê o texto da imagem",
             Action::Compress(Pack::SevenZip) | Action::Repack(Pack::SevenZip) => "Compacta mais que o ZIP",
@@ -275,8 +280,8 @@ pub fn targets(paths: &[PathBuf], caps: &Caps) -> Vec<Action> {
     } else {
         match k {
             Kind::Image => {
-                let mut v: Vec<Action> = [ImgFmt::Png, ImgFmt::Jpg, ImgFmt::Bmp, ImgFmt::Tiff, ImgFmt::Gif, ImgFmt::Ico].into_iter().map(Action::Image).collect();
-                v.extend([Action::ImagesToPdf, Action::Ocr]);
+                let mut v = vec![Action::Image(ImgFmt::Png), Action::Image(ImgFmt::Jpg), Action::Shrink, Action::ImagesToPdf, Action::Image(ImgFmt::Ico), Action::Ocr];
+                v.extend([ImgFmt::Gif, ImgFmt::Tiff, ImgFmt::Bmp].into_iter().map(Action::Image));
                 v.extend(packs);
                 v
             }
@@ -401,6 +406,7 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
             for i in 0..paths.len() {
                 let r = each(i, &|src, prog| match action {
                     Action::Image(f) => image::convert(src, f).map(|p| vec![p]),
+                    Action::Shrink => image::shrink(src).map(|p| vec![p]),
                     Action::PdfPages(f) => pdf::pages(src, f, prog),
                     Action::Ocr => pdf::ocr(src, prog).map(|p| vec![p]),
                     Action::Extract => archive::extract(src).map(|p| vec![p]),

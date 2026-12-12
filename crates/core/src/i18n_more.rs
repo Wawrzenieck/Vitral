@@ -623,6 +623,8 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Extrair", "Extraire", "Estrai", "Извлечь", "展開"),
     ("Texto", "Texte", "Testo", "Текст", "テキスト"),
     ("Ícone em {n} tamanhos", "Icône en {n} tailles", "Icona in {n} dimensioni", "Значок в {n} размерах", "{n} サイズのアイコン"),
+    ("Reduzir", "Réduire", "Riduci", "Уменьшить", "縮小"),
+    ("Menor, para mandar", "Plus petite, pour l'envoyer", "Più piccola, da inviare", "Меньше, для отправки", "送信用に小さく"),
     ("Junta tudo num PDF", "Regroupe tout dans un PDF", "Unisce tutto in un PDF", "Всё в один PDF", "まとめて 1 つの PDF に"),
     ("Uma imagem por página", "Une image par page", "Un’immagine per pagina", "Одно изображение на страницу", "ページごとに 1 枚の画像"),
     ("Lê o texto da imagem", "Lit le texte de l’image", "Legge il testo dell’immagine", "Распознаёт текст на изображении", "画像の文字を読み取る"),

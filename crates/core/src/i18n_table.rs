@@ -643,6 +643,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Extrair", "Extract", "Extraer", "解压"),
     ("Texto", "Text", "Texto", "文本"),
     ("Ícone em {n} tamanhos", "Icon in {n} sizes", "Icono en {n} tamaños", "{n} 种尺寸的图标"),
+    ("Reduzir", "Shrink", "Reducir", "缩小"),
+    ("Menor, para mandar", "Smaller, for sending", "Más pequeña, para enviar", "更小，方便发送"),
     ("Junta tudo num PDF", "Combines everything into one PDF", "Une todo en un PDF", "全部合成一个 PDF"),
     ("Uma imagem por página", "One image per page", "Una imagen por página", "每页一张图片"),
     ("Lê o texto da imagem", "Reads the text in the image", "Lee el texto de la imagen", "识别图片中的文字"),

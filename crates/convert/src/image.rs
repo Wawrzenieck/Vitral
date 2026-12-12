@@ -29,11 +29,45 @@ pub(crate) fn load(wic: &IWICImagingFactory, path: &Path) -> Result<Pixels> {
         let frame = decoder.GetFrame(0)?;
         let conv = wic.CreateFormatConverter()?;
         conv.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        // Fotos de celular guardam "deitada/de pé" à parte (EXIF): aplica para não sair girada.
+        let turn = orientation(&frame);
+        let conv: IWICBitmapSource = if turn != WICBitmapTransformRotate0 {
+            let r = wic.CreateBitmapFlipRotator()?;
+            r.Initialize(&conv, turn)?;
+            r.cast()?
+        } else {
+            conv.cast()?
+        };
         let (mut w, mut h) = (0, 0);
         conv.GetSize(&mut w, &mut h)?;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
+    }
+}
+
+/// Giro pedido pela etiqueta de orientação (EXIF 274) de JPG, TIFF ou HEIC.
+fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
+    let read = |q: &IWICMetadataQueryReader, name: &str| -> Option<u16> {
+        let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+        unsafe {
+            q.GetMetadataByName(&HSTRING::from(name), &mut v).ok()?;
+            let inner = &v.Anonymous.Anonymous;
+            (inner.vt == windows::Win32::System::Variant::VT_UI2).then(|| inner.Anonymous.uiVal)
+        }
+    };
+    let Ok(q) = (unsafe { frame.GetMetadataQueryReader() }) else { return WICBitmapTransformRotate0 };
+    let o = ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}", "System.Photo.Orientation"].iter().find_map(|n| read(&q, n)).unwrap_or(1);
+    let t = |a: i32| WICBitmapTransformOptions(a);
+    match o {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => t(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        6 => WICBitmapTransformRotate90,
+        7 => t(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0,
     }
 }
 
@@ -204,6 +238,37 @@ pub(crate) fn convert(src: &Path, fmt: ImgFmt) -> Result<PathBuf> {
     r.map(|_| out)
 }
 
+/// Lado maior da foto reduzida (bom para mandar por mensagem e e-mail).
+pub const SHRINK_SIDE: u32 = 1920;
+
+/// Foto menor: no máximo 1920 px no lado maior, em JPG (PNG se tiver transparência).
+pub(crate) fn shrink(src: &Path) -> Result<PathBuf> {
+    let wic = factory()?;
+    let px = load(&wic, src)?;
+    let k = (SHRINK_SIDE as f32 / px.w.max(px.h) as f32).min(1.0);
+    let (w, h) = (((px.w as f32 * k).round() as u32).max(1), ((px.h as f32 * k).round() as u32).max(1));
+    let small = if k < 1.0 {
+        let b = bitmap(&wic, px.w, px.h, &GUID_WICPixelFormat32bppBGRA, px.w * 4, &px.bgra)?;
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let sc = wic.CreateBitmapScaler()?;
+            sc.Initialize(&b, w, h, WICBitmapInterpolationModeHighQualityCubic)?;
+            sc.CopyPixels(std::ptr::null(), w * 4, &mut out)?;
+        }
+        Pixels { w, h, bgra: out }
+    } else {
+        px
+    };
+    let alpha = small.bgra.chunks(4).any(|p| p[3] < 250);
+    let fmt = if alpha { ImgFmt::Png } else { ImgFmt::Jpg };
+    let out = crate::free_path(&crate::parent(src), &crate::stem(src), Some(fmt.ext()));
+    let r = file_stream(&wic, &out).and_then(|s| write(&wic, &small, fmt, &s));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&out);
+    }
+    r.map(|_| out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,9 +299,57 @@ mod tests {
                 assert_eq!((back.w, back.h), (40, 20), "{f:?}");
             }
         }
+        // Reduzir: imagem grande cai para 1920 no lado maior; com transparência fica PNG.
+        let big = Pixels { w: 4000, h: 1000, bgra: vec![255u8; 4000 * 1000 * 4] };
+        let bigp = dir.join("grande.png");
+        std::fs::write(&bigp, encode_bytes(&wic, &big, ImgFmt::Png).unwrap()).unwrap();
+        let s = shrink(&bigp).unwrap();
+        assert_eq!(s.extension().unwrap(), "jpg");
+        let sp = load(&wic, &s).unwrap();
+        assert_eq!((sp.w, sp.h), (1920, 480));
+        assert_eq!(shrink(&png).unwrap().extension().unwrap(), "png");
         // JPG sem transparência: o fundo vira branco.
         let jpg = load(&wic, &dir.join("a.jpg")).unwrap();
         assert!(jpg.bgra[(10 * 40 + 35) * 4] > 230);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applies_exif_orientation() {
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let dir = std::env::temp_dir().join(format!("vitral-exif-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wic = factory().unwrap();
+        // JPG 60×20 marcado como "girar 90°" (orientação 6), como sai de muitos celulares.
+        let (w, h) = (60u32, 20u32);
+        let rgb = vec![128u8; (w * 3 * h) as usize];
+        let src = bitmap(&wic, w, h, &GUID_WICPixelFormat24bppBGR, w * 3, &rgb).unwrap();
+        let out = dir.join("celular.jpg");
+        unsafe {
+            let st = file_stream(&wic, &out).unwrap();
+            let enc = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).unwrap();
+            enc.Initialize(&st, WICBitmapEncoderNoCache).unwrap();
+            let (mut f, mut bag) = (None, None);
+            enc.CreateNewFrame(&mut f, &mut bag).unwrap();
+            let f = f.unwrap();
+            f.Initialize(bag.as_ref()).unwrap();
+            f.SetSize(w, h).unwrap();
+            let mut fmt = GUID_WICPixelFormat24bppBGR;
+            f.SetPixelFormat(&mut fmt).unwrap();
+            let q = f.GetMetadataQueryWriter().unwrap();
+            let mut v = PROPVARIANT::default();
+            (*v.Anonymous.Anonymous).vt = windows::Win32::System::Variant::VT_UI2;
+            (*v.Anonymous.Anonymous).Anonymous.uiVal = 6;
+            q.SetMetadataByName(&HSTRING::from("/app1/ifd/{ushort=274}"), &v).unwrap();
+            f.WriteSource(&src, std::ptr::null()).unwrap();
+            f.Commit().unwrap();
+            enc.Commit().unwrap();
+        }
+        let px = load(&wic, &out).unwrap();
+        assert_eq!((px.w, px.h), (20, 60));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

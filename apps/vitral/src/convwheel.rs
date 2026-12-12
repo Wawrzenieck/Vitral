@@ -385,6 +385,7 @@ fn item_icon(i: Item) -> &'static str {
         Item::Shelf => "\u{E718}",
         Item::Conv(a) => match a {
             Action::Image(_) | Action::PdfPages(_) => "\u{E8B9}",
+            Action::Shrink => "\u{E73F}",
             Action::ImagesToPdf | Action::TextToRtf | Action::ToText | Action::Office(_) => "\u{E8A5}",
             Action::Ocr => "\u{E8D2}",
             Action::Compress(_) | Action::Repack(_) => "\u{E7B8}",
@@ -820,7 +821,7 @@ impl Wheel {
                     if let Some(i) = focus {
                         let it = items[i];
                         let big = match it {
-                            Item::Conv(a) if !matches!(a, Action::Extract | Action::Ocr) => format!("→ {}", a.label()),
+                            Item::Conv(a) if !matches!(a, Action::Extract | Action::Ocr | Action::Shrink) => format!("→ {}", a.label()),
                             _ => vitral_core::i18n::tr(item_label(it)).to_string(),
                         };
                         c.white(1.0);
