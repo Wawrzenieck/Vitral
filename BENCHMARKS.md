@@ -367,6 +367,24 @@ O executável novo foi compilado e separado em `target/fase12` porque a instânc
 mantinha `target/release/vitral.exe` em uso. Comparação com o novo processo pendente em
 condições equivalentes. CSV local: `medicoes/vitral-fase12-referencia-2026-12-12_13-08-35.csv`.
 
+## 2026-12-12 — Command, áudio, área de transferência 2.0, captura e central de saúde
+
+Build release com o Vitral Command, a central de áudio (entrada, perfis, Restaurar), a área de transferência 2.0,
+a captura (print atrasado, OCR, print fixado) e a central de saúde (uma amostra a cada 5 min, só na memória).
+Nada disso fica verificando sozinho quando não está em uso.
+
+- **Recém-aberto, 3 min:** **28,9 MB de RAM privada média** (29,7 MB de pico) e **0,83% de CPU média** (2,54% de pico).
+  Nenhuma das 71 amostras ficou abaixo de 0,05%: alguma coisa na tela estava mudando o tempo todo (o Antigravity
+  aberto atrás do vidro). Primeiro quadro em 1847 ms (primeira abertura depois da compilação).
+  CSV: `medicoes/vitral-2026-12-12_17-22-15.csv`.
+- **Com o Thiago usando o PC (≈ 12 min, build sem captura e saúde):** a RAM foi de 26 MB a 41,5 MB (pico 41,8 MB),
+  em degraus que coincidem com menus, o painel de som, o dock trocando de monitor e a recriação da captura do vidro.
+  CPU média de 0,58% nos últimos 6 min. CSVs: `medicoes/vitral-2026-12-12_17-07-08.csv`, `…17-09-17.csv`, `…17-11-27.csv`.
+
+**Aviso:** a CPU parada (0,83%) e o pico de RAM em uso (41,8 MB) passaram das metas do núcleo (< 0,5% e ≤ 40 MB).
+A medição não foi feita com o PC parado, então não dá para separar o que é o Vitral e o que é a tela mudando atrás do vidro.
+Próximo passo: medir com o PC parado e, se a RAM continuar subindo em degraus, devolver a memória dos menus e painéis
+quando eles fecham. A central de saúde nova mostra se a memória sobe ao longo do dia.
 ## 2026-12-12 — Vitral Flow (automações)
 
 Build release com o Vitral Flow e os ajustes da ilha (agentes junto com a música, "Foco restante", entrada suave).
