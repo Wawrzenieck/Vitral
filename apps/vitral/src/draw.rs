@@ -377,8 +377,9 @@ fn pct(permille: u16) -> String {
     format!("{}%", ((permille as u32 + 5) / 10).clamp(1, 100))
 }
 
-fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, now: std::time::Instant) -> Option<ActView> {
+fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, e: &Extra) -> Option<ActView> {
     use vitral_core::i18n::tr;
+    let now = e.now;
     Some(match key {
         ActKey::Media => {
             let m = media?;
@@ -391,7 +392,7 @@ fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, now: std::t
             let left = island.timer_left(now)?;
             let t = fmt_left(left);
             let frac = left.as_secs_f32() / total.as_secs_f32().max(1.0);
-            ActView { glyph: glyph::TIMER, col: TIMER_COLOR, label: tr("Temporizador").into_owned(), value: t.clone(), short: t, frac: Some(frac) }
+            ActView { glyph: glyph::TIMER, col: TIMER_COLOR, label: tr(island.timer_label).into_owned(), value: t.clone(), short: t, frac: Some(frac) }
         }
         ActKey::Stopwatch(id) => {
             let (_, start) = island.stopwatches.iter().find(|(x, _)| *x == id)?;
@@ -426,12 +427,20 @@ fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, now: std::t
             };
             ActView { glyph: g, col, label: t.label.clone(), value, short, frac }
         }
+        ActKey::Agents => {
+            use crate::agents::State;
+            let busy: Vec<&crate::agents::Session> = e.agents.iter().filter(|a| matches!(a.state, State::Working | State::Waiting)).collect();
+            let first = busy.first()?;
+            let label = if busy.len() == 1 { first.name.clone() } else { busy.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ") };
+            let value = if busy.len() == 1 { first.state.label().to_string() } else { island.agent_summary() };
+            ActView { glyph: glyph::ROBOT, col: agent_color(first.state), label, value: value.clone(), short: value, frac: None }
+        }
     })
 }
 
 /// Pílula de uma atividade sem música: anel (ou ícone) + nome/tempo.
 fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: ShapeRect) {
-    let Some(v) = act_view(island, key, None, e.now) else { return };
+    let Some(v) = act_view(island, key, None, e) else { return };
     let cy = shape.y + shape.h * 0.5;
     let r = c.s(9.0);
     let cx = shape.x + c.s(12.0) + r;
@@ -467,7 +476,8 @@ fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: Sha
 fn activity_chip(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
     let acts = island.activities();
     let Some(&key) = acts.get(1) else { return };
-    let Some(v) = act_view(island, key, media, e.now) else { return };
+    let Some(v) = act_view(island, key, media, e) else { return };
+    let c = &Ctx { alpha: c.alpha * island.appear(key, e.now), ..*c };
     let w = c.s(CHIP_W - 6.0);
     let right = shape.x + shape.w - c.s(10.0) - island.indicators() as f32 * c.s(22.0);
     let r = rect(right - w, shape.y + c.s(5.0), w, shape.h - c.s(10.0));
@@ -491,7 +501,12 @@ fn activity_chip(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra,
 /// Linhas de atividades na ilha aberta (download, cópia, cronômetros, compromisso…).
 fn activity_list(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
     for (key, r, close) in activity_rows(island, shape, c.scale) {
-        let Some(v) = act_view(island, key, media, e.now) else { continue };
+        let Some(v) = act_view(island, key, media, e) else { continue };
+        let a = island.appear(key, e.now);
+        let c = &Ctx { alpha: c.alpha * a, ..*c };
+        let dx = (1.0 - a) * c.s(10.0);
+        let r = D2D_RECT_F { left: r.left + dx, right: r.right + dx, ..r };
+        let close = close.map(|x| D2D_RECT_F { left: x.left + dx, right: x.right + dx, ..x });
         let h = r.bottom - r.top;
         c.white(0.06);
         c.fill_round(r, c.s(10.0));
@@ -558,7 +573,11 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
             ring(c, l.timer_label.left + r, cy, r, left.as_secs_f32() / total.as_secs_f32().max(1.0), TIMER_COLOR);
             c.color(TIMER_COLOR.0, TIMER_COLOR.1, TIMER_COLOR.2, 0.98);
             let tx = l.timer_label.left + 2.0 * r + c.s(10.0);
-            let label = format!("{} restantes", fmt_left(left));
+            let label = if island.timer_label == "Temporizador" {
+                format!("{} restantes", fmt_left(left))
+            } else {
+                format!("{} · {}", vitral_core::i18n::tr(island.timer_label), fmt_left(left))
+            };
             text::draw(c.d2d, &c.fonts.title, c.brush, &label, rect(tx, l.timer_label.top, l.cancel.left - tx, th));
             pill_button(c, l.cancel, "Cancelar");
         }
@@ -970,23 +989,24 @@ mod tests {
     fn activity_views_show_progress_size_and_names() {
         let mut i = Island::new();
         let now = std::time::Instant::now();
+        let e = Extra { now, agents: &[] };
         i.start_conversion(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 });
         i.start_conversion(ConvProgress { job: 2, label: "MP4", verb: false, permille: 420 });
-        let v = act_view(&i, ActKey::Conv(2), None, now).unwrap();
+        let v = act_view(&i, ActKey::Conv(2), None, &e).unwrap();
         assert_eq!((v.label.as_str(), v.value.as_str(), v.frac), ("→ MP4", "42%", Some(0.42)));
-        let v = act_view(&i, ActKey::Conv(1), None, now).unwrap();
+        let v = act_view(&i, ActKey::Conv(1), None, &e).unwrap();
         assert_eq!(v.label, vitral_core::i18n::tr("Extrair"));
         assert!(v.frac.is_none());
         i.tasks = vec![
             crate::activity::Task { kind: TaskKind::Download, id: 7, label: "a.zip".into(), detail: "34 MB · 5.0 MB/s".into(), permille: 0 },
             crate::activity::Task { kind: TaskKind::Copy, id: 8, label: "Copiando arquivos".into(), detail: String::new(), permille: 680 },
         ];
-        let v = act_view(&i, ActKey::Task(TaskKind::Download, 7), None, now).unwrap();
+        let v = act_view(&i, ActKey::Task(TaskKind::Download, 7), None, &e).unwrap();
         assert_eq!((v.value.as_str(), v.short.as_str()), ("34 MB · 5.0 MB/s", "34 MB"));
-        let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, now).unwrap();
+        let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, &e).unwrap();
         assert_eq!((v.value.as_str(), v.short.as_str()), ("68%", "68%"));
         assert!(i.add_stopwatch(now));
-        let v = act_view(&i, ActKey::Stopwatch(1), None, now + std::time::Duration::from_secs(65)).unwrap();
+        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[] }).unwrap();
         assert_eq!(v.value, "1:05");
         assert_eq!(pct(4), "1%");
     }

@@ -2344,15 +2344,22 @@ impl App {
 
     /// O temporizador da ilha acompanha o Pomodoro (correndo); pausado ou parado, some.
     fn sync_pomodoro(&mut self) {
+        use vitral_productivity::pomodoro::Phase;
         let t = self.prod.as_ref().and_then(|p| match p.pomo.state {
-            vitral_productivity::pomodoro::State::Running { end } => Some((end, p.pomo.total())),
+            vitral_productivity::pomodoro::State::Running { end } => Some((end, p.pomo.total(), p.pomo.phase)),
             _ => None,
         });
-        if let Some(t) = t {
-            self.island.timer = Some(t);
+        if let Some((end, total, phase)) = t {
+            self.island.timer = Some((end, total));
+            self.island.timer_label = match phase {
+                Phase::Focus => "Foco restante",
+                Phase::Short => "Pausa curta",
+                Phase::Long => "Pausa longa",
+            };
             self.pomo_timer = true;
         } else if self.pomo_timer {
             self.island.timer = None;
+            self.island.timer_label = "Temporizador";
             self.pomo_timer = false;
         }
         self.dirty = true;
@@ -2738,6 +2745,12 @@ impl App {
                     return true;
                 }
             }
+            if draw::hit(&row, x, y) && key == crate::island::ActKey::Agents {
+                self.island.agents_panel = true;
+                self.island.agents_page = 0;
+                self.dirty = true;
+                return true;
+            }
             if draw::hit(&row, x, y) {
                 self.island.toggle_pin(key);
                 log::info!("ilha: atividade {} ", if self.island.pin.is_some() { "fixada" } else { "solta" });
@@ -2753,6 +2766,8 @@ impl App {
         log::info!("temporizador: {minutes} min");
         self.timer_minutes = minutes;
         self.island.timer = Some((Instant::now() + d, d));
+        self.island.timer_label = "Temporizador";
+        self.pomo_timer = false;
         self.dirty = true;
     }
 

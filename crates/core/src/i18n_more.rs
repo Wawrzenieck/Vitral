@@ -690,4 +690,5 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Música primeiro", "Musique d’abord", "Prima la musica", "Сначала музыка", "音楽を優先"),
     ("Progresso primeiro", "Progression d’abord", "Prima l’avanzamento", "Сначала прогресс", "進行状況を優先"),
     ("Tempo primeiro", "Temps d’abord", "Prima il tempo", "Сначала время", "時間を優先"),
+    ("Foco restante", "Concentration restante", "Focus rimanente", "Осталось фокуса", "集中の残り"),
 ];

@@ -162,7 +162,12 @@ pub enum ActKey {
     Task(TaskKind, u64),
     Stopwatch(u32),
     Event,
+    /// Agentes de IA (só como linha da ilha aberta com música; sem música, a tela inicial já lista).
+    Agents,
 }
+
+/// Duração da entrada suave de uma atividade nova (linha ou etiqueta).
+pub const APPEAR: Duration = Duration::from_millis(220);
 
 /// Qual grupo de atividades aparece primeiro na pílula.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +278,10 @@ pub struct Island {
     /// Atividade fixada (fica na frente das outras).
     pub pin: Option<ActKey>,
     pub priority: Priority,
+    /// Nome do temporizador ("Temporizador", ou a fase do Pomodoro: "Foco restante"…).
+    pub timer_label: &'static str,
+    /// Quando cada atividade apareceu (para a entrada suave).
+    appeared: Vec<(ActKey, Instant)>,
 }
 
 /// O que a ilha tem para mostrar (decide o tamanho de cada estado).
@@ -367,6 +376,8 @@ impl Island {
             focus: None,
             pin: None,
             priority: Priority::Media,
+            timer_label: "Temporizador",
+            appeared: Vec::new(),
         }
     }
 
@@ -416,7 +427,35 @@ impl Island {
     /// Linhas da ilha aberta: as atividades que a parte de cima não mostra.
     pub fn rows(&self) -> Vec<ActKey> {
         let home = !self.has_media;
-        self.activities().into_iter().filter(|k| *k != ActKey::Media && !(home && *k == ActKey::Timer)).take(MAX_ROWS).collect()
+        let mut v: Vec<ActKey> = self.activities().into_iter().filter(|k| *k != ActKey::Media && !(home && *k == ActKey::Timer)).collect();
+        if !home && self.agents_active() {
+            v.insert(v.len().min(MAX_ROWS - 1), ActKey::Agents);
+        }
+        v.truncate(MAX_ROWS);
+        v
+    }
+
+    /// Opacidade da entrada suave (0 → 1 em `APPEAR`).
+    pub fn appear(&self, k: ActKey, now: Instant) -> f32 {
+        self.appeared
+            .iter()
+            .find(|(x, _)| *x == k)
+            .map_or(1.0, |(_, t)| (now.saturating_duration_since(*t).as_secs_f32() / APPEAR.as_secs_f32()).clamp(0.0, 1.0))
+    }
+
+    fn track_appearances(&mut self, now: Instant) {
+        let mut keys = self.activities();
+        keys.extend(self.rows());
+        self.appeared.retain(|(k, _)| keys.contains(k));
+        for k in keys {
+            if !self.appeared.iter().any(|(x, _)| *x == k) {
+                self.appeared.push((k, now));
+            }
+        }
+    }
+
+    fn appearing(&self, now: Instant) -> bool {
+        self.appeared.iter().any(|(_, t)| now.saturating_duration_since(*t) < APPEAR)
     }
 
     pub fn task(&self, kind: TaskKind, id: u64) -> Option<&Task> {
@@ -712,6 +751,7 @@ impl Island {
             self.paused_at = None;
         }
         self.prune_choices();
+        self.track_appearances(now);
         let kind = if self.agents_panel { Kind::Expanded } else { self.wanted_kind(now) };
         let mut content = self.content();
         if kind == Kind::Compact {
@@ -740,7 +780,7 @@ impl Island {
     }
 
     pub fn is_animating(&self) -> bool {
-        !(self.w.is_settled() && self.h.is_settled() && self.fade.is_settled())
+        !(self.w.is_settled() && self.h.is_settled() && self.fade.is_settled()) || self.appearing(Instant::now())
     }
 
     /// Forma da ilha em pixels, dentro da janela de largura `win_w` px.
@@ -1057,6 +1097,23 @@ mod tests {
         assert_eq!(i.rows(), vec![sw, dl]);
         i.remove_stopwatch(1);
         assert_eq!(i.rows(), vec![dl]);
+    }
+
+    #[test]
+    fn agents_join_the_rows_with_music_and_new_rows_fade_in() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        i.set_media(true, true, t0);
+        i.agents_working = 1;
+        assert_eq!(i.rows(), vec![ActKey::Agents]);
+        i.tasks = vec![task(TaskKind::Download, 1)];
+        assert_eq!(i.rows(), vec![ActKey::Task(TaskKind::Download, 1), ActKey::Agents]);
+        i.update(t0);
+        assert_eq!(i.appear(ActKey::Agents, t0), 0.0);
+        assert_eq!(i.appear(ActKey::Agents, t0 + APPEAR), 1.0);
+        // Sem música, a tela inicial já lista os agentes.
+        i.set_media(false, false, t0);
+        assert!(!i.rows().contains(&ActKey::Agents));
     }
 
     #[test]

@@ -711,4 +711,5 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Música primeiro", "Music first", "Música primero", "音乐优先"),
     ("Progresso primeiro", "Progress first", "Progreso primero", "进度优先"),
     ("Tempo primeiro", "Time first", "Tiempo primero", "时间优先"),
+    ("Foco restante", "Focus left", "Foco restante", "剩余专注"),
 ];
