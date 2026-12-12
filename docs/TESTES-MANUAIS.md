@@ -180,3 +180,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Dispare dois lembretes com poucos segundos de diferença. O segundo aparece ao terminar o primeiro, mesmo quando os avisos têm o mesmo tamanho.
 - [ ] Durante um lembrete, ajuste o volume duas vezes. O valor mais recente aparece imediatamente e o lembrete volta após o aviso de volume.
 - [ ] Dispare mais de quatro avisos enquanto um já está na tela. A ilha mantém até quatro pendentes e volta ao estado compacto ou ocioso quando terminarem.
+
+## Restauração da barra ao reiniciar
+
+- [ ] Numa sessão de testes, provoque um reinício com a substituição da barra ligada. Confirme que a barra do Explorer volta antes de a nova instância assumir e que fica somente um Vitral aberto.
+- [ ] Repita com as opções originais do Explorer de ocultar automaticamente ligadas e desligadas. Após sair do Vitral, confira que voltou ao valor original em todos os monitores.
+- [ ] Simule falha ao gravar reinicio.txt, falha ao iniciar a nova instância e falha na resposta do Explorer. Em cada situação, o Vitral reiniciado deve manter a barra do Explorer à mostra e nunca assumir a substituição sem confirmação da restauração.
+- [ ] Aperte Ctrl+Alt+Shift+F12 durante a troca de instância. A barra do Explorer deve continuar visível.

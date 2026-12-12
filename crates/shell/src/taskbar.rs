@@ -1,9 +1,11 @@
 //! Esconder/devolver a barra de tarefas do Windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
@@ -25,7 +27,11 @@ pub struct Saved {
 
 /// Estado salvo (Some = o Vitral escondeu a barra e ainda não devolveu).
 pub fn saved() -> Option<Saved> {
-    let s = std::fs::read_to_string(state_file()).ok()?;
+    saved_at(&state_file())
+}
+
+fn saved_at(path: &Path) -> Option<Saved> {
+    let s = std::fs::read_to_string(path).ok()?;
     let mut was_autohide = None;
     for line in s.lines() {
         if let Some(v) = line.strip_prefix("ocultar_automaticamente_original=") {
@@ -35,16 +41,43 @@ pub fn saved() -> Option<Saved> {
     Some(Saved { was_autohide: was_autohide? })
 }
 
-fn save(s: Saved) {
-    let p = state_file();
-    if let Some(dir) = p.parent() {
+fn save_at(path: &Path, s: Saved) -> bool {
+    if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let text = format!(
         "# Estado da barra de tarefas antes do Vitral esconder (usado para devolver).\nocultar_automaticamente_original={}\n",
         if s.was_autohide { "sim" } else { "não" }
     );
-    let _ = std::fs::write(p, text);
+    std::fs::write(path, text).is_ok()
+}
+
+/// Serializa `hide()` e `restore()` entre o Vitral e o `vitral-guard` para não intercalar
+/// escrita/remoção do `barra.txt` com mudanças em `ABS_AUTOHIDE`.
+struct TaskbarLock(HANDLE);
+
+impl TaskbarLock {
+    fn acquire() -> Option<Self> {
+        unsafe {
+            let h = CreateMutexW(None, false, w!("Local\\VitralTaskbar")).ok()?;
+            let r = WaitForSingleObject(h, 500);
+            if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
+                Some(Self(h))
+            } else {
+                let _ = CloseHandle(h);
+                None
+            }
+        }
+    }
+}
+
+impl Drop for TaskbarLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// A janela é do Explorer? (o Vitral também cria uma "Shell_TrayWnd" para receber os ícones da bandeja.)
@@ -112,18 +145,18 @@ fn appbar(state: Option<u32>) -> Option<u32> {
         })
     };
     if first_is_ours {
-        return Some(appbar_now(state));
+        return appbar_now(state);
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(appbar_now(state));
     });
-    rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
+    rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten()
 }
 
-fn appbar_now(state: Option<u32>) -> u32 {
+fn appbar_now(state: Option<u32>) -> Option<u32> {
     unsafe {
-        let Some(tray) = explorer_tray() else { return 0 };
+        let tray = explorer_tray()?;
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: tray,
@@ -133,9 +166,10 @@ fn appbar_now(state: Option<u32>) -> u32 {
         match state {
             Some(s) => {
                 abd.lParam = LPARAM(s as isize);
-                SHAppBarMessage(ABM_SETSTATE, &mut abd) as u32
+                let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                Some(0)
             }
-            None => SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32,
+            None => Some(SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32),
         }
     }
 }
@@ -147,9 +181,13 @@ pub fn is_hidden() -> bool {
 
 /// Esconde a barra (salva antes o estado original, uma vez só).
 pub fn hide() {
+    // Seguro contra corrida: se não obtiver o lock (ex.: restauração em curso), não esconde.
+    let Some(_lock) = TaskbarLock::acquire() else { return };
     if saved().is_none() {
         let Some(st) = appbar(None) else { return };
-        save(Saved { was_autohide: st & ABS_AUTOHIDE != 0 });
+        if !save_at(&state_file(), Saved { was_autohide: st & ABS_AUTOHIDE != 0 }) {
+            return;
+        }
     }
     // Ocultar automaticamente: a área útil da tela passa a ir até embaixo.
     if let Some(st) = appbar(None) {
@@ -179,18 +217,44 @@ pub fn rehide_windows() {
 /// Devolve `false` se não deu para falar com o Explorer a tempo (a barra aparece, mas pode
 /// continuar no "ocultar automaticamente"); nesse caso o estado salvo fica para tentar de novo.
 pub fn restore() -> bool {
+    // Mesmo sem o lock, pede que o Explorer mostre a barra. A restauração fica pendente
+    // até ser possível alterar o estado salvo sem concorrer com outro processo.
+    let lock = TaskbarLock::acquire();
     for h in tray_windows() {
         unsafe {
             let _ = ShowWindowAsync(h, SW_SHOWNA);
         }
     }
+    let Some(_lock) = lock else { return false };
     if let Some(s) = saved() {
         let Some(st) = appbar(None) else { return false };
         let want = if s.was_autohide { st | ABS_AUTOHIDE } else { st & !ABS_AUTOHIDE };
         if want != st && appbar(Some(want)).is_none() {
             return false;
         }
-        let _ = std::fs::remove_file(state_file());
+        if let Err(e) = std::fs::remove_file(state_file()) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return false;
+            }
+        }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_state_preserves_original_autohide_setting() {
+        let dir = std::env::temp_dir().join(format!("vitral-taskbar-test-{}", std::process::id()));
+        let p = dir.join("barra.txt");
+        assert!(save_at(&p, Saved { was_autohide: false }));
+        assert_eq!(saved_at(&p), Some(Saved { was_autohide: false }));
+        assert!(save_at(&p, Saved { was_autohide: true }));
+        assert_eq!(saved_at(&p), Some(Saved { was_autohide: true }));
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(saved_at(&p), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

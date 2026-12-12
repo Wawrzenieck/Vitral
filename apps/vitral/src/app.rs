@@ -9,7 +9,7 @@ use crate::autostart;
 use crate::watchdog;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -142,6 +142,8 @@ const BARS_FPS: u64 = 24;
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
 static APP: AtomicPtr<App> = AtomicPtr::new(std::ptr::null_mut());
+/// Quantas tarefas em segundo plano ainda estão executando `taskbar::hide()`.
+static TASKBAR_HIDING: AtomicUsize = AtomicUsize::new(0);
 
 fn app<'a>() -> Option<&'a mut App> {
     let p = APP.load(Ordering::Relaxed);
@@ -282,11 +284,16 @@ pub struct App {
     region_owner: Vec<Owner>,
     /// A barra de tarefas do Windows está escondida pelo Vitral.
     taskbar_hidden: bool,
+    /// Aguardando o `vitral-guard` devolver a barra e confirmar este PID antes de esconder de novo.
+    pending_taskbar_hide: bool,
+    /// O `vitral-guard` já confirmou a passagem de bastão para este processo.
+    guard_ready: bool,
     guard: Option<std::process::Child>,
     /// Gancho que esconde a barra na hora em que o Explorer a mostra.
     tray_hook: Option<HWINEVENTHOOK>,
     msg_taskbar_created: u32,
     msg_bar_returned: u32,
+    msg_guard_ready: u32,
     /// Modo de segurança: abriu depois de 2 falhas seguidas.
     safe_mode: bool,
     /// Notificações só na ilha (balões e aviso de volume do Windows fora da tela).
@@ -482,10 +489,13 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             want_dock: false,
             regions: Vec::new(),
             taskbar_hidden: false,
+            pending_taskbar_hide: false,
+            guard_ready: false,
             guard: None,
             tray_hook: None,
             msg_taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             msg_bar_returned: RegisterWindowMessageW(w!("VitralBarraDevolvida")),
+            msg_guard_ready: RegisterWindowMessageW(vitral_shell::handoff::GUARD_READY_MSG),
             safe_mode,
             only_island: false,
             win_rect: r,
@@ -1678,12 +1688,8 @@ impl App {
             return;
         }
         // Um vigia de uma vez anterior já está de olho (ele adota o Vitral novo): não abre outro.
-        unsafe {
-            use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-            if let Ok(h) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\VitralGuard")) {
-                let _ = CloseHandle(h);
-                return;
-            }
+        if vitral_shell::handoff::guard_running() {
+            return;
         }
         let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("vitral-guard.exe"))) else { return };
         match std::process::Command::new(&exe).arg("--pid").arg(std::process::id().to_string()).spawn() {
@@ -1696,13 +1702,26 @@ impl App {
     }
 
     fn set_taskbar_hidden(&mut self, hide: bool) {
+        if hide && vitral_shell::handoff::should_wait_for_guard(self.opts.restart, self.guard_ready) {
+            self.pending_taskbar_hide = vitral_shell::handoff::guard_running();
+            if self.pending_taskbar_hide {
+                log::info!("reinício em andamento: aguardando o vigia devolver a barra e confirmar este processo");
+            } else {
+                // Sem vigia para confirmar: tenta devolver a barra sem ativar a substituição.
+                std::thread::spawn(vitral_shell::taskbar::restore);
+            }
+            return;
+        }
+        self.pending_taskbar_hide = false;
         if hide {
             // Primeiro o vigia: se algo der errado depois, ele devolve a barra.
             self.ensure_guard();
             self.hook_tray();
             // Ligar o "ocultar automaticamente" demora (o Explorer responde devagar): fora da tela.
+            TASKBAR_HIDING.fetch_add(1, Ordering::Release);
             std::thread::spawn(|| {
                 vitral_shell::taskbar::hide();
+                TASKBAR_HIDING.fetch_sub(1, Ordering::Release);
                 log::info!("barra de tarefas do Windows escondida (Ctrl+Alt+Shift+F12 devolve)");
             });
         } else {
@@ -1744,6 +1763,7 @@ impl App {
     /// Vitral abrir de novo. Para desligar de vez, use o menu do dock. (Duas falhas
     /// seguidas ao abrir ligam o modo de segurança, que também deixa a barra à mostra.)
     fn on_bar_returned(&mut self) {
+        self.pending_taskbar_hide = false;
         if self.taskbar_hidden {
             self.unhook_tray();
             log::info!("a barra foi devolvida pelo vigia; fica à mostra até o Vitral abrir de novo");
@@ -4092,7 +4112,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if a.media.as_mut().is_some_and(|m| m.check()) {
                             a.on_media();
                         }
-                        if a.taskbar_hidden {
+                        if a.pending_taskbar_hide && !vitral_shell::handoff::guard_running() {
+                            a.pending_taskbar_hide = false;
+                            std::thread::spawn(vitral_shell::taskbar::restore);
+                        }
+                        if a.taskbar_hidden && TASKBAR_HIDING.load(Ordering::Acquire) == 0 {
                             if !vitral_shell::taskbar::state_file().exists() {
                                 // O vigia devolveu a barra (Vitral travou um pouco ou atalho de emergência).
                                 a.on_bar_returned();
@@ -4442,11 +4466,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.on_bar_returned();
                 LRESULT(1)
             }
+            m if m != 0 && m == a.msg_guard_ready => {
+                if wp.0 == std::process::id() as usize && vitral_shell::handoff::guard_running() {
+                    a.guard_ready = true;
+                    if a.pending_taskbar_hide {
+                        log::info!("vigia confirmou passagem de bastão; escondendo a barra de tarefas");
+                        a.set_taskbar_hidden(true);
+                    }
+                    return LRESULT(1);
+                }
+                LRESULT(0)
+            }
             WM_ENDSESSION => {
                 // Windows desligando ou saindo da conta: devolve a barra e não conta como falha.
                 if wp.0 != 0 {
                     watchdog::detach_window();
                     watchdog::idle();
+                    a.pending_taskbar_hide = false;
                     log::info!("o Windows está encerrando a sessão");
                     if a.taskbar_hidden {
                         a.unhook_tray();

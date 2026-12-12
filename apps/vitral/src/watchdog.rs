@@ -314,6 +314,14 @@ fn context() -> String {
 
 /// Abre uma ilha nova e encerra esta na hora (sem rodar a limpeza normal, que poderia
 /// esbarrar na mesma trava que prendeu a interface).
+fn restart_exit_code(spawned_pid: Option<u32>, handoff_recorded: bool) -> u32 {
+    if spawned_pid.is_some() && handoff_recorded {
+        vitral_shell::handoff::EXIT_RESTART
+    } else {
+        vitral_shell::handoff::EXIT_FORCE_STOP
+    }
+}
+
 fn restart_now(stage: Ui, n: u32) {
     log::error!("interface travada há mais de {} s em \"{}\"; reiniciando a ilha ({n}º reinício)", RESTART_AFTER_MS / 1000, stage.label());
     let mut args: Vec<String> = Vec::new();
@@ -327,14 +335,28 @@ fn restart_now(stage: Ui, n: u32) {
     }
     args.push("--reinicio".into());
     args.push(n.to_string());
-    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).env_remove("VITRAL_TESTE").spawn()) {
-        Ok(_) => log::info!("ilha nova aberta; encerrando esta"),
-        Err(e) => log::error!("não deu para abrir a ilha nova: {e}"),
-    }
+    let exit_code = match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).env_remove("VITRAL_TESTE").spawn()) {
+        Ok(child) => {
+            let new_pid = child.id();
+            let recorded = vitral_shell::handoff::begin(std::process::id(), new_pid);
+            if recorded {
+                log::info!("ilha nova aberta (pid {new_pid}); encerrando esta para passagem de bastão");
+            } else {
+                vitral_shell::handoff::clear();
+                log::warn!("ilha nova aberta (pid {new_pid}), mas não deu para gravar o handoff; encerrando em modo seguro");
+            }
+            restart_exit_code(Some(new_pid), recorded)
+        }
+        Err(e) => {
+            vitral_shell::handoff::clear();
+            log::error!("não deu para abrir a ilha nova: {e}");
+            restart_exit_code(None, false)
+        }
+    };
     log::logger().flush();
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        let _ = TerminateProcess(GetCurrentProcess(), 3);
+        let _ = TerminateProcess(GetCurrentProcess(), exit_code);
     }
 }
 
@@ -466,5 +488,13 @@ mod tests {
         assert_eq!(next_sleep_ms(0), POLL_INTERVAL_MS);
         assert_eq!(next_sleep_ms(1_000), 1_000);
         assert_eq!(next_sleep_ms(5_000), MIN_POLL_SLEEP_MS);
+    }
+
+    #[test]
+    fn restart_exit_code_requires_spawn_and_recorded_handoff() {
+        assert_eq!(restart_exit_code(Some(4242), true), vitral_shell::handoff::EXIT_RESTART);
+        assert_eq!(restart_exit_code(Some(4242), false), vitral_shell::handoff::EXIT_FORCE_STOP);
+        assert_eq!(restart_exit_code(None, true), vitral_shell::handoff::EXIT_FORCE_STOP);
+        assert_eq!(restart_exit_code(None, false), vitral_shell::handoff::EXIT_FORCE_STOP);
     }
 }
