@@ -366,3 +366,11 @@ não foram controladas. A coleta não valida as metas em repouso nem mede a muda
 O executável novo foi compilado e separado em `target/fase12` porque a instância anterior
 mantinha `target/release/vitral.exe` em uso. Comparação com o novo processo pendente em
 condições equivalentes. CSV local: `medicoes/vitral-fase12-referencia-2026-12-12_13-08-35.csv`.
+
+## 2026-12-12 — Ilha 2.0 (atividades simultâneas)
+
+Build release novo (inclui as mudanças do vigia e da conversão em segundo plano), Vitral recém-aberto,
+com o vigia de atividades ligado (cópias, instaladores, downloads e bateria dos periféricos).
+3 minutos com o PC sem uso pesado: **27,3 MB de RAM privada média** (29,5 MB de pico) e
+**0,255% de CPU média** (2,58% de pico). Dentro das metas do núcleo (≤ 40 MB, < 0,5%).
+Primeiro quadro em 1055 ms. CSV: `medicoes/vitral-2026-12-12_16-03-14.csv`.
