@@ -677,13 +677,14 @@ fn main_loop() -> i32 {
     let mut msg = MSG::default();
     loop {
         unsafe {
-            watchdog::busy(watchdog::Ui::Messages);
+            watchdog::progress(watchdog::Ui::Messages);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return app().map(|a| a.finish()).unwrap_or(0);
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                watchdog::progress(watchdog::Ui::Messages);
             }
             let Some(app) = app() else { return 1 };
             crate::keyhook::beat();

@@ -1,7 +1,7 @@
 //! Vigia da thread da interface: se ela ficar presa por mais de 4 s, registra no log em que
 //! etapa estava (e quanto tempo durou); se passar de 15 s, a ilha se reinicia sozinha.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,27 +55,38 @@ impl Ui {
     }
 }
 
-static STAGE: AtomicU8 = AtomicU8::new(0);
-static SINCE_MS: AtomicU64 = AtomicU64::new(0);
+/// Etapa e início do trabalho na mesma leitura. Zero significa que a UI está ociosa.
+static ACTIVITY: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// A interface começou a trabalhar (se já estava trabalhando, só troca a etapa).
-pub fn busy(stage: Ui) {
-    STAGE.store(stage as u8, Relaxed);
-    if SINCE_MS.load(Relaxed) == 0 {
-        SINCE_MS.store(clock(), Relaxed);
-    }
+fn activity(since: u64, stage: Ui) -> u64 {
+    (since << 8) | stage as u64
 }
 
-/// A interface vai dormir esperando mensagens.
-pub fn idle() {
-    STAGE.store(Ui::Waiting as u8, Relaxed);
-    SINCE_MS.store(0, Relaxed);
+fn unpack_activity(value: u64) -> (u64, Ui) {
+    (value >> 8, Ui::from_u8(value as u8))
 }
+
+/// Inicia um ciclo após a interface demonstrar que segue respondendo.
+pub fn progress(stage: Ui) {
+    ACTIVITY.store(activity(clock(), stage), Relaxed);
+}
+
+/// Atualiza a etapa dentro do mesmo ciclo, preservando o início para detectar travamentos.
+pub fn busy(stage: Ui) {
+    let (since, _) = unpack_activity(ACTIVITY.load(Relaxed));
+    let since = if since == 0 { clock() } else { since };
+    ACTIVITY.store(activity(since, stage), Relaxed);
+}
+
+pub fn idle() {
+    ACTIVITY.store(0, Relaxed);
+}
+
 
 /// Depois de tanto tempo presa, a interface é dada como travada e a ilha se reinicia.
 const RESTART_AFTER_MS: u64 = 15_000;
@@ -89,8 +100,8 @@ pub fn start(restarts: u32) {
         let mut gave_up = false;
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let since = SINCE_MS.load(Relaxed);
-            let stage = Ui::from_u8(STAGE.load(Relaxed));
+            let snapshot = ACTIVITY.load(Relaxed);
+            let (since, stage) = unpack_activity(snapshot);
             match reported {
                 Some((s, st)) if s != since => {
                     let took = clock().saturating_sub(s) as f32 / 1000.0;
@@ -107,7 +118,7 @@ pub fn start(restarts: u32) {
                 log::warn!("interface presa há mais de 4 s em \"{}\" ({})", stage.label(), context());
                 reported = Some((since, stage));
             }
-            if stuck > RESTART_AFTER_MS && !gave_up {
+            if stuck > RESTART_AFTER_MS && !gave_up && ACTIVITY.load(Relaxed) == snapshot {
                 if restarts >= MAX_RESTARTS {
                     log::error!("interface travada de novo, mas já houve {restarts} reinícios nesta sessão; não reinicio mais");
                     gave_up = true;

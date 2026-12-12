@@ -354,3 +354,15 @@ Vitral aberto há 5 min, 3 min de medição: **RAM privada média 23,6 MB, final
 logo depois de abrir foi devolvido pelo Windows), CPU média 0,43% (mediana 0,32%). Sem piora no estado parado.
 A consulta do Gemini roda o `agy` à parte, no máximo uma vez a cada 3 min e só com a opção ligada; a memória
 dele não entra na do Vitral e some quando ele termina.
+
+### 12/12/2026 — referência inicial da fase 12
+
+Instância que já estava aberta (anterior à mudança do vigia), 1 min com amostragem a cada 3 s.
+Foram 15 amostras, com **57,9 MB de RAM privada média** (58,0 MB de pico) e
+**3,169% de CPU média** (4,17% de pico). A sessão estava em uso, com uma compilação
+e uma revisão no Antigravity durante parte da coleta. Configuração e carga da interface
+não foram controladas. A coleta não valida as metas em repouso nem mede a mudança do vigia.
+
+O executável novo foi compilado e separado em `target/fase12` porque a instância anterior
+mantinha `target/release/vitral.exe` em uso. Comparação com o novo processo pendente em
+condições equivalentes. CSV local: `medicoes/vitral-fase12-referencia-2026-12-12_13-08-35.csv`.

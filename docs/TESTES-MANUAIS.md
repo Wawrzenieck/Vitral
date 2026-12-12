@@ -158,3 +158,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 7. Teclado: setas escolhem, Enter converte, 1–9 escolhem direto, Esc fecha. Clicar fora fecha.
 8. Um MP3/WAV → FLAC ou M4A; um ZIP → **Extrair** ou 7Z; uma pasta → ZIP.
 9. Configurações → Atalhos → **Conversor de arquivos** desligado: Ctrl+Alt+C não faz nada, o item some do botão direito e soltar na ilha volta a só guardar na prateleira.
+
+## Vigia durante atividade contínua
+
+- [ ] Mantenha o dock, a ilha ou um painel animando por mais de 20 segundos. Continue interagindo com a interface e confirme que o processo permanece aberto com o mesmo PID.
+- [ ] Mantenha um menu aberto por mais de 20 segundos. Feche o menu e confirme que a interface continua respondendo e que o processo não reiniciou.
+- [ ] Na sessão de testes, inicie uma instância limpa com `VITRAL_TESTE=interface`. Após a pausa induzida, confira em `vitral.log` a etapa registrada e o reinício. Deve ficar somente uma instância do Vitral.
+- [ ] Repita com a barra original substituída e confira que ela volta se o Vitral não retornar. Teste também Ctrl+Alt+Shift+F12 e verifique todas as telas.
