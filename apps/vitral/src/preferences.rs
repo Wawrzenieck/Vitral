@@ -51,6 +51,8 @@ pub enum Action {
     IslandPos,
     Size,
     IslandOpen,
+    IslandActivities,
+    IslandPriority,
     Slim,
     Lyrics,
     Dock,
@@ -132,6 +134,16 @@ const PAGES: [Page; 10] = [
             Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
             Row(Action::IslandOpen, "Abrir a ilha", "Escolha entre passar o mouse e clicar."),
+            Row(
+                Action::IslandActivities,
+                "Atividades na ilha",
+                "Cópias, instalações, downloads, pendrives e bateria dos periféricos.",
+            ),
+            Row(
+                Action::IslandPriority,
+                "Prioridade das atividades",
+                "O que aparece primeiro. Shift + rodinha troca; botão do meio fixa.",
+            ),
             Row(
                 Action::Slim,
                 "Ilha discreta",

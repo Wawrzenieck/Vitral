@@ -27,6 +27,8 @@ pub const CMD_DOWN: usize = 6;
 pub const CMD_COMMIT: usize = 7;
 pub const CMD_CANCEL: usize = 8;
 pub const CMD_CLOSE: usize = 9;
+/// Caps Lock ou Num Lock foi apertado (a janela principal lê o estado novo).
+pub const CMD_LOCK: usize = 10;
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static BEAT: AtomicU64 = AtomicU64::new(0);
@@ -122,6 +124,10 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         if k.dwExtraInfo == MARK {
+            return CallNextHookEx(None, code, wp, lp);
+        }
+        if !down && (vk == VK_CAPITAL || vk == VK_NUMLOCK) {
+            post(CMD_LOCK);
             return CallNextHookEx(None, code, wp, lp);
         }
         let switching = SWITCHING.load(Ordering::Relaxed);

@@ -8,7 +8,8 @@ use vitral_media::MediaInfo;
 
 use vitral_glass::ShapeRect;
 
-use crate::island::{ConvProgress, Island, Kind, Popup};
+use crate::activity::TaskKind;
+use crate::island::{ActKey, CHIP_W, ConvProgress, Island, Kind, MAX_ROWS, Popup, ROW_H};
 use crate::text::{self, Fonts, glyph};
 
 pub struct Ctx<'a> {
@@ -134,10 +135,12 @@ pub struct HomeLayout {
     pub presets: [D2D_RECT_F; 4],
     /// Botão de cancelar (só com o temporizador correndo).
     pub cancel: D2D_RECT_F,
+    /// Botão de começar um cronômetro (ao lado dos botões do temporizador).
+    pub stopwatch: D2D_RECT_F,
     pub agents_top: f32,
 }
 
-pub fn home_layout(shape: ShapeRect, scale: f32) -> HomeLayout {
+pub fn home_layout(shape: ShapeRect, scale: f32, timer_running: bool) -> HomeLayout {
     let s = |v: f32| v * scale;
     let (x, y, w) = (shape.x, shape.y, shape.w);
     let pad = s(18.0);
@@ -147,14 +150,35 @@ pub fn home_layout(shape: ShapeRect, scale: f32) -> HomeLayout {
     let right = x + w - pad;
     let first = right - 4.0 * bw - 3.0 * gap;
     let presets = std::array::from_fn(|i| rect(first + i as f32 * (bw + gap), row, bw, s(28.0)));
+    let cancel = rect(right - s(86.0), row, s(86.0), s(28.0));
+    let sw_right = if timer_running { cancel.left } else { first };
+    let stopwatch = rect(sw_right - gap - s(40.0), row, s(40.0), s(28.0));
     HomeLayout {
         clock: rect(x + pad, y + s(12.0), s(96.0), s(46.0)),
         date: rect(x + pad + s(100.0), y + s(12.0), w - 2.0 * pad - s(100.0), s(46.0)),
-        timer_label: rect(x + pad, row, first - x - pad - gap, s(28.0)),
+        timer_label: rect(x + pad, row, stopwatch.left - x - pad - gap, s(28.0)),
         presets,
-        cancel: rect(right - s(86.0), row, s(86.0), s(28.0)),
+        cancel,
+        stopwatch,
         agents_top: row + s(40.0),
     }
+}
+
+/// Linhas de atividades na ilha aberta: (atividade, linha, botão de fechar do cronômetro).
+pub fn activity_rows(island: &Island, shape: ShapeRect, scale: f32) -> Vec<(ActKey, D2D_RECT_F, Option<D2D_RECT_F>)> {
+    let s = |v: f32| v * scale;
+    let rows = island.rows();
+    let n = rows.len().min(MAX_ROWS);
+    let top = shape.y + shape.h - s(n as f32 * ROW_H + 8.0);
+    rows.into_iter()
+        .take(n)
+        .enumerate()
+        .map(|(i, k)| {
+            let r = rect(shape.x + s(14.0), top + s(i as f32 * ROW_H), shape.w - s(28.0), s(ROW_H - 4.0));
+            let close = matches!(k, ActKey::Stopwatch(_)).then(|| rect(r.right - s(30.0), r.top, s(30.0), r.bottom - r.top));
+            (k, r, close)
+        })
+        .collect()
 }
 
 pub fn hit(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -201,11 +225,17 @@ fn level_bars(c: &Ctx, m: &MediaView, right: f32, cy: f32) {
     }
 }
 
+/// Largura reservada à direita da pílula: ícones pequenos e a etiqueta da segunda atividade.
+fn reserved(c: &Ctx, island: &Island) -> f32 {
+    let chip = if island.activities().len() > 1 { c.s(CHIP_W) } else { 0.0 };
+    island.indicators() as f32 * c.s(22.0) + chip
+}
+
 fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     let cy = shape.y + shape.h * 0.5;
     let a = c.s(24.0);
     draw_art(c, m, rect(shape.x + c.s(6.0), cy - a * 0.5, a, a), a * 0.5);
-    let ind_w = island.indicators() as f32 * c.s(22.0);
+    let ind_w = reserved(c, island);
     let right = shape.x + shape.w - c.s(14.0) - ind_w;
     level_bars(c, m, right, cy);
     let tx = shape.x + c.s(6.0) + a + c.s(10.0);
@@ -326,65 +356,175 @@ pub const TIMER_COLOR: (f32, f32, f32) = (1.0, 0.62, 0.25);
 /// Arco estático usado quando a conversão não fornece porcentagem (sem animação/timer).
 const INDETERMINATE_ARC: f32 = 0.28;
 
-/// Rótulo localizado da pílula de conversão em segundo plano.
-pub fn conversion_label(conv: ConvProgress, active_count: usize) -> String {
-    format_conversion_label(&vitral_core::i18n::tr(conv.label), conv.verb, conv.permille, active_count)
+pub const STOPWATCH_COLOR: (f32, f32, f32) = (0.45, 0.82, 1.0);
+const EVENT_COLOR: (f32, f32, f32) = (1.0, 0.56, 0.64);
+const DOWNLOAD_COLOR: (f32, f32, f32) = (0.45, 0.88, 0.62);
+
+/// Como desenhar uma atividade (na pílula, na etiqueta ou numa linha da ilha aberta).
+struct ActView {
+    glyph: &'static str,
+    col: (f32, f32, f32),
+    label: String,
+    /// Texto à direita na linha (porcentagem, tamanho, horário).
+    value: String,
+    /// Texto curto da etiqueta na pílula.
+    short: String,
+    /// Fração para o anel/barra; None = sem progresso.
+    frac: Option<f32>,
 }
 
-fn format_conversion_label(base: &str, verb: bool, permille: u16, active_count: usize) -> String {
-    let head = if permille > 0 {
-        let pct = ((permille as u32 + 5) / 10).clamp(1, 100);
-        format!("{base} {pct}%")
-    } else if verb {
-        base.to_string()
-    } else {
-        format!("→ {base}")
-    };
-    if active_count > 1 {
-        format!("{head} +{}", active_count - 1)
-    } else {
-        head
+fn pct(permille: u16) -> String {
+    format!("{}%", ((permille as u32 + 5) / 10).clamp(1, 100))
+}
+
+fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, now: std::time::Instant) -> Option<ActView> {
+    use vitral_core::i18n::tr;
+    Some(match key {
+        ActKey::Media => {
+            let m = media?;
+            let pos = if m.info.duration.as_secs() > 0 { fmt_time(m.info.position_now()) } else { String::new() };
+            let title = if m.info.title.is_empty() { tr("Música").into_owned() } else { m.info.title.clone() };
+            ActView { glyph: glyph::MUSIC, col: (m.accent[0], m.accent[1], m.accent[2]), label: title, value: pos.clone(), short: pos, frac: None }
+        }
+        ActKey::Timer => {
+            let (_, total) = island.timer?;
+            let left = island.timer_left(now)?;
+            let t = fmt_left(left);
+            let frac = left.as_secs_f32() / total.as_secs_f32().max(1.0);
+            ActView { glyph: glyph::TIMER, col: TIMER_COLOR, label: tr("Temporizador").into_owned(), value: t.clone(), short: t, frac: Some(frac) }
+        }
+        ActKey::Stopwatch(id) => {
+            let (_, start) = island.stopwatches.iter().find(|(x, _)| *x == id)?;
+            let t = fmt_time(now.saturating_duration_since(*start));
+            let label = tr(&format!("Cronômetro {}", island.stopwatch_number(id))).into_owned();
+            ActView { glyph: glyph::STOPWATCH, col: STOPWATCH_COLOR, label, value: t.clone(), short: t, frac: None }
+        }
+        ActKey::Event => {
+            let (title, when) = island.event.as_ref()?;
+            ActView { glyph: glyph::CALENDAR, col: EVENT_COLOR, label: title.clone(), value: when.clone(), short: when.clone(), frac: None }
+        }
+        ActKey::Conv(job) => {
+            let conv = island.conversion(job)?;
+            let base = tr(conv.label).into_owned();
+            let label = if conv.verb { base } else { format!("→ {base}") };
+            let (value, frac) = if conv.permille > 0 { (pct(conv.permille), Some(conv.permille as f32 / 1000.0)) } else { (String::new(), None) };
+            let short = if value.is_empty() { tr("Convertendo").into_owned() } else { value.clone() };
+            ActView { glyph: glyph::CONVERT, col: crate::appearance::accent(), label, value, short, frac }
+        }
+        ActKey::Task(kind, id) => {
+            let t = island.task(kind, id)?;
+            let (g, col) = match kind {
+                TaskKind::Copy => (glyph::COPY, crate::appearance::accent()),
+                TaskKind::Install => (glyph::INSTALL, (0.75, 0.62, 1.0)),
+                TaskKind::Download => (glyph::DOWNLOAD, DOWNLOAD_COLOR),
+            };
+            let frac = (t.permille > 0).then(|| t.permille as f32 / 1000.0);
+            let (value, short) = match (t.permille > 0, t.detail.is_empty()) {
+                (true, true) => (pct(t.permille), pct(t.permille)),
+                (true, false) => (format!("{} · {}", pct(t.permille), t.detail), pct(t.permille)),
+                (false, _) => (t.detail.clone(), t.detail.split(" · ").next().unwrap_or("").to_string()),
+            };
+            ActView { glyph: g, col, label: t.label.clone(), value, short, frac }
+        }
+    })
+}
+
+/// Pílula de uma atividade sem música: anel (ou ícone) + nome/tempo.
+fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: ShapeRect) {
+    let Some(v) = act_view(island, key, None, e.now) else { return };
+    let cy = shape.y + shape.h * 0.5;
+    let r = c.s(9.0);
+    let cx = shape.x + c.s(12.0) + r;
+    match v.frac {
+        Some(f) => ring(c, cx, cy, r, f, v.col),
+        None if matches!(key, ActKey::Conv(_)) => ring(c, cx, cy, r, INDETERMINATE_ARC, v.col),
+        None => {
+            c.color(v.col.0, v.col.1, v.col.2, 0.95);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, v.glyph, rect(cx - r - c.s(2.0), shape.y, 2.0 * r + c.s(4.0), shape.h));
+        }
     }
-}
-
-/// Pílula do temporizador (sem música): anel + tempo que falta.
-fn compact_timer(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
-    let Some((_, total)) = island.timer else {
-        indicators(c, island, shape);
-        return;
-    };
-    let left = island.timer_left(e.now).unwrap_or_default();
-    let cy = shape.y + shape.h * 0.5;
-    let r = c.s(9.0);
-    let cx = shape.x + c.s(12.0) + r;
-    ring(c, cx, cy, r, left.as_secs_f32() / total.as_secs_f32().max(1.0), TIMER_COLOR);
-    c.color(TIMER_COLOR.0, TIMER_COLOR.1, TIMER_COLOR.2, 0.98);
     let tx = cx + r + c.s(10.0);
-    let right = shape.x + shape.w - c.s(14.0) - island.indicators() as f32 * c.s(22.0);
-    text::draw(c.d2d, &c.fonts.title, c.brush, &fmt_left(left), rect(tx, shape.y, right - tx, shape.h));
-    indicators(c, island, shape);
-}
-
-/// Pílula de conversão em segundo plano: anel de progresso (ou estático se indeterminado) + rótulo.
-fn compact_conversion(c: &Ctx, island: &Island, shape: ShapeRect) {
-    let Some(conv) = island.active_conversion() else {
-        indicators(c, island, shape);
+    let right = shape.x + shape.w - c.s(14.0) - reserved(c, island);
+    if right <= tx + c.s(8.0) {
         return;
-    };
-    let cy = shape.y + shape.h * 0.5;
-    let r = c.s(9.0);
-    let cx = shape.x + c.s(12.0) + r;
-    let col = crate::appearance::accent();
-    let frac = if conv.permille > 0 { conv.permille as f32 / 1000.0 } else { INDETERMINATE_ARC };
-    ring(c, cx, cy, r, frac, col);
+    }
+    // Temporizador e cronômetro: só o tempo, grande. Os outros: nome + valor.
+    if matches!(key, ActKey::Timer | ActKey::Stopwatch(_)) {
+        c.color(v.col.0, v.col.1, v.col.2, 0.98);
+        text::draw(c.d2d, &c.fonts.title, c.brush, &v.value, rect(tx, shape.y, right - tx, shape.h));
+        return;
+    }
+    let vw = if v.value.is_empty() { 0.0 } else { c.s(12.0 + 7.0 * v.short.chars().count() as f32).min((right - tx) * 0.45) };
     c.white(0.95);
-    let tx = cx + r + c.s(10.0);
-    let right = shape.x + shape.w - c.s(14.0) - island.indicators() as f32 * c.s(22.0);
-    if right > tx + c.s(8.0) {
-        let label = conversion_label(conv, island.conversion_count());
-        text::draw(c.d2d, &c.fonts.title, c.brush, &label, rect(tx, shape.y, right - tx, shape.h));
+    text::draw(c.d2d, &c.fonts.body, c.brush, &v.label, rect(tx, shape.y, right - tx - vw, shape.h));
+    if vw > 0.0 {
+        c.color(v.col.0, v.col.1, v.col.2, 0.98);
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &v.short, rect(right - vw, shape.y, vw, shape.h));
     }
-    indicators(c, island, shape);
+}
+
+/// Etiqueta da segunda atividade, à direita da pílula ("⬇ 68%", "+2" se houver mais).
+fn activity_chip(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
+    let acts = island.activities();
+    let Some(&key) = acts.get(1) else { return };
+    let Some(v) = act_view(island, key, media, e.now) else { return };
+    let w = c.s(CHIP_W - 6.0);
+    let right = shape.x + shape.w - c.s(10.0) - island.indicators() as f32 * c.s(22.0);
+    let r = rect(right - w, shape.y + c.s(5.0), w, shape.h - c.s(10.0));
+    c.white(0.09);
+    c.fill_round(r, (r.bottom - r.top) * 0.5);
+    let ix = r.left + c.s(6.0);
+    c.color(v.col.0, v.col.1, v.col.2, 0.95);
+    text::draw(c.d2d, &c.fonts.small_icon, c.brush, v.glyph, rect(ix, r.top, c.s(14.0), r.bottom - r.top));
+    let more = acts.len().saturating_sub(2);
+    let label = match (v.short.is_empty(), more) {
+        (true, 0) => String::new(),
+        (true, n) => format!("+{n}"),
+        (false, 0) => v.short,
+        (false, n) => format!("{} +{n}", v.short),
+    };
+    c.white(0.9);
+    let tx = ix + c.s(17.0);
+    text::draw(c.d2d, &c.fonts.small, c.brush, &label, rect(tx, r.top, r.right - c.s(4.0) - tx, r.bottom - r.top));
+}
+
+/// Linhas de atividades na ilha aberta (download, cópia, cronômetros, compromisso…).
+fn activity_list(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
+    for (key, r, close) in activity_rows(island, shape, c.scale) {
+        let Some(v) = act_view(island, key, media, e.now) else { continue };
+        let h = r.bottom - r.top;
+        c.white(0.06);
+        c.fill_round(r, c.s(10.0));
+        c.color(v.col.0, v.col.1, v.col.2, 0.95);
+        text::draw(c.d2d, &c.fonts.icon, c.brush, v.glyph, rect(r.left + c.s(8.0), r.top, c.s(20.0), h));
+        let mut right = close.map_or(r.right - c.s(10.0), |x| x.left);
+        if let Some(x) = close {
+            c.white(0.55);
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, glyph::CLOSE, x);
+        }
+        let vw = if v.value.is_empty() { 0.0 } else { c.s(14.0 + 7.0 * v.value.chars().count() as f32).min((r.right - r.left) * 0.5) };
+        if vw > 0.0 {
+            c.color(v.col.0, v.col.1, v.col.2, 0.98);
+            text::draw(c.d2d, &c.fonts.body_right, c.brush, &v.value, rect(right - vw, r.top, vw, h));
+            right -= vw + c.s(6.0);
+        }
+        if island.pin == Some(key) {
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, glyph::PIN, rect(right - c.s(16.0), r.top, c.s(16.0), h));
+            right -= c.s(20.0);
+        }
+        let tx = r.left + c.s(34.0);
+        c.white(0.92);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &v.label, rect(tx, r.top, (right - tx).max(0.0), h));
+        if let Some(f) = v.frac {
+            let bw = r.right - r.left - c.s(20.0);
+            let by = r.bottom - c.s(4.0);
+            c.white(0.12);
+            c.fill_round(rect(r.left + c.s(10.0), by, bw, c.s(2.0)), c.s(1.0));
+            c.color(v.col.0, v.col.1, v.col.2, 0.95);
+            c.fill_round(rect(r.left + c.s(10.0), by, (bw * f.clamp(0.0, 1.0)).max(c.s(2.0)), c.s(2.0)), c.s(1.0));
+        }
+    }
 }
 
 /// Botão em forma de pílula com texto.
@@ -398,7 +538,7 @@ fn pill_button(c: &Ctx, r: D2D_RECT_F, label: &str) {
 
 /// Ilha aberta sem música: relógio, data, temporizador e agentes de IA.
 fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
-    let l = home_layout(shape, c.scale);
+    let l = home_layout(shape, c.scale, island.timer.is_some());
     let t = crate::sys::local_time();
     c.white(0.96);
     text::draw(c.d2d, &c.fonts.clock, c.brush, &format!("{:02}:{:02}", t.wHour, t.wMinute), l.clock);
@@ -432,6 +572,17 @@ fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
                 pill_button(c, *r, &format!("{m} min"));
             }
         }
+    }
+    // Novo cronômetro (até 5 ao mesmo tempo).
+    if island.stopwatches.len() < crate::island::MAX_STOPWATCHES {
+        let r = l.stopwatch;
+        let h = r.bottom - r.top;
+        c.white(0.10);
+        c.fill_round(r, h * 0.5);
+        c.color(STOPWATCH_COLOR.0, STOPWATCH_COLOR.1, STOPWATCH_COLOR.2, 0.95);
+        text::draw(c.d2d, &c.fonts.small_icon, c.brush, glyph::STOPWATCH, rect(r.left + c.s(5.0), r.top, c.s(16.0), h));
+        c.white(0.88);
+        text::draw(c.d2d, &c.fonts.button, c.brush, "+", rect(r.left + c.s(20.0), r.top, c.s(16.0), h));
     }
 
     // Agentes de IA trabalhando.
@@ -476,7 +627,7 @@ pub fn agent_button(island: &Island, shape: ShapeRect, s: f32) -> Option<D2D_REC
             Some(rect(right - 22.0 * s, shape.y, 22.0 * s, shape.h))
         }
         Kind::Expanded if !island.has_media => {
-            let top = home_layout(shape, s).agents_top;
+            let top = home_layout(shape, s, island.timer.is_some()).agents_top;
             Some(rect(shape.x + 18.0 * s, top, shape.w - 36.0 * s, (shape.y + shape.h - top).max(0.0)))
         }
         _ => None,
@@ -557,18 +708,29 @@ pub fn battery_icon(c: &Ctx, x: f32, cy: f32, frac: f32, col: (f32, f32, f32), c
 pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
     match (island.kind, media) {
         (Kind::Idle, _) => indicators(c, island, shape),
-        (Kind::Compact, Some(m)) if island.compact_media() => compact(c, island, m, shape),
-        (Kind::Compact, _) if island.timer.is_some() => compact_timer(c, island, e, shape),
-        (Kind::Compact, _) if island.conversion_active() => compact_conversion(c, island, shape),
-        (Kind::Compact, _) => indicators(c, island, shape),
+        (Kind::Compact, _) => {
+            match (island.activities().first().copied(), media) {
+                (Some(ActKey::Media), Some(m)) => compact(c, island, m, shape),
+                (Some(ActKey::Media), None) | (None, _) => {}
+                (Some(k), _) => compact_activity(c, island, k, e, shape),
+            }
+            activity_chip(c, island, media, e, shape);
+            indicators(c, island, shape);
+        }
         (Kind::Popup, _) => {
             if let Some((p, _)) = &island.popup {
                 popup(c, p, shape);
             }
         }
         (Kind::Expanded, _) if island.agents_panel => agent_panel(c, island, e, shape),
-        (Kind::Expanded, Some(m)) if island.has_media => expanded_media(c, m, shape),
-        (Kind::Expanded, _) => home(c, island, e, shape),
+        (Kind::Expanded, Some(m)) if island.has_media => {
+            expanded_media(c, m, shape);
+            activity_list(c, island, media, e, shape);
+        }
+        (Kind::Expanded, _) => {
+            home(c, island, e, shape);
+            activity_list(c, island, media, e, shape);
+        }
     }
 }
 
@@ -594,13 +756,8 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
     if island.agents_active() {
         put(glyph::ROBOT, (0.70, 0.75, 1.0));
     }
-    if island.timer.is_some() && island.has_media {
-        put(glyph::TIMER, TIMER_COLOR);
-    }
-    if let Some(conv) = island.active_conversion().filter(|_| island.compact_media() || island.timer.is_some()) {
-        let r = c.s(6.5);
-        let frac = if conv.permille > 0 { conv.permille as f32 / 1000.0 } else { INDETERMINATE_ARC };
-        ring(c, x - size * 0.5, cy, r, frac, crate::appearance::accent());
+    if island.caps {
+        put(glyph::KEYBOARD, (1.0, 0.85, 0.4));
     }
 }
 
@@ -733,6 +890,55 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
                 text::draw(c.d2d, &c.fonts.body, c.brush, body, rect(tx, top + line, right - tx, line));
             }
         }
+        Popup::Lock { caps, on } => {
+            if *on {
+                c.color(1.0, 0.85, 0.4, 1.0);
+            } else {
+                c.white(0.7);
+            }
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::KEYBOARD, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, if *caps { "Caps Lock" } else { "Num Lock" }, rect(tx, y0, right - tx - c.s(110.0), h));
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.title_right, c.brush, if *on { "Ligado" } else { "Desligado" }, rect(right - c.s(110.0), y0, c.s(110.0), h));
+        }
+        Popup::Drive { letter, label, connected } => {
+            if *connected {
+                c.color(0.45, 0.88, 0.62, 1.0);
+            } else {
+                c.white(0.7);
+            }
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::USB, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            let name = if label.is_empty() { vitral_core::i18n::tr("Pendrive").into_owned() } else { label.clone() };
+            c.white(0.95);
+            let bw = c.s(86.0);
+            text::draw(c.d2d, &c.fonts.title, c.brush, &format!("{name} ({letter}:)"), rect(tx, y0, right - tx - bw - c.s(6.0), h));
+            if *connected {
+                pill_button(c, rect(right - bw, y0 + (h - c.s(28.0)) * 0.5, bw, c.s(28.0)), "Abrir");
+            } else {
+                c.white(0.6);
+                text::draw(c.d2d, &c.fonts.body_right, c.brush, "Removido", rect(right - bw, y0, bw, h));
+            }
+        }
+        Popup::LowBattery { name, percent } => {
+            let col = (1.0, 0.42, 0.38);
+            battery_icon(c, x0, y0 + h * 0.5, *percent as f32 / 100.0, col, false);
+            let tx = x0 + c.s(40.0);
+            let right = shape.x + shape.w - pad;
+            let pw = c.s(52.0);
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, name, rect(tx, top, right - tx - pw, line));
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.body, c.brush, "Bateria fraca", rect(tx, top + line, right - tx - pw, line));
+            c.color(col.0, col.1, col.2, 0.95);
+            text::draw(c.d2d, &c.fonts.title_right, c.brush, &format!("{percent}%"), rect(right - pw, y0, pw, h));
+        }
         Popup::Agent { name, working, text: msg } => {
             if *working {
                 c.color(0.70, 0.75, 1.0, 0.95);
@@ -760,16 +966,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversion_label_formats_known_indeterminate_and_multi_job_states() {
-        assert_eq!(format_conversion_label("MP4", false, 420, 1), "MP4 42%");
-        assert_eq!(format_conversion_label("ZIP", false, 0, 1), "→ ZIP");
-        assert_eq!(format_conversion_label("Extract", true, 0, 1), "Extract");
-        assert_eq!(format_conversion_label("MP4", false, 420, 3), "MP4 42% +2");
-        // Verifica que `conversion_label` passa pela tabela de tradução ativa.
-        let translated = vitral_core::i18n::tr("Extrair").into_owned();
-        assert_eq!(
-            conversion_label(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 }, 1),
-            translated
-        );
+    fn activity_views_show_progress_size_and_names() {
+        let mut i = Island::new();
+        let now = std::time::Instant::now();
+        i.start_conversion(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 });
+        i.start_conversion(ConvProgress { job: 2, label: "MP4", verb: false, permille: 420 });
+        let v = act_view(&i, ActKey::Conv(2), None, now).unwrap();
+        assert_eq!((v.label.as_str(), v.value.as_str(), v.frac), ("→ MP4", "42%", Some(0.42)));
+        let v = act_view(&i, ActKey::Conv(1), None, now).unwrap();
+        assert_eq!(v.label, vitral_core::i18n::tr("Extrair"));
+        assert!(v.frac.is_none());
+        i.tasks = vec![
+            crate::activity::Task { kind: TaskKind::Download, id: 7, label: "a.zip".into(), detail: "34 MB · 5.0 MB/s".into(), permille: 0 },
+            crate::activity::Task { kind: TaskKind::Copy, id: 8, label: "Copiando arquivos".into(), detail: String::new(), permille: 680 },
+        ];
+        let v = act_view(&i, ActKey::Task(TaskKind::Download, 7), None, now).unwrap();
+        assert_eq!((v.value.as_str(), v.short.as_str()), ("34 MB · 5.0 MB/s", "34 MB"));
+        let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, now).unwrap();
+        assert_eq!((v.value.as_str(), v.short.as_str()), ("68%", "68%"));
+        assert!(i.add_stopwatch(now));
+        let v = act_view(&i, ActKey::Stopwatch(1), None, now + std::time::Duration::from_secs(65)).unwrap();
+        assert_eq!(v.value, "1:05");
+        assert_eq!(pct(4), "1%");
     }
 }

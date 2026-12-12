@@ -207,3 +207,18 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Inicie um WAV para MP3 e um MP4 para WMV com arquivos longos. Na roda, use **Cancelar** durante a conversão e verifique que o original permanece intacto.
 - [ ] Se o driver demorar para liberar o temporário, aguarde a limpeza em segundo plano. A versão final não deve aparecer para uma conversão cancelada.
 - [ ] Converta até o fim e repita com um arquivo de mesmo nome já no destino. Preserve o existente e abra normalmente o novo arquivo com sufixo.
+
+## Ilha 2.0: várias atividades ao mesmo tempo
+
+- [ ] Com música tocando, comece um download grande no Chrome, Edge ou Firefox. A pílula mostra a música e, ao lado, uma etiqueta com o download (MB baixados). Passe o mouse: a ilha aberta mostra uma linha com o nome do arquivo, o tamanho e a velocidade.
+- [ ] Copie uma pasta grande no Explorer. Aparece "Copiando arquivos" com a porcentagem e uma barra fina. Ao terminar, a linha some sozinha.
+- [ ] Abra um instalador comum (Inno Setup, MSI ou NSIS). Durante a instalação, a ilha mostra o nome do instalador e a porcentagem.
+- [ ] Na ilha aberta sem música, clique no botão do cronômetro (ao lado de "Temporizador") três vezes. Aparecem três cronômetros contando juntos. O × de cada linha fecha só aquele cronômetro.
+- [ ] Com duas ou mais atividades, segure Shift e gire a rodinha sobre a ilha. A atividade da frente muda. Sem Shift, a rodinha continua mudando o volume.
+- [ ] Clique com o botão do meio na pílula. A atividade da frente fica fixada (ícone de alfinete na ilha aberta). Clique de novo para soltar. Clicar numa linha da ilha aberta também fixa ou solta.
+- [ ] Em Preferências > Ilha, troque "Prioridade das atividades" entre Música, Progresso e Tempo e confira a ordem na pílula.
+- [ ] Desligue "Atividades na ilha". Downloads e cópias deixam de aparecer; cronômetros e temporizador continuam.
+- [ ] Aperte Caps Lock. Aparece o aviso e um ícone de teclado fica na pílula enquanto estiver ligado. Num Lock mostra só o aviso.
+- [ ] Conecte um pendrive. A ilha mostra o nome e a letra; clique para abrir a unidade. Ao remover, aparece "Removido".
+- [ ] Com um compromisso na agenda (link ICS) começando em até 15 minutos, a ilha mostra o título e "Em N min".
+- [ ] Com um fone ou mouse Bluetooth com 15% ou menos de bateria, aparece um aviso uma única vez (volta a avisar só depois de carregar).

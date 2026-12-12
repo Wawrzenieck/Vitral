@@ -144,4 +144,13 @@ pub mod glyph {
     pub const DELETE: &str = "\u{E74D}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const BACK: &str = "\u{E72B}";
+    pub const DOWNLOAD: &str = "\u{E896}";
+    pub const COPY: &str = "\u{E8C8}";
+    pub const INSTALL: &str = "\u{E7B8}";
+    pub const STOPWATCH: &str = "\u{E916}";
+    pub const CALENDAR: &str = "\u{E787}";
+    pub const PIN: &str = "\u{E718}";
+    pub const KEYBOARD: &str = "\u{E765}";
+    pub const USB: &str = "\u{E88E}";
+    pub const CONVERT: &str = "\u{E8AB}";
 }

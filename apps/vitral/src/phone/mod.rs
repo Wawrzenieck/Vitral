@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use crypto::{FROM_PC, FROM_PHONE, Keys};
 use vitral_productivity::json::{self, Value};
 
-pub const WM_APP_PHONE: u32 = WM_APP + 48;
+pub const WM_APP_PHONE: u32 = WM_APP + 53;
 pub const DEFAULT_PORT: u16 = 47070;
 /// Pedaço máximo de arquivo por pedido (o celular manda e pede em partes).
 const CHUNK: usize = 1 << 20;

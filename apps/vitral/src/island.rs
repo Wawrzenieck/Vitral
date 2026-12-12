@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use vitral_glass::ShapeRect;
 use vitral_ui::Spring;
 
+use crate::activity::{Task, TaskKind};
+
 /// Tamanho da janela (DIP). A ilha é desenhada dentro, centralizada no topo.
 pub const WIN_W: f32 = 560.0;
 pub const WIN_H: f32 = 320.0;
@@ -94,12 +96,18 @@ pub enum Popup {
     Mic { muted: bool, name: String },
     /// Notificação de outro app (lida do balão do Windows).
     Notice { app: String, title: String, body: String },
+    /// Caps Lock ou Num Lock mudou.
+    Lock { caps: bool, on: bool },
+    /// Pendrive ou disco externo conectado/removido (letra da unidade).
+    Drive { letter: char, label: String, connected: bool },
+    /// Bateria fraca num periférico (mouse, teclado, fone).
+    LowBattery { name: String, percent: u8 },
 }
 
 impl Popup {
     /// Controles diretos e bateria fraca dão retorno sem esperar outros avisos.
     fn immediate(&self) -> bool {
-        matches!(self, Self::Volume { .. } | Self::Brightness { .. } | Self::Mic { .. } | Self::Battery { low: true, .. })
+        matches!(self, Self::Volume { .. } | Self::Brightness { .. } | Self::Mic { .. } | Self::Lock { .. } | Self::Battery { low: true, .. })
     }
 
     pub fn duration(&self) -> Duration {
@@ -114,7 +122,11 @@ impl Popup {
             Popup::Pomodoro { .. } => Duration::from_millis(6000),
             Popup::Reminder { .. } => Duration::from_millis(12000),
             Popup::Mic { .. } => Duration::from_millis(1800),
+            Popup::Lock { .. } => Duration::from_millis(1400),
             Popup::Notice { .. } => Duration::from_millis(6000),
+            Popup::Drive { connected: true, .. } => Duration::from_millis(5000),
+            Popup::Drive { .. } => Duration::from_millis(2500),
+            Popup::LowBattery { .. } => Duration::from_millis(6000),
         }
     }
 }
@@ -140,6 +152,55 @@ impl ConvProgress {
         }
     }
 }
+
+/// Uma atividade que a ilha pode mostrar (várias ao mesmo tempo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActKey {
+    Media,
+    Timer,
+    Conv(u64),
+    Task(TaskKind, u64),
+    Stopwatch(u32),
+    Event,
+}
+
+/// Qual grupo de atividades aparece primeiro na pílula.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Media,
+    Progress,
+    Time,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 3] = [Priority::Media, Priority::Progress, Priority::Time];
+    pub fn key(self) -> &'static str {
+        match self {
+            Priority::Media => "musica",
+            Priority::Progress => "progresso",
+            Priority::Time => "tempo",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Media => "Música primeiro",
+            Priority::Progress => "Progresso primeiro",
+            Priority::Time => "Tempo primeiro",
+        }
+    }
+    pub fn from_key(k: Option<&str>) -> Priority {
+        Priority::ALL.into_iter().find(|p| Some(p.key()) == k).unwrap_or(Priority::Media)
+    }
+}
+
+/// Máximo de cronômetros ao mesmo tempo.
+pub const MAX_STOPWATCHES: usize = 5;
+/// Linhas de atividades na ilha aberta.
+pub const MAX_ROWS: usize = 4;
+/// Altura de cada linha de atividade (DIP).
+pub const ROW_H: f32 = 36.0;
+/// Largura da etiqueta da segunda atividade na pílula (DIP).
+pub const CHIP_W: f32 = 82.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -198,6 +259,20 @@ pub struct Island {
     pub timer: Option<(Instant, Duration)>,
     /// Conversões ativas em segundo plano (ordenadas por `job`; a mais nova fica no topo).
     conversions: Vec<ConvProgress>,
+    /// Cópias, instalações e downloads em andamento (vindos de `activity`).
+    pub tasks: Vec<Task>,
+    /// Cronômetros: (número, início).
+    pub stopwatches: Vec<(u32, Instant)>,
+    next_stopwatch: u32,
+    /// Próximo compromisso perto de começar: (título, horário).
+    pub event: Option<(String, String)>,
+    /// Caps Lock ligado (indicador na pílula).
+    pub caps: bool,
+    /// Atividade escolhida com Shift + rodinha (vale até ela acabar).
+    pub focus: Option<ActKey>,
+    /// Atividade fixada (fica na frente das outras).
+    pub pin: Option<ActKey>,
+    pub priority: Priority,
 }
 
 /// O que a ilha tem para mostrar (decide o tamanho de cada estado).
@@ -211,8 +286,11 @@ struct Content {
     slim: bool,
     /// O aviso atual é uma notificação (duas linhas, mais largo).
     notice: bool,
-    timer: bool,
-    conversion: bool,
+    /// O que a pílula mostra primeiro e se há uma segunda atividade ao lado.
+    primary: Option<ActKey>,
+    chip: bool,
+    /// Linhas de atividades na ilha aberta.
+    rows: usize,
 }
 
 fn size_of(kind: Kind, c: Content) -> (f32, f32) {
@@ -220,16 +298,30 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
     match kind {
         Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
-        Kind::Compact if !c.media && !c.timer && c.conversion => (156.0 + extra, 34.0),
-        Kind::Compact if !c.media => (124.0 + extra, 34.0),
-        Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
-        Kind::Compact => (230.0 + extra, 34.0),
+        Kind::Compact => {
+            let chip = if c.chip { CHIP_W } else { 0.0 };
+            let base = match c.primary {
+                Some(ActKey::Media) if c.lyrics => 320.0,
+                Some(ActKey::Media) => 230.0,
+                Some(ActKey::Timer | ActKey::Stopwatch(_)) | None => 124.0,
+                Some(_) => 200.0,
+            };
+            (base + chip + extra, 34.0)
+        }
         Kind::Popup if c.notice => (440.0, 62.0),
         Kind::Popup => (320.0, 50.0),
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
-        Kind::Expanded if c.media && c.lyrics => (440.0, 246.0),
-        Kind::Expanded if c.media => (440.0, 192.0),
-        Kind::Expanded => (364.0, 124.0 + c.agents.min(3) as f32 * 26.0),
+        Kind::Expanded => {
+            let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };
+            let (w, h) = if c.media && c.lyrics {
+                (440.0, 246.0)
+            } else if c.media {
+                (440.0, 192.0)
+            } else {
+                (404.0, 124.0 + c.agents.min(3) as f32 * 26.0)
+            };
+            (w, h + rows)
+        }
     }
 }
 
@@ -267,6 +359,14 @@ impl Island {
             pinned: false,
             timer: None,
             conversions: Vec::new(),
+            tasks: Vec::new(),
+            stopwatches: Vec::new(),
+            next_stopwatch: 1,
+            event: None,
+            caps: false,
+            focus: None,
+            pin: None,
+            priority: Priority::Media,
         }
     }
 
@@ -279,9 +379,108 @@ impl Island {
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
             notice: matches!(self.popup, Some((Popup::Notice { .. }, _))),
-            timer: self.timer.is_some(),
-            conversion: self.conversion_active(),
+            primary: None,
+            chip: false,
+            rows: self.rows().len(),
         }
+    }
+
+    /// Todas as atividades, na ordem em que aparecem (a primeira vai na pílula).
+    pub fn activities(&self) -> Vec<ActKey> {
+        let media: Vec<ActKey> = if self.compact_media() { vec![ActKey::Media] } else { Vec::new() };
+        let mut time: Vec<ActKey> = Vec::new();
+        if self.timer.is_some() {
+            time.push(ActKey::Timer);
+        }
+        time.extend(self.stopwatches.iter().map(|(id, _)| ActKey::Stopwatch(*id)));
+        if self.event.is_some() {
+            time.push(ActKey::Event);
+        }
+        let mut progress: Vec<ActKey> = self.conversions.iter().rev().map(|c| ActKey::Conv(c.job)).collect();
+        progress.extend(self.tasks.iter().map(|t| ActKey::Task(t.kind, t.id)));
+        let groups = match self.priority {
+            Priority::Media => [media, time, progress],
+            Priority::Progress => [progress, media, time],
+            Priority::Time => [time, media, progress],
+        };
+        let mut v: Vec<ActKey> = groups.into_iter().flatten().collect();
+        for k in [self.pin, self.focus].into_iter().flatten() {
+            if let Some(i) = v.iter().position(|x| *x == k) {
+                let k = v.remove(i);
+                v.insert(0, k);
+            }
+        }
+        v
+    }
+
+    /// Linhas da ilha aberta: as atividades que a parte de cima não mostra.
+    pub fn rows(&self) -> Vec<ActKey> {
+        let home = !self.has_media;
+        self.activities().into_iter().filter(|k| *k != ActKey::Media && !(home && *k == ActKey::Timer)).take(MAX_ROWS).collect()
+    }
+
+    pub fn task(&self, kind: TaskKind, id: u64) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.kind == kind && t.id == id)
+    }
+
+    pub fn conversion(&self, job: u64) -> Option<ConvProgress> {
+        self.conversions.iter().find(|c| c.job == job).copied()
+    }
+
+    /// Esquece escolhas de atividades que já acabaram.
+    fn prune_choices(&mut self) {
+        let acts = self.activities();
+        if self.focus.is_some_and(|k| !acts.contains(&k)) {
+            self.focus = None;
+        }
+        if self.pin.is_some_and(|k| !acts.contains(&k)) {
+            self.pin = None;
+        }
+    }
+
+    /// Shift + rodinha: passa para a próxima (ou anterior) atividade.
+    pub fn cycle(&mut self, forward: bool) -> bool {
+        let shown = self.activities();
+        if shown.len() < 2 {
+            return false;
+        }
+        // Gira na ordem "natural" (sem a escolha atual na frente), para ser previsível.
+        let (focus, pin) = (self.focus.take(), self.pin.take());
+        let natural = self.activities();
+        self.pin = pin;
+        let current = focus.or(shown.first().copied());
+        let i = current.and_then(|c| natural.iter().position(|x| *x == c)).unwrap_or(0);
+        let n = natural.len();
+        let next = if forward { (i + 1) % n } else { (i + n - 1) % n };
+        self.focus = Some(natural[next]);
+        true
+    }
+
+    /// Fixa (ou solta) uma atividade.
+    pub fn toggle_pin(&mut self, k: ActKey) {
+        self.pin = if self.pin == Some(k) { None } else { Some(k) };
+        self.focus = None;
+    }
+
+    /// Começa um cronômetro novo (até `MAX_STOPWATCHES`).
+    pub fn add_stopwatch(&mut self, now: Instant) -> bool {
+        if self.stopwatches.len() >= MAX_STOPWATCHES {
+            return false;
+        }
+        let id = self.next_stopwatch;
+        self.next_stopwatch += 1;
+        self.stopwatches.push((id, now));
+        true
+    }
+
+    pub fn remove_stopwatch(&mut self, id: u32) {
+        self.stopwatches.retain(|(x, _)| *x != id);
+        self.prune_choices();
+    }
+
+    /// Número mostrado do cronômetro (1, 2, 3… na ordem em que estão).
+    pub fn stopwatch_number(&self, id: u32) -> usize {
+        self.stopwatches.iter().position(|(x, _)| *x == id).map_or(0, |i| i + 1)
     }
 
     /// Tempo que falta no temporizador (None se parado).
@@ -293,12 +492,9 @@ impl Island {
         self.conversions.last().copied()
     }
 
+    #[cfg(test)]
     pub fn conversion_count(&self) -> usize {
         self.conversions.len()
-    }
-
-    pub fn conversion_active(&self) -> bool {
-        !self.conversions.is_empty()
     }
 
     /// Registra uma conversão em segundo plano sem deixar o progresso diminuir.
@@ -348,13 +544,9 @@ impl Island {
         self.conversions.len() != before
     }
 
-    /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música) e conversão em paralelo.
+    /// Ícones pequenos na pílula: câmera, microfone, agente e Caps Lock.
     pub fn indicators(&self) -> u32 {
-        self.camera as u32
-            + (self.mic || self.mic_muted) as u32
-            + self.agents_active() as u32
-            + (self.timer.is_some() && self.has_media) as u32
-            + (self.conversion_active() && (self.compact_media() || self.timer.is_some())) as u32
+        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agents_active() as u32 + self.caps as u32
     }
 
     pub fn agents_active(&self) -> bool {
@@ -475,6 +667,15 @@ impl Island {
         if let Some((end, _)) = self.timer {
             d = Some(d.map_or(end, |x| x.min(end)));
         }
+        // Cronômetros na tela: redesenha quando o segundo mostrado muda.
+        if matches!(self.kind, Kind::Compact | Kind::Expanded) {
+            if let Some((_, start)) = self.stopwatches.first() {
+                let now = Instant::now();
+                let frac = now.saturating_duration_since(*start).as_secs_f64().fract();
+                let t = now + Duration::from_secs_f64((1.0 - frac).max(0.002)) + Duration::from_millis(2);
+                d = Some(d.map_or(t, |x| x.min(t)));
+            }
+        }
         d
     }
 
@@ -493,7 +694,7 @@ impl Island {
             Kind::Expanded
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
-        } else if self.timer.is_some() || self.conversion_active() {
+        } else if !self.activities().is_empty() {
             Kind::Compact
         } else {
             Kind::Idle
@@ -510,10 +711,14 @@ impl Island {
         if self.paused_at.is_some_and(|t| now.duration_since(t) >= PAUSE_LINGER) {
             self.paused_at = None;
         }
+        self.prune_choices();
         let kind = if self.agents_panel { Kind::Expanded } else { self.wanted_kind(now) };
         let mut content = self.content();
         if kind == Kind::Compact {
             content.media = self.compact_media();
+            let acts = self.activities();
+            content.primary = acts.first().copied();
+            content.chip = acts.len() > 1;
         }
         let (tw, th) = size_of(kind, content);
         let changed = popup_changed || kind != self.kind || tw != self.w.target || th != self.h.target;
@@ -804,10 +1009,73 @@ mod tests {
         i.set_media(true, true, t0);
         i.update(t0);
         assert!(i.compact_media());
-        assert_eq!(i.indicators(), 1);
+        assert_eq!(i.activities(), vec![ActKey::Media, ActKey::Conv(1)]);
 
         assert!(i.finish_conversion(1));
-        assert_eq!(i.indicators(), 0);
+        assert_eq!(i.activities(), vec![ActKey::Media]);
         assert_eq!(i.active_conversion(), None);
+    }
+
+    fn task(kind: TaskKind, id: u64) -> Task {
+        Task { kind, id, label: "x".into(), detail: String::new(), permille: 500 }
+    }
+
+    #[test]
+    fn activities_follow_priority_pin_and_focus() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        i.set_media(true, true, t0);
+        i.tasks = vec![task(TaskKind::Download, 1), task(TaskKind::Copy, 2)];
+        assert!(i.add_stopwatch(t0));
+        let dl = ActKey::Task(TaskKind::Download, 1);
+        let cp = ActKey::Task(TaskKind::Copy, 2);
+        let sw = ActKey::Stopwatch(1);
+        assert_eq!(i.activities(), vec![ActKey::Media, sw, dl, cp]);
+        i.priority = Priority::Progress;
+        assert_eq!(i.activities(), vec![dl, cp, ActKey::Media, sw]);
+        i.priority = Priority::Time;
+        assert_eq!(i.activities()[0], sw);
+
+        // Shift + rodinha gira na ordem natural.
+        i.priority = Priority::Media;
+        assert!(i.cycle(true));
+        assert_eq!(i.activities()[0], sw);
+        assert!(i.cycle(true));
+        assert_eq!(i.activities()[0], dl);
+        assert!(i.cycle(false));
+        assert_eq!(i.activities()[0], sw);
+
+        // A fixada vence a escolhida; a escolha some quando a atividade acaba.
+        i.toggle_pin(cp);
+        assert_eq!(i.activities()[0], cp);
+        i.tasks.retain(|t| t.id != 2);
+        i.update(t0);
+        assert_eq!(i.pin, None);
+        assert_eq!(i.activities()[0], ActKey::Media);
+
+        // Linhas da ilha aberta: sem a música (já aparece em cima).
+        assert_eq!(i.rows(), vec![sw, dl]);
+        i.remove_stopwatch(1);
+        assert_eq!(i.rows(), vec![dl]);
+    }
+
+    #[test]
+    fn progress_alone_keeps_the_island_compact_and_sized() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        i.update(t0);
+        assert_ne!(i.kind, Kind::Compact);
+        i.tasks = vec![task(TaskKind::Download, 1)];
+        i.update(t0);
+        assert_eq!(i.kind, Kind::Compact);
+        let dl = Some(ActKey::Task(TaskKind::Download, 1));
+        let one = size_of(Kind::Compact, Content { primary: dl, chip: false, ..i.content() });
+        let two = size_of(Kind::Compact, Content { primary: dl, chip: true, ..i.content() });
+        assert_eq!(two.0 - one.0, CHIP_W);
+        let mut many = Island::new();
+        for _ in 0..MAX_STOPWATCHES {
+            assert!(many.add_stopwatch(t0));
+        }
+        assert!(!many.add_stopwatch(t0));
     }
 }

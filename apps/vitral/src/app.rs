@@ -260,6 +260,14 @@ pub struct App {
     rule_pending: Vec<isize>,
     /// Última saída de som avisada (para não repetir o aviso).
     last_audio_device: Option<(String, Instant)>,
+    /// Atividades na ilha (cópias, instaladores, downloads, bateria de periféricos) ligadas.
+    island_activities: bool,
+    /// Estado conhecido de Caps Lock e Num Lock.
+    locks: Option<(bool, bool)>,
+    /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
+    battery_warned: Vec<String>,
+    /// Última vez que o próximo compromisso foi conferido.
+    event_checked: Option<Instant>,
     switch_icons: HashMap<isize, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
     /// Atalho que abriu a busca (o primeiro livre).
     search_key: &'static str,
@@ -473,6 +481,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             rules_hook: None,
             rule_pending: Vec::new(),
             last_audio_device: None,
+            island_activities: false,
+            locks: None,
+            battery_warned: Vec::new(),
+            event_checked: None,
             switch_icons: HashMap::new(),
             search: None,
             search_key: "",
@@ -593,7 +605,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.apply_window_keys();
             app.sync_rules_hook();
             app.apply_converter();
+            app.apply_island_activities();
         }
+        app.island.priority = island::Priority::from_key(app.settings.get("ilha_prioridade"));
         // Aberto pelo botão direito do Explorer com o Vitral fechado: já mostra a roda.
         if !app.opts.convert.is_empty() {
             let files = std::mem::take(&mut app.opts.convert);
@@ -2347,6 +2361,133 @@ impl App {
         }
     }
 
+    /// Liga ou desliga o vigia de cópias, instaladores, downloads e bateria dos periféricos.
+    fn apply_island_activities(&mut self) {
+        let on = self.settings.get_bool("ilha_atividades", true);
+        if on == self.island_activities {
+            return;
+        }
+        self.island_activities = on;
+        if on {
+            crate::activity::start(self.hwnd);
+        } else {
+            crate::activity::stop();
+            self.island.tasks.clear();
+            self.dirty = true;
+        }
+    }
+
+    /// Lista nova de cópias, instalações e downloads.
+    fn on_tasks(&mut self, tasks: Vec<crate::activity::Task>) {
+        let was_empty = self.island.tasks.is_empty();
+        if was_empty && !tasks.is_empty() {
+            log::info!("ilha: {} atividade(s) em andamento", tasks.len());
+        }
+        self.island.tasks = tasks;
+        if was_empty && !self.island.tasks.is_empty() {
+            self.raise();
+        }
+        self.dirty = true;
+    }
+
+    /// Bateria dos periféricos: avisa uma vez quando um fica com 15% ou menos.
+    fn on_batteries(&mut self, list: Vec<(String, u8)>) {
+        self.battery_warned.retain(|n| list.iter().any(|(x, b)| x == n && *b <= 20));
+        let low = list.into_iter().find(|(n, b)| *b <= 15 && !self.battery_warned.contains(n));
+        if let Some((name, percent)) = low {
+            log::info!("bateria fraca em periférico: {percent}%");
+            self.battery_warned.push(name.clone());
+            self.island.show_popup(Popup::LowBattery { name, percent }, Instant::now());
+            self.raise();
+            self.dirty = true;
+        }
+    }
+
+    /// Caps Lock / Num Lock: indicador na pílula e aviso rápido quando muda.
+    fn check_locks(&mut self, from_key: bool) {
+        let (caps, num) = unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK};
+            ((GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0, (GetKeyState(VK_NUMLOCK.0 as i32) & 1) != 0)
+        };
+        let old = self.locks.replace((caps, num));
+        self.island.caps = caps;
+        let Some((old_caps, old_num)) = old else { return };
+        let popup = if caps != old_caps {
+            Some(Popup::Lock { caps: true, on: caps })
+        } else if num != old_num && from_key {
+            Some(Popup::Lock { caps: false, on: num })
+        } else {
+            None
+        };
+        let changed = caps != old_caps || popup.is_some();
+        if let Some(p) = popup {
+            self.island.show_popup(p, Instant::now());
+            self.raise();
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Próximo compromisso: aparece na ilha 15 min antes e some 5 min depois de começar.
+    fn check_event(&mut self) {
+        let now = Instant::now();
+        if self.event_checked.is_some_and(|t| now.duration_since(t) < Duration::from_secs(20)) {
+            return;
+        }
+        self.event_checked = Some(now);
+        let ev = self.prod.as_ref().and_then(|p| {
+            let m = crate::prod::now_min();
+            let mut list = p.events(m - 5, m + 15);
+            list.retain(|o| !o.all_day && o.start >= m - 5 && o.start <= m + 15);
+            list.sort_by_key(|o| o.start);
+            list.into_iter().next().map(|o| {
+                let left = o.start - m;
+                let when = if left <= 0 { "Agora".to_string() } else { format!("Em {left} min") };
+                let title = if o.title.trim().is_empty() { "Compromisso".to_string() } else { o.title };
+                (title, vitral_core::i18n::tr(&when).into_owned())
+            })
+        });
+        if ev != self.island.event {
+            self.island.event = ev;
+            self.dirty = true;
+        }
+    }
+
+    /// Pendrive ou disco externo entrou ou saiu.
+    fn on_device_change(&mut self, event: u32, lp: LPARAM) {
+        const DBT_DEVICEARRIVAL: u32 = 0x8000;
+        const DBT_DEVICEREMOVECOMPLETE: u32 = 0x8004;
+        const DBT_DEVTYP_VOLUME: u32 = 2;
+        if !(event == DBT_DEVICEARRIVAL || event == DBT_DEVICEREMOVECOMPLETE) || lp.0 == 0 {
+            return;
+        }
+        #[repr(C)]
+        struct Volume {
+            size: u32,
+            kind: u32,
+            reserved: u32,
+            mask: u32,
+            flags: u16,
+        }
+        let v = unsafe { &*(lp.0 as *const Volume) };
+        if v.kind != DBT_DEVTYP_VOLUME || v.flags & 0x0002 != 0 {
+            // Rede mapeada (DBTF_NET) não conta.
+            return;
+        }
+        let Some(i) = (0..26).find(|i| v.mask & (1 << i) != 0) else { return };
+        let letter = (b'A' + i as u8) as char;
+        let connected = event == DBT_DEVICEARRIVAL;
+        let label = if connected { drive_label(letter) } else { String::new() };
+        if connected && !drive_is_external(letter) {
+            return;
+        }
+        log::info!("unidade {letter}: {}", if connected { "conectada" } else { "removida" });
+        self.island.show_popup(Popup::Drive { letter, label, connected }, Instant::now());
+        self.raise();
+        self.dirty = true;
+    }
+
     /// Programa o relógio para o próximo lembrete (no máximo 1 min de espera por vez).
     fn schedule_reminders(&mut self) {
         let next = self.prod.as_ref().and_then(|p| p.next_reminder_in());
@@ -2556,7 +2697,14 @@ impl App {
             return false;
         }
         let (w, _) = self.win_size();
-        let l = draw::home_layout(self.island.visible(w, self.scale), self.scale);
+        let l = draw::home_layout(self.island.visible(w, self.scale), self.scale, self.island.timer.is_some());
+        if self.island.stopwatches.len() < crate::island::MAX_STOPWATCHES && draw::hit(&l.stopwatch, x, y) {
+            if self.island.add_stopwatch(Instant::now()) {
+                log::info!("cronômetro iniciado ({} rodando)", self.island.stopwatches.len());
+            }
+            self.dirty = true;
+            return true;
+        }
         if self.island.timer.is_some() {
             if draw::hit(&l.cancel, x, y) {
                 log::info!("temporizador cancelado");
@@ -2569,6 +2717,31 @@ impl App {
         for (r, m) in l.presets.iter().zip(draw::TIMER_PRESETS) {
             if draw::hit(r, x, y) {
                 self.start_timer(m);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clique numa linha de atividade da ilha aberta: fixa/solta; o × fecha o cronômetro.
+    fn click_activities(&mut self, x: f32, y: f32) -> bool {
+        if self.island.kind != Kind::Expanded || self.island.agents_panel {
+            return false;
+        }
+        let (w, _) = self.win_size();
+        let shape = self.island.visible(w, self.scale);
+        for (key, row, close) in draw::activity_rows(&self.island, shape, self.scale) {
+            if let (Some(c), crate::island::ActKey::Stopwatch(id)) = (close, key) {
+                if draw::hit(&c, x, y) {
+                    self.island.remove_stopwatch(id);
+                    self.dirty = true;
+                    return true;
+                }
+            }
+            if draw::hit(&row, x, y) {
+                self.island.toggle_pin(key);
+                log::info!("ilha: atividade {} ", if self.island.pin.is_some() { "fixada" } else { "solta" });
+                self.dirty = true;
                 return true;
             }
         }
@@ -3085,6 +3258,8 @@ impl App {
             (Action::Size, island_size),
             (Action::IslandOpen, if self.island.open_on_click_only { "Clique" } else { "Mouse" }),
             (Action::Slim, state(self.island.slim_idle)),
+            (Action::IslandActivities, state(self.island_activities)),
+            (Action::IslandPriority, self.island.priority.label()),
             (Action::Lyrics, state(self.lyrics_on)),
             (Action::Dock, state(self.dock.is_some())),
             (Action::Magnify, state(flag("dock_ampliacao", true))),
@@ -3321,6 +3496,17 @@ impl App {
                 if let Some(dock) = &mut self.dock {
                     dock.apply_preferences(&self.settings);
                 }
+            }
+            IslandActivities => {
+                self.toggle_preference("ilha_atividades", true);
+                self.apply_island_activities();
+            }
+            IslandPriority => {
+                let i = island::Priority::ALL.iter().position(|p| *p == self.island.priority).unwrap_or(0);
+                let next = island::Priority::ALL[(i + 1) % island::Priority::ALL.len()];
+                self.island.priority = next;
+                self.settings.set("ilha_prioridade", next.key());
+                self.dirty = true;
             }
             Google => {
                 if crate::googlebar::installed() {
@@ -3740,6 +3926,28 @@ impl App {
 }
 
 /// Energia agora: (na tomada, % da bateria). None se não houver bateria.
+/// Nome da unidade ("PENDRIVE"), ou vazio.
+fn drive_label(letter: char) -> String {
+    let root = HSTRING::from(format!("{letter}:\\"));
+    let mut name = [0u16; 64];
+    unsafe {
+        if windows::Win32::Storage::FileSystem::GetVolumeInformationW(&root, Some(&mut name), None, None, None, None).is_err() {
+            return String::new();
+        }
+    }
+    let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..n]).trim().to_string()
+}
+
+/// Pendrive, cartão ou disco USB (não conta CD nem unidades de rede).
+fn drive_is_external(letter: char) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    let t = unsafe { GetDriveTypeW(&HSTRING::from(format!("{letter}:\\"))) };
+    t == DRIVE_REMOVABLE || t == DRIVE_FIXED
+}
+
 fn power_status() -> Option<(bool, u8)> {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).ok()? };
@@ -3998,7 +4206,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_agents(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                    return LRESULT(0);
+                }
+                if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {
+                    crate::apps::launch(&format!("{letter}:\\"));
+                    a.island.popup = None;
+                    a.dirty = true;
                     return LRESULT(0);
                 }
                 if a.island.kind != Kind::Expanded {
@@ -4007,9 +4221,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            WM_MBUTTONUP => {
+                // Botão do meio na pílula: fixa (ou solta) a atividade que está na frente.
+                if let Some(k) = a.island.activities().first().copied() {
+                    a.island.toggle_pin(k);
+                    a.dirty = true;
+                }
+                LRESULT(0)
+            }
             WM_MOUSEWHEEL => {
                 if a.island.agents_panel {
                     a.page_agents((((wp.0 >> 16) & 0xffff) as i16) < 0);
+                    return LRESULT(0);
+                }
+                // Shift + rodinha: troca a atividade que aparece na frente.
+                if (wp.0 & 0x0004) != 0 /* MK_SHIFT */ {
+                    if a.island.cycle((((wp.0 >> 16) & 0xffff) as i16) < 0) {
+                        a.dirty = true;
+                    }
                     return LRESULT(0);
                 }
                 // Rodinha sobre a ilha: volume (2% por "clique" da rodinha).
@@ -4104,6 +4333,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     TIMER_FULLSCREEN => {
                         a.check_fullscreen();
                         watchdog::busy(watchdog::Ui::Timers);
+                        a.check_locks(false);
+                        a.check_event();
                         if a.agents.prune(Instant::now()) {
                             a.agents_changed();
                         }
@@ -4429,8 +4660,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             m if m == crate::keyhook::WM_APP_SWITCH => {
-                a.on_switch(wp.0);
+                if wp.0 == crate::keyhook::CMD_LOCK {
+                    a.check_locks(true);
+                } else {
+                    a.on_switch(wp.0);
+                }
                 LRESULT(0)
+            }
+            m if m == crate::activity::WM_APP_TASKS => {
+                match wp.0 {
+                    crate::activity::TASKS => {
+                        let tasks = *Box::from_raw(lp.0 as *mut Vec<crate::activity::Task>);
+                        if a.island_activities {
+                            a.on_tasks(tasks);
+                        }
+                    }
+                    crate::activity::BATTERIES => {
+                        let list = *Box::from_raw(lp.0 as *mut Vec<(String, u8)>);
+                        if a.island_activities {
+                            a.on_batteries(list);
+                        }
+                    }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_DEVICECHANGE => {
+                a.on_device_change(wp.0 as u32, lp);
+                LRESULT(1)
             }
             m if m == crate::launcher::WM_APP_SEARCH_DATA => {
                 if let (Some(l), Some(d)) = (&mut a.launcher, &a.search) {

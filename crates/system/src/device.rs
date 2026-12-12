@@ -113,6 +113,55 @@ fn battery_of_container(container: GUID) -> Option<u8> {
     }
 }
 
+/// Aparelhos presentes que informam bateria ao Windows (fones, mouses, teclados, controles
+/// Bluetooth): (nome, nível 0–100), um por aparelho físico.
+pub fn batteries() -> Vec<(String, u8)> {
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_FriendlyName, DEVPKEY_NAME};
+    let mut out: Vec<(GUID, String, u8)> = Vec::new();
+    unsafe {
+        let Ok(set) = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) else { return Vec::new() };
+        let mut i = 0;
+        loop {
+            let mut data = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, i, &mut data).is_err() {
+                break;
+            }
+            i += 1;
+            let mut ty = DEVPROPTYPE::default();
+            let mut b = [0u8; 1];
+            if SetupDiGetDevicePropertyW(set, &data, &DEVPKEY_BATTERY, &mut ty, Some(&mut b), None, 0).is_err() || b[0] > 100 {
+                continue;
+            }
+            let mut buf = [0u8; 16];
+            let container = if SetupDiGetDevicePropertyW(set, &data, &DEVPKEY_Device_ContainerId, &mut ty, Some(&mut buf), None, 0).is_ok() {
+                guid_from_bytes(&buf)
+            } else {
+                GUID::zeroed()
+            };
+            if container != GUID::zeroed() && out.iter().any(|(c, _, _)| *c == container) {
+                continue;
+            }
+            let mut name = None;
+            for key in [&DEVPKEY_Device_FriendlyName, &DEVPKEY_NAME] {
+                let mut s = [0u8; 512];
+                if SetupDiGetDevicePropertyW(set, &data, key, &mut ty, Some(&mut s), None, 0).is_ok() {
+                    let w: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    let t = String::from_utf16_lossy(&w);
+                    if !t.trim().is_empty() {
+                        name = Some(short_name(t.trim()));
+                        break;
+                    }
+                }
+            }
+            if let Some(name) = name {
+                out.push((container, name, b[0]));
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+    }
+    out.into_iter().map(|(_, n, b)| (n, b)).collect()
+}
+
 /// GUID guardado na memória (Data1/2/3 little-endian + 8 bytes).
 fn guid_from_bytes(b: &[u8; 16]) -> GUID {
     GUID {
