@@ -104,6 +104,7 @@ pub enum Action {
     ClipAge,
     ClipIgnored,
     ClipImages,
+    RestoreSettings,
 }
 
 /// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
@@ -374,9 +375,10 @@ const PAGES: [Page; 11] = [
             Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave."),
             Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo."),
             Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
-            Row(Action::Usage, "Consumo", "Uso de memória, CPU e diagnóstico do Vitral."),
+            Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros e diagnóstico do vidro."),
             Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
             Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
+            Row(Action::RestoreSettings, "Configurações anteriores", "Volta para a cópia automática de um dia anterior (o Vitral guarda 7)."),
         ],
     ),
 ];

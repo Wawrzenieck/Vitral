@@ -102,6 +102,8 @@ const TIMER_PASTE: usize = 9;
 const TIMER_RULES: usize = 10;
 /// Copiar da bandeja do Explorer os ícones de quem não respondeu ao aviso.
 const TIMER_TRAY_IMPORT: usize = 11;
+/// Central de saúde: uma amostra de RAM e CPU a cada 5 minutos.
+const TIMER_HEALTH: usize = 49;
 const TIMER_GAME_OVERLAY: usize = 12;
 /// Alguns segundos depois de fechar o navegador: devolve ao Windows a memória que ele deixou solta.
 pub(crate) const TIMER_TRIM: usize = 13;
@@ -219,6 +221,9 @@ pub struct App {
     phone: Option<crate::phone::Phone>,
     /// Processador do Vitral entre duas leituras do monitor de consumo.
     usage_cpu: std::cell::RefCell<process_stats::CpuMeter>,
+    /// Central de saúde: consumo das últimas 24 h (uma amostra a cada 5 min).
+    health: crate::health::History,
+    health_cpu: process_stats::CpuMeter,
     /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
@@ -451,6 +456,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             print_visible: opts.prints || settings.get_bool("aparecer_nos_prints", false),
             lyrics_on: settings.get_bool("letras", true),
             usage_cpu: std::cell::RefCell::new(process_stats::CpuMeter::new()),
+            health: Default::default(),
+            health_cpu: process_stats::CpuMeter::new(),
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -1229,6 +1236,14 @@ impl App {
             let ms = self.start.elapsed().as_millis();
             self.first_frame_ms = Some(ms);
             log::info!("primeiro quadro na tela em {ms} ms desde o início");
+            let dir = vitral_core::paths::data_dir();
+            crate::health::record_start(&dir, ms);
+            let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            crate::health::daily_backup(&dir, &format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay));
+            self.health_cpu.sample();
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_HEALTH, crate::health::SAMPLE_SECS * 1000, None);
+            }
         }
         Ok(())
     }
@@ -3419,6 +3434,7 @@ impl App {
             (Action::Usage, usage.as_str()),
             (Action::Export, "Exportar"),
             (Action::Import, "Importar"),
+            (Action::RestoreSettings, "Restaurar"),
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
@@ -3510,6 +3526,32 @@ impl App {
         out.push_str(&format!("\n{}: {}\n", tr("Navegador rápido (WebView2)"), state(crate::browser::is_open())));
         out.push_str(&format!("{}: {}\n", tr("Celular"), state(self.phone.is_some())));
         out.push_str(&format!("{}: {}", tr("Notificações na ilha"), state(self.toasts.is_some())));
+
+        // Histórico, aberturas e erros.
+        out.push_str(&format!("\n\n{}\n", tr("Histórico (amostra a cada 5 min)")));
+        for (label, n) in [(tr("Última hora"), 12usize), (tr("Últimas 24 horas"), 288)] {
+            match self.health.summary(n) {
+                Some(s) => out.push_str(&format!(
+                    "{label} ({} {}): RAM {:.1} MB ({} {:.1}) · CPU {:.2}% ({} {:.1}%)\n",
+                    s.n, tr("amostras"), s.ram_avg, tr("pico"), s.ram_max, s.cpu_avg, tr("pico"), s.cpu_max
+                )),
+                None => out.push_str(&format!("{label}: {}\n", tr("ainda sem amostras"))),
+            }
+        }
+        if let Some((a, b)) = self.health.growing() {
+            out.push_str(&format!("{}: {a:.1} → {b:.1} MB\n", tr("Atenção: a memória está subindo")));
+        }
+        let dir = vitral_core::paths::data_dir();
+        let starts = crate::health::starts(&dir);
+        if !starts.is_empty() {
+            let last: Vec<String> = starts.iter().rev().take(5).map(|ms| format!("{ms} ms")).collect();
+            out.push_str(&format!("{}: {}\n", tr("Aberturas (mais nova primeiro)"), last.join(" · ")));
+        }
+        let (n, lines) = crate::health::errors(&dir.join("logs"), 3);
+        out.push_str(&format!("{}: {n}\n", tr("Erros no registro")));
+        for l in lines {
+            out.push_str(&format!("  {l}\n"));
+        }
         out
     }
 
@@ -3803,6 +3845,30 @@ impl App {
                         Err(e) => log::warn!("não deu para exportar as configurações: {e}"),
                     }
                 }
+                return;
+            }
+            RestoreSettings => {
+                use vitral_core::i18n::tr;
+                let dir = vitral_core::paths::data_dir();
+                let _ = self.settings.save();
+                let msg = match crate::health::restore_previous(&dir) {
+                    Some(date) => {
+                        self.settings = Settings::load();
+                        vitral_core::i18n::apply_setting(self.settings.get("idioma"));
+                        crate::appearance::refresh(&self.settings);
+                        crate::appearance::refresh_look(&self.settings);
+                        self.sync_desktop();
+                        self.sync_toasts();
+                        self.redraw_everything();
+                        log::info!("configurações restauradas da cópia de {date}");
+                        format!("{} {date}. {}", tr("Configurações restauradas da cópia de"), tr("As de agora ficaram em config.antes-de-restaurar.ini. Algumas mudanças aparecem quando o Vitral abrir de novo."))
+                    }
+                    None => tr("Não há uma cópia diferente das configurações de agora. O Vitral guarda uma por dia (as 7 últimas).").into_owned(),
+                };
+                unsafe {
+                    let _ = MessageBoxW(Some(self.hwnd), &HSTRING::from(msg), w!("Vitral"), MB_OK | MB_ICONINFORMATION);
+                }
+                self.sync_preferences();
                 return;
             }
             Import => {
@@ -4578,6 +4644,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             let n = t.import_from_explorer();
                             log::info!("bandeja: {n} ícone(s) copiados da bandeja do Explorer");
                         }
+                    }
+                    TIMER_HEALTH => {
+                        let ram = process_stats::memory().private_working_set as f32 / 1048576.0;
+                        let cpu = a.health_cpu.sample() as f32;
+                        a.health.push(ram, cpu);
                     }
                     TIMER_RULES => {
                         let _ = KillTimer(Some(hwnd), TIMER_RULES);

@@ -9,6 +9,7 @@ mod activity;
 mod command;
 mod flow;
 mod layouts;
+mod health;
 mod pinwin;
 mod qrwin;
 mod app;
