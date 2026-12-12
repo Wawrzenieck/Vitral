@@ -167,3 +167,9 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Repita com a barra original substituída e confira que ela volta se o Vitral não retornar. Teste também Ctrl+Alt+Shift+F12 e verifique todas as telas.
 - [ ] Suspenda o computador por pelo menos 30 segundos com o Vitral ativo. Ao retornar, confira que o Vitral continua com o mesmo PID e que a suspensão não gerou aviso de travamento.
 - [ ] Em sessão de testes, deixe o vigia adotar o Vitral após um reinício. Induza um travamento na segunda instância antes da primeira sondagem bem-sucedida e confirme que o vigia reage à nova instância.
+
+## Configurações → Geral → Consumo
+
+- [ ] Abra **Consumo**. Confira versão do Vitral e do Windows, RAM privada, CPU, tempo até o primeiro quadro e número de monitores.
+- [ ] Compare o relatório com o vidro ao vivo ligado e desligado. O modo de captura deve mudar para **Vidro estático** quando a captura estiver inativa.
+- [ ] Troque o idioma e confira os rótulos do relatório. A RAM privada aparece separada das estimativas por componente.

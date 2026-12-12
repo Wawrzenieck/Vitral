@@ -314,7 +314,7 @@ const PAGES: [Page; 10] = [
             Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave."),
             Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo."),
             Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
-            Row(Action::Usage, "Consumo", "Memória e processador de cada parte do Vitral."),
+            Row(Action::Usage, "Consumo", "Uso de memória, CPU e diagnóstico do Vitral."),
             Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
             Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
         ],

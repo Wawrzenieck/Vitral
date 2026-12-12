@@ -294,7 +294,7 @@ pub struct App {
     win_rect: RECT,
     region: Option<(i32, i32, i32, i32, i32)>,
     start: Instant,
-    first_present_logged: bool,
+    first_frame_ms: Option<u128>,
     frames: u64,
     bg_updates: u64,
 }
@@ -490,7 +490,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             win_rect: r,
             region: None,
             start,
-            first_present_logged: false,
+            first_frame_ms: None,
             frames: 0,
             bg_updates: 0,
         });
@@ -1151,9 +1151,10 @@ impl App {
                 self.settle_at = Some(Instant::now() + Duration::from_millis(250));
             }
         }
-        if !self.first_present_logged {
-            self.first_present_logged = true;
-            log::info!("primeiro quadro na tela em {} ms desde o início", self.start.elapsed().as_millis());
+        if self.first_frame_ms.is_none() {
+            let ms = self.start.elapsed().as_millis();
+            self.first_frame_ms = Some(ms);
+            log::info!("primeiro quadro na tela em {ms} ms desde o início");
         }
         Ok(())
     }
@@ -3179,19 +3180,27 @@ impl App {
         let heap = vitral_core::alloc::heap_current() as u64;
         let gpu = (self.gfx.as_ref().map(|g| g.gpu.mem.get()).unwrap_or(0) + self.capture.as_ref().map(|c| c.mirror_bytes()).unwrap_or(0)) as u64;
         let wall = vitral_desktop::screen_bytes() as u64;
-        let total = mem.private_working_set;
-        let known = heap + gpu + wall;
         let state = |on: bool| tr(if on { "Ligado" } else { "Desligado" }).into_owned();
-        let mut out = String::new();
-        out.push_str(&format!("{}: {:.1} MB  ·  CPU {:.1}%\n\n", tr("Total do Vitral"), mb(total), cpu));
+        let os = vitral_core::winver::get();
+        let frame = self.first_frame_ms.map_or_else(|| tr("Indisponível").into_owned(), |ms| format!("{ms} ms"));
+        let capture = self.capture.as_ref().map_or_else(|| tr("Vidro estático"), |c| c.kind().label().into());
+
+        let mut out = format!(
+            "Vitral {} · {} ({})\n{}: {:.1} MB  ·  CPU {:.1}%\n\n",
+            env!("CARGO_PKG_VERSION"), os.label(), os.build,
+            tr("RAM privada"), mb(mem.private_working_set), cpu,
+        );
+        out.push_str(&format!("{}: {frame}\n", tr("Primeiro quadro")));
+        out.push_str(&format!("{}: {capture}\n", tr("Captura do vidro")));
+        out.push_str(&format!("{}: {}\n", tr("Monitores"), sys::monitors().len()));
+        out.push_str(&format!("{}: {}\n\n", tr("Modo de segurança"), state(self.safe_mode)));
+        out.push_str(&format!("{}\n", tr("Estimativas por componente")));
         out.push_str(&format!("{}: {:.1} MB\n", tr("Memória do código (heap)"), mb(heap)));
         out.push_str(&format!("{}: {:.1} MB\n", tr("Vidro Líquido (captura)"), mb(gpu)));
         out.push_str(&format!("{}: {}\n", tr("Papel de parede e widgets"), if self.desktop.is_some() { format!("{:.1} MB", mb(wall)) } else { tr("Desligado: 0 MB").into_owned() }));
-        out.push_str(&format!("{}: {}\n", tr("Navegador rápido (WebView2)"), state(crate::browser::is_open())));
+        out.push_str(&format!("\n{}: {}\n", tr("Navegador rápido (WebView2)"), state(crate::browser::is_open())));
         out.push_str(&format!("{}: {}\n", tr("Celular"), state(self.phone.is_some())));
-        out.push_str(&format!("{}: {}\n", tr("Notificações na ilha"), state(self.toasts.is_some())));
-        out.push_str(&format!("{}: {:.1} MB\n\n", tr("Sistema e placa de vídeo"), mb(total.saturating_sub(known))));
-        out.push_str(&tr("Módulos desligados não carregam nada: 0 MB e nenhum processamento."));
+        out.push_str(&format!("{}: {}", tr("Notificações na ilha"), state(self.toasts.is_some())));
         out
     }
 
