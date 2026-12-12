@@ -410,6 +410,14 @@ pub fn taskbar_pins() -> Vec<String> {
 
 /// Ícone do app em `px` × `px`, já na placa de vídeo.
 pub fn load_icon(gpu: &Gpu, app: &AppRef, px: u32) -> Option<ID2D1Bitmap1> {
+    // App da loja: o logo sem o quadrado colorido que o Windows põe em volta.
+    if !app.launch.contains('?') {
+        if let Some(logo) = app.aumid.as_deref().and_then(crate::appicon::store_logo) {
+            if let Some(b) = load_png(gpu, &logo, px) {
+                return Some(b);
+            }
+        }
+    }
     for src in app.icon_sources() {
         if let Some(b) = icon_from(gpu, &src, px) {
             return Some(b);
@@ -429,6 +437,31 @@ pub fn load_custom_icon(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> 
         load_thumb(gpu, path, px)
     } else {
         icon_from(gpu, path, px)
+    }
+}
+
+/// PNG do disco em `px` × `px` (mantendo a proporção), pelo WIC.
+fn load_png(gpu: &Gpu, path: &std::path::Path, px: u32) -> Option<ID2D1Bitmap1> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dec = wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let k = px as f32 / w.max(h) as f32;
+        let (tw, th) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut buf = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut buf).ok()?;
+        bitmap_from_bgra(gpu, tw, th, &buf)
     }
 }
 
@@ -561,7 +594,7 @@ fn icon_from(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
     unsafe {
         let f: IShellItemImageFactory = item.cast().ok()?;
         let hbmp = f.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
-        let r = bitmap_from_hbitmap(gpu, hbmp);
+        let r = bitmap_from_hbitmap_with(gpu, hbmp, true);
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
         r
     }
@@ -645,6 +678,11 @@ fn bitmap_from_bgra(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1
 }
 
 unsafe fn bitmap_from_hbitmap(gpu: &Gpu, hbmp: HBITMAP) -> Option<ID2D1Bitmap1> {
+    unsafe { bitmap_from_hbitmap_with(gpu, hbmp, false) }
+}
+
+/// `round`: ícone quadrado e opaco ganha cantos arredondados (para combinar no dock).
+unsafe fn bitmap_from_hbitmap_with(gpu: &Gpu, hbmp: HBITMAP, round: bool) -> Option<ID2D1Bitmap1> {
     unsafe {
         let mut bm = BITMAP::default();
         if GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) == 0 {
@@ -671,6 +709,9 @@ unsafe fn bitmap_from_hbitmap(gpu: &Gpu, hbmp: HBITMAP) -> Option<ID2D1Bitmap1> 
             return None;
         }
         premultiply_if_needed(&mut px);
+        if round {
+            crate::appicon::round_if_square(w, h, &mut px);
+        }
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
