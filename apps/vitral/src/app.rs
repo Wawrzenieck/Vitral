@@ -104,6 +104,10 @@ const TIMER_RULES: usize = 10;
 const TIMER_TRAY_IMPORT: usize = 11;
 /// Central de saúde: uma amostra de RAM e CPU a cada 5 minutos.
 const TIMER_HEALTH: usize = 49;
+/// Redesenho do vidro adiado (ver `CAPTURE_MIN_GAP`).
+const TIMER_CAPTURE_LATER: usize = 50;
+/// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
+const CAPTURE_MIN_GAP: Duration = Duration::from_millis(250);
 const TIMER_GAME_OVERLAY: usize = 12;
 /// Alguns segundos depois de fechar o navegador: devolve ao Windows a memória que ele deixou solta.
 pub(crate) const TIMER_TRIM: usize = 13;
@@ -234,6 +238,10 @@ pub struct App {
     /// Central de saúde: consumo das últimas 24 h (uma amostra a cada 5 min).
     health: crate::health::History,
     health_cpu: process_stats::CpuMeter,
+    capture_last: Instant,
+    capture_deferred: bool,
+    /// Desde quando o fundo está mudando sem parar.
+    capture_burst: Instant,
     /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
@@ -468,6 +476,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             usage_cpu: std::cell::RefCell::new(process_stats::CpuMeter::new()),
             health: Default::default(),
             health_cpu: process_stats::CpuMeter::new(),
+            capture_last: Instant::now(),
+            capture_deferred: false,
+            capture_burst: Instant::now(),
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -4663,6 +4674,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let cpu = a.health_cpu.sample() as f32;
                         a.health.push(ram, cpu);
                     }
+                    TIMER_CAPTURE_LATER => {
+                        let _ = KillTimer(Some(hwnd), TIMER_CAPTURE_LATER);
+                        a.capture_deferred = false;
+                        let _ = PostMessageW(Some(hwnd), WM_APP_CAPTURE, WPARAM(0), LPARAM(0));
+                    }
                     TIMER_RULES => {
                         let _ = KillTimer(Some(hwnd), TIMER_RULES);
                         for h in std::mem::take(&mut a.rule_pending) {
@@ -4857,6 +4873,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             m if m == WM_APP_CAPTURE => {
+                // Fundo mudando sem parar atrás do vidro (vídeo, texto rolando): depois de 1 s assim,
+                // no máximo 4 redesenhos por segundo. Mudanças curtas (arrastar uma janela) seguem
+                // na taxa do monitor. O que fica para depois se acumula (áreas tocadas) até lá.
+                let since = a.capture_last.elapsed();
+                if since > Duration::from_millis(500) {
+                    a.capture_burst = Instant::now();
+                }
+                if since < CAPTURE_MIN_GAP && a.capture_burst.elapsed() > Duration::from_secs(1) {
+                    if !a.capture_deferred {
+                        a.capture_deferred = true;
+                        let wait = (CAPTURE_MIN_GAP - since).as_millis().max(10) as u32;
+                        let _ = SetTimer(Some(hwnd), TIMER_CAPTURE_LATER, wait, None);
+                    }
+                    return LRESULT(0);
+                }
+                a.capture_last = Instant::now();
                 if let Some(c) = &a.capture {
                     c.acknowledge();
                 }

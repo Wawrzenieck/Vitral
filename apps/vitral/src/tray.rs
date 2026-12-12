@@ -388,18 +388,25 @@ impl Tray {
                     }
                 };
                 let ic = &mut self.icons[i];
+                // Muitos programas reenviam o mesmo ícone (só a dica muda, ou nada) a cada segundo:
+                // só redesenha a barra quando algo visível mudou.
+                let mut visible_change = pos.is_none();
                 if flags & NIF_MESSAGE != 0 {
                     ic.callback = read_u32(n, 16);
                 }
                 if flags & NIF_ICON != 0 {
                     let h = HICON(handle32(read_u32(n, 20)) as *mut _);
-                    unsafe {
-                        if !ic.icon.is_invalid() {
-                            let _ = DestroyIcon(ic.icon);
+                    let same = !h.is_invalid() && !ic.icon.is_invalid() && icon_hash(h).is_some_and(|x| Some(x) == icon_hash(ic.icon));
+                    if !same {
+                        unsafe {
+                            if !ic.icon.is_invalid() {
+                                let _ = DestroyIcon(ic.icon);
+                            }
+                            ic.icon = if h.is_invalid() { HICON::default() } else { CopyIcon(h).unwrap_or_default() };
                         }
-                        ic.icon = if h.is_invalid() { HICON::default() } else { CopyIcon(h).unwrap_or_default() };
+                        ic.bmp_dirty = true;
+                        visible_change = true;
                     }
-                    ic.bmp_dirty = true;
                 }
                 if flags & NIF_TIP != 0 {
                     ic.tip = read_wstr(n, 24, if old { 64 } else { 128 });
@@ -407,10 +414,14 @@ impl Tray {
                 if !old && flags & NIF_STATE != 0 {
                     let (state, mask) = (read_u32(n, 280), read_u32(n, 284));
                     if mask & NIS_HIDDEN != 0 {
-                        ic.hidden = state & NIS_HIDDEN != 0;
+                        let hidden = state & NIS_HIDDEN != 0;
+                        visible_change |= hidden != ic.hidden;
+                        ic.hidden = hidden;
                     }
                 }
-                self.changed();
+                if visible_change {
+                    self.changed();
+                }
                 true
             }
             NIM_DELETE => {
@@ -447,6 +458,33 @@ impl Tray {
             2 => pack(r.right, r.bottom),
             _ => 0,
         }
+    }
+}
+
+/// Resumo dos pixels de um ícone (cor e máscara), para saber se ele mudou de verdade.
+fn icon_hash(h: HICON) -> Option<u64> {
+    use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetBitmapBits, GetObjectW, HBITMAP};
+    unsafe {
+        let mut info = ICONINFO::default();
+        GetIconInfo(h, &mut info).ok()?;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for bmp in [info.hbmColor, info.hbmMask] {
+            if bmp.is_invalid() {
+                continue;
+            }
+            let mut b = BITMAP::default();
+            GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut _));
+            let size = (b.bmWidthBytes as usize).saturating_mul(b.bmHeight.unsigned_abs() as usize).min(1 << 20);
+            let mut buf = vec![0u8; size];
+            let got = GetBitmapBits(bmp, size as i32, buf.as_mut_ptr() as *mut _) as usize;
+            for &x in &buf[..got.min(size)] {
+                hash = (hash ^ x as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            hash ^= (b.bmWidth as u64) << 32 | b.bmHeight as u32 as u64;
+        }
+        let _ = DeleteObject(HBITMAP(info.hbmColor.0).into());
+        let _ = DeleteObject(HBITMAP(info.hbmMask.0).into());
+        Some(hash)
     }
 }
 

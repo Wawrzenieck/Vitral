@@ -222,7 +222,11 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
         drop(lock);
 
         match relevant {
-            Ok(true) => shared.notify(),
+            Ok(true) => {
+                shared.notify();
+                // No máximo ~30 leituras por segundo; o Windows junta o que mudou nesse meio-tempo.
+                std::thread::sleep(Duration::from_millis(POLL_MS * 2));
+            }
             Ok(false) => std::thread::sleep(Duration::from_millis(IDLE_POLL_MS)),
             Err(e) => log::warn!("DDA: erro ao copiar quadro: {e}"),
         }

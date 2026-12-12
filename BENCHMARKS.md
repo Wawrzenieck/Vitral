@@ -367,6 +367,19 @@ O executável novo foi compilado e separado em `target/fase12` porque a instânc
 mantinha `target/release/vitral.exe` em uso. Comparação com o novo processo pendente em
 condições equivalentes. CSV local: `medicoes/vitral-fase12-referencia-2026-12-12_13-08-35.csv`.
 
+## 2026-12-12 — Correção do consumo (vidro, bandeja e memória)
+
+Três causas encontradas com um contador de mensagens novo (só liga com `VITRAL_PERFIL=1`) e o tempo de CPU por thread:
+1. A captura do vidro lia até 60 quadros por segundo mesmo quando a mudança da tela não ficava atrás das nossas janelas.
+   Agora espera 66 ms nesses casos e no máximo ~30 leituras por segundo nos outros (o Windows junta o que mudou).
+2. Um programa da bandeja reenviava o mesmo ícone a cada segundo e a barra inteira era redesenhada. Agora só
+   redesenha se os pixels do ícone mudarem ou ele aparecer/sumir.
+3. Fundo mudando sem parar atrás do vidro: depois de 1 s assim, no máximo 4 redesenhos por segundo
+   (mudanças curtas continuam na taxa do monitor). E a memória é devolvida 3 s depois de fechar menus, painéis e a busca.
+
+Mesmo PC e mesmas condições (Antigravity aberto, tela mudando), 4 min recém-aberto:
+**25,2 MB de RAM privada média** (26,1 MB de pico) e **0,327% de CPU média** (2,41% de pico). Antes: 28,9 MB e 0,83%.
+De volta às metas do núcleo. CSV: `medicoes/vitral-2026-12-12_17-58-44.csv`.
 ## 2026-12-12 — Command, áudio, área de transferência 2.0, captura e central de saúde
 
 Build release com o Vitral Command, a central de áudio (entrada, perfis, Restaurar), a área de transferência 2.0,

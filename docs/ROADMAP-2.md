@@ -76,3 +76,15 @@ Grupos de vidro (fences), organizar por extensão, ocultar ícones com duplo cli
 | Renomear em lote, achar duplicados, analisar armazenamento | ⏳ |
 | Expansor de texto | ⏳ ⚠️ precisa de gancho de teclado global (permitido, sem admin); vou deixá-lo desligado por padrão |
 | Notas flutuantes, calendário ampliado, modo leitura, pastas favoritas, histórico de arquivos, monitor de internet | ⏳ |
+
+## Por último (pedido de 12/12): reorganizar as configurações
+Fazer depois de todas as funções acima. ⏳
+
+```
+Visão geral
+APARÊNCIA      Dock · Ilha dinâmica · Barra superior · Vidro e efeitos · Temas · Área de trabalho
+PRODUTIVIDADE  Ambientes · Automações · Pesquisa · Área de transferência · Ferramentas
+INTEGRAÇÕES    Inteligência artificial · Celular · Aplicativos
+SISTEMA        Monitores · Atalhos · Desempenho · Privacidade · Diagnóstico
+```
+Com: busca dentro das configurações, prévia visual, botão de desfazer alterações e o impacto de cada recurso no consumo.
