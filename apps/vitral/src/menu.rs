@@ -557,6 +557,7 @@ pub fn track(menu: HMENU, flags: TRACK_POPUP_MENU_FLAGS, x: i32, y: i32, owner: 
         }
     }
     drop(t);
+    crate::app::schedule_trim();
     result as usize
 }
 

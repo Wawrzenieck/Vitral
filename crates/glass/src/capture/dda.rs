@@ -1,7 +1,7 @@
-//! Captura por DXGI Desktop Duplication (usada no Windows 10: não tem borda amarela).
+//! Captura por DXGI Desktop Duplication (usada no Windows 10: nÃ£o tem borda amarela).
 //!
-//! Uma thread espera quadros novos do Windows, copia só os retângulos que mudaram
-//! para o espelho e avisa a janela quando a mudança cruza uma região de interesse.
+//! Uma thread espera quadros novos do Windows, copia sÃ³ os retÃ¢ngulos que mudaram
+//! para o espelho e avisa a janela quando a mudanÃ§a cruza uma regiÃ£o de interesse.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -23,8 +23,12 @@ use vitral_render::{DeviceLock, Gpu, SendCom};
 
 use super::{MirrorMapping, Rotation, Shared, create_mirror};
 
-/// Intervalo entre consultas por quadro novo (≈ 60 Hz).
+/// Intervalo entre consultas por quadro novo (â‰ˆ 60 Hz).
 const POLL_MS: u64 = 16;
+/// Depois de um quadro que nÃ£o mexeu atrÃ¡s das nossas janelas (um vÃ­deo ou texto rolando em outra
+/// parte da tela), espera mais antes do prÃ³ximo. O Windows junta as mudanÃ§as desse meio-tempo
+/// no quadro seguinte (`AccumulatedFrames`), entÃ£o nada se perde; sÃ³ gasta menos CPU.
+const IDLE_POLL_MS: u64 = 66;
 
 pub struct DdaCapture {
     thread: Option<JoinHandle<()>>,
@@ -42,7 +46,7 @@ impl DdaCapture {
         let output = gpu
             .output
             .as_ref()
-            .ok_or_else(|| windows_core::Error::new(windows::Win32::Foundation::E_FAIL, "monitor sem saída DXGI nesta placa"))?;
+            .ok_or_else(|| windows_core::Error::new(windows::Win32::Foundation::E_FAIL, "monitor sem saÃ­da DXGI nesta placa"))?;
         let output1: IDXGIOutput1 = output.cast()?;
         let desc = unsafe { output.GetDesc()? };
         let rotation = match desc.Rotation {
@@ -52,9 +56,9 @@ impl DdaCapture {
             _ => Rotation::R0,
         };
         let mapping = MirrorMapping { monitor: desc.DesktopCoordinates, mirror_w: 0, mirror_h: 0, rotation };
-        // Cria já aqui para reportar erro cedo (ex.: placa errada, tela segura).
+        // Cria jÃ¡ aqui para reportar erro cedo (ex.: placa errada, tela segura).
         let dupl = unsafe { output1.DuplicateOutput(&gpu.device)? };
-        log::info!("DDA: monitor {:?}, rotação {:?}", desc.DesktopCoordinates, rotation);
+        log::info!("DDA: monitor {:?}, rotaÃ§Ã£o {:?}", desc.DesktopCoordinates, rotation);
 
         let ctx = Ctx {
             device: SendCom(gpu.device.clone()),
@@ -92,11 +96,11 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             };
             match recreated {
                 Ok(nd) => {
-                    log::info!("DDA: duplicação recriada");
+                    log::info!("DDA: duplicaÃ§Ã£o recriada");
                     dupl = Some(nd);
                     first = true;
                 }
-                Err(e) => log::debug!("DDA: ainda sem duplicação: {e}"),
+                Err(e) => log::debug!("DDA: ainda sem duplicaÃ§Ã£o: {e}"),
             }
             continue;
         };
@@ -126,11 +130,13 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
             }
         }
 
-        // Só o ponteiro do mouse mudou: nada a fazer.
+        // SÃ³ o ponteiro do mouse mudou: nada a fazer.
         if info.LastPresentTime == 0 && !first {
             unsafe {
                 let _ = d.ReleaseFrame();
             }
+            drop(lock);
+            std::thread::sleep(Duration::from_millis(POLL_MS));
             continue;
         }
         shared.frames.fetch_add(1, Relaxed);
@@ -152,7 +158,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
                 return Ok(true);
             }
 
-            // Retângulos que se moveram (ex.: rolagem): cópia completa, é raro.
+            // RetÃ¢ngulos que se moveram (ex.: rolagem): cÃ³pia completa, Ã© raro.
             let cap = (info.TotalMetadataBufferSize as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()).max(1);
             moves.resize(cap, Default::default());
             let mut needed = 0u32;
@@ -200,8 +206,8 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
                 relevant = n_dirty > 0;
             }
             if echo {
-                // Não "gasta" o eco: com várias janelas nossas (ilha, dock, barra) o Windows
-                // pode entregar os ecos em quadros separados. O prazo curto já limita.
+                // NÃ£o "gasta" o eco: com vÃ¡rias janelas nossas (ilha, dock, barra) o Windows
+                // pode entregar os ecos em quadros separados. O prazo curto jÃ¡ limita.
                 if !relevant {
                     shared.self_skipped.fetch_add(1, Relaxed);
                 }
@@ -217,7 +223,7 @@ fn run(ctx: Ctx, mut dupl: Option<IDXGIOutputDuplication>, shared: Arc<Shared>) 
 
         match relevant {
             Ok(true) => shared.notify(),
-            Ok(false) => {}
+            Ok(false) => std::thread::sleep(Duration::from_millis(IDLE_POLL_MS)),
             Err(e) => log::warn!("DDA: erro ao copiar quadro: {e}"),
         }
     }

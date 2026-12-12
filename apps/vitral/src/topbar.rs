@@ -507,6 +507,7 @@ impl TopBar {
 
     pub fn destroy(&mut self) {
         drop(self.panel.take());
+        crate::app::schedule_trim();
         self.tip = None;
         if self.appbar {
             {
@@ -616,6 +617,7 @@ impl TopBar {
         }
         self.fullscreen = fs;
         drop(self.panel.take());
+        crate::app::schedule_trim();
         self.tip = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
@@ -2350,6 +2352,7 @@ impl TopBar {
                         close_note(p, pr);
                     }
                     drop(self.panel.take());
+        crate::app::schedule_trim();
                     self.dirty = true;
                 }
                 (done, req)
@@ -2367,6 +2370,7 @@ impl TopBar {
                         }
                     } else {
                         drop(self.panel.take());
+        crate::app::schedule_trim();
                         self.dirty = true;
                         return (done, req);
                     }
@@ -2723,6 +2727,7 @@ impl TopBar {
                 }
                 if close {
                     drop(self.panel.take());
+        crate::app::schedule_trim();
                     self.dirty = true;
                 } else if let Some(p) = self.panel.as_mut() {
                     p.dirty = true;

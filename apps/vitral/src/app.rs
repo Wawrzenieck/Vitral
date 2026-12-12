@@ -156,6 +156,16 @@ fn app<'a>() -> Option<&'a mut App> {
     if p.is_null() { None } else { Some(unsafe { &mut *p }) }
 }
 
+/// Devolve ao Windows a memória que sobrou de um menu, painel ou busca, 3 s depois de fechar.
+/// (Uma vez só: outro pedido nesse meio-tempo só adia.)
+pub fn schedule_trim() {
+    if let Some(a) = app() {
+        unsafe {
+            let _ = SetTimer(Some(a.hwnd), TIMER_TRIM, 3000, None);
+        }
+    }
+}
+
 /// Placa de vídeo, captura e qualidade da ilha, para o menu em vidro. Lido de novo a
 /// cada uso (a ilha pode trocar a captura enquanto o menu está aberto).
 pub fn menu_env<'a>() -> Option<crate::menu::Env<'a>> {
@@ -2042,6 +2052,7 @@ impl App {
 
     fn toggle_launcher(&mut self, mode: crate::launcher::Mode) {
         if self.launcher.take().is_some() {
+            schedule_trim();
             if let Some(d) = &mut self.search {
                 d.closed();
             }
@@ -2075,6 +2086,7 @@ impl App {
             // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
             // a busca pela metade.
             drop(self.launcher.take());
+            schedule_trim();
             if let Some(d) = &mut self.search {
                 d.closed();
             }
@@ -2326,6 +2338,7 @@ impl App {
         if let Err(e) = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d) {
             log::warn!("busca rápida: erro ao desenhar ({e})");
             drop(self.launcher.take());
+            schedule_trim();
         }
         self.sync_regions();
     }
