@@ -260,3 +260,13 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 6. Digite `privado 5`: copie algo e veja que não entra no histórico. `privado sair` volta ao normal.
 7. Numa cópia, aperte Ctrl+I: o app que copiou passa a ser ignorado (Configurações › Atalhos › Apps ignorados mostra quantos; clique limpa).
 8. Configurações › Atalhos › Apagar cópias antigas: escolha "Depois de 1 hora".
+
+## Captura
+1. Na busca, digite `print 3` e Enter: depois de 3 segundos abre o recorte do Windows.
+2. Recorte uma área com texto. Na busca, digite `ocr`: o texto vai para a área de transferência (Ctrl+V cola).
+3. Digite `fixar print`: o print fica flutuando por cima das janelas. Arraste, gire a rodinha, Ctrl+C copia; clique duplo, botão direito ou Esc fecham.
+4. Na busca, escreva `print`, escolha uma imagem copiada e aperte Ctrl+P (fixa) ou Ctrl+T (copia o texto).
+
+## Central de saúde
+1. Configurações › Geral › Central de saúde: mostra RAM, CPU, histórico (depois de 5 min), aberturas e erros.
+2. Configurações › Geral › Configurações anteriores: no primeiro dia avisa que não há cópia diferente; a partir do segundo dia volta para a de ontem.

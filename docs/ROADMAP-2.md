@@ -17,10 +17,13 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Função | Estado |
 |---|---|
 | Região / janela / tela | 🟡 usa o Recorte do Windows (`recorte` na busca) |
-| Captura atrasada, gravação de tela e GIF | ⏳ |
-| OCR (copiar texto da imagem) | ⏳ (o motor de OCR do Windows já é usado no conversor de PDF) |
+| Captura atrasada | ✅ `print 5` na busca |
+| Gravação de tela e GIF | ⏳ |
+| OCR (copiar texto da imagem) | ✅ `ocr` na busca ou Ctrl+T numa imagem copiada |
 | Setas, marcações, desfoque, esconder dados | ⏳ |
-| Histórico de capturas, arrastar para app, fixar flutuando | 🟡 prints copiados já entram no histórico da busca |
+| Histórico de capturas | ✅ prints copiados entram no histórico da busca |
+| Fixar flutuando | ✅ `fixar print` ou Ctrl+P numa imagem copiada |
+| Arrastar a captura para um app | ⏳ |
 
 ## 9. Área de transferência 2.0
 | Função | Estado | Como usar na busca (Alt+Espaço) |
@@ -62,8 +65,8 @@ Grupos de vidro (fences), organizar por extensão, ocultar ícones com duplo cli
 ⏳ texto nos dois sentidos, área de transferência com autorização, links para o navegador, touchpad, apresentação, mídia, fotos para pasta, progresso na ilha, lista de aparelhos.
 
 ## 15. Central de saúde
-🟡 já existe: consumo total do Vitral nas configurações, modo de segurança, logs.
-⏳ RAM/CPU por módulo (marcando o que é estimativa), GPU, histórico, tempo de abertura, registro de falhas, módulos lentos, diagnóstico do vidro, reiniciar um módulo, restaurar configurações anteriores.
+✅ pronto (Configurações › Geral › Central de saúde): RAM e CPU, estimativas por parte (marcadas como estimativa), GPU do vidro, histórico de 24 h com aviso de memória subindo, tempos de abertura, erros do registro, captura do vidro, modo de segurança, voltar às configurações de um dia anterior (7 cópias automáticas).
+⏳ módulos lentos e reiniciar um módulo sozinho.
 
 ## 3. Pequenos recursos
 | Função | Estado |
