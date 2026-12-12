@@ -54,6 +54,7 @@ use crate::options::Options;
 use crate::sys;
 use crate::text::Fonts;
 
+mod cmdapp;
 mod flowapp;
 use flowapp::Payload;
 
@@ -278,6 +279,13 @@ pub struct App {
     layouts: crate::layouts::Layouts,
     layout_hold: Option<Instant>,
     layout_saved: Option<Instant>,
+    /// Vitral Command: tradução esperando o Ctrl+C, desligar/suspender programado (true = suspender),
+    /// "acordado" (None dentro = até mandar parar), janelas que ficaram transparentes e seleção a converter.
+    cmd_translate: Option<u32>,
+    cmd_power: Option<bool>,
+    cmd_awake: Option<Option<Instant>>,
+    cmd_layered: Vec<isize>,
+    cmd_convert_from: Option<HWND>,
     /// Estado conhecido de Caps Lock e Num Lock.
     locks: Option<(bool, bool)>,
     /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
@@ -509,6 +517,11 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             layouts: Default::default(),
             layout_hold: None,
             layout_saved: None,
+            cmd_translate: None,
+            cmd_power: None,
+            cmd_awake: None,
+            cmd_layered: Vec::new(),
+            cmd_convert_from: None,
             locks: None,
             battery_warned: Vec::new(),
             event_checked: None,
@@ -2044,12 +2057,14 @@ impl App {
                 g.gpu.trim();
             }
             self.sync_regions();
-            if let crate::launcher::After::Paste(prev) = after {
-                unsafe {
+            match after {
+                crate::launcher::After::Paste(prev) => unsafe {
                     let _ = SetForegroundWindow(prev);
                     self.paste_to = Some((prev, 8));
                     let _ = SetTimer(Some(self.hwnd), TIMER_PASTE, 60, None);
-                }
+                },
+                crate::launcher::After::Command(cmd, prev) => self.run_command(cmd, prev),
+                _ => {}
             }
         }
         r
@@ -2910,10 +2925,7 @@ impl App {
         let busy = working > 0 && self.settings.get_bool("agentes_manter_acordado", true);
         if busy != self.keep_awake {
             self.keep_awake = busy;
-            unsafe {
-                use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-                SetThreadExecutionState(if busy { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS });
-            }
+            self.apply_execution_state();
             log::info!("{}", if busy { "agente trabalhando: o PC não vai dormir sozinho" } else { "sem agentes: o PC volta a poder dormir" });
         }
         self.island.agents_working = working;
@@ -4443,6 +4455,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_CLOCK => a.dirty = true,
                     flowapp::TIMER_FLOW_TIME | flowapp::TIMER_FLOW_FX | flowapp::TIMER_FLOW_LAYOUT => a.flow_timer(wp.0),
+                    cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT => a.cmd_timer(wp.0),
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
                     TIMER_GOOGLE => {
                         let _ = KillTimer(Some(hwnd), TIMER_GOOGLE);

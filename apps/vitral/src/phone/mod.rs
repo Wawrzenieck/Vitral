@@ -11,7 +11,7 @@
 //! com certificado próprio, que mostra um aviso assustador no celular.
 
 pub mod crypto;
-mod qr;
+pub mod qr;
 mod remote;
 pub mod window;
 

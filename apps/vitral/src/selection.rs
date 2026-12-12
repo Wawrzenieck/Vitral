@@ -100,7 +100,11 @@ fn cursor_or_center(h: HWND) -> POINT {
 
 /// Seleção da janela da frente, se for o Explorer. `None`: não é o Explorer ou nada selecionado.
 pub fn foreground() -> Option<Picked> {
-    let fg = unsafe { GetForegroundWindow() };
+    of_window(unsafe { GetForegroundWindow() })
+}
+
+/// Seleção do Explorer nesta janela (ou da área de trabalho).
+pub fn of_window(fg: HWND) -> Option<Picked> {
     if fg.0.is_null() {
         return None;
     }

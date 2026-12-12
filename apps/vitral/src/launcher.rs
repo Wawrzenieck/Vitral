@@ -76,6 +76,8 @@ const G_PIN: &str = "\u{E718}";
 const G_APP: &str = "\u{ECAA}";
 const G_FILE: &str = "\u{E8A5}";
 const G_IMAGE: &str = "\u{EB9F}";
+const G_RUN: &str = "\u{E756}";
+const G_COPY: &str = "\u{E8C8}";
 
 /// Projeto com o que o git diz (mudanças não salvas num commit).
 #[derive(Clone, Debug)]
@@ -274,6 +276,8 @@ enum Item {
     Recent(String, PathBuf),
     Shelf(usize),
     Image(usize),
+    /// Vitral Command: "brilho 40", "cor #C8A96B", "hora tóquio"...
+    Command(crate::command::Out),
 }
 
 /// O que fazer depois de fechar (fora do borrow da busca).
@@ -283,6 +287,8 @@ pub enum After {
     Paste(HWND),
     /// Fixar este app no dock (`shell:AppsFolder\<ID>`).
     PinDock(String),
+    /// Vitral Command para o app executar, com a janela que estava na frente.
+    Command(crate::command::Cmd, HWND),
 }
 
 pub struct Launcher {
@@ -449,6 +455,9 @@ impl Launcher {
                 v.push((Item::Clip(i), 0));
             }
         } else {
+            for (k, o) in crate::command::parse(raw.trim()).into_iter().enumerate() {
+                v.push((Item::Command(o), 1200 - k as u32));
+            }
             if let Some(r) = calc::eval(raw.trim()) {
                 v.push((Item::Calc(r), 1000));
             }
@@ -619,6 +628,8 @@ impl Launcher {
                 Some(img) => (format!("Imagem copiada · {} × {}", img.w, img.h), "Copiado · Enter cola".into(), G_IMAGE),
                 None => (String::new(), String::new(), G_IMAGE),
             },
+            Item::Command(crate::command::Out::Run { title, sub, .. }) => (title.clone(), sub.clone(), G_RUN),
+            Item::Command(crate::command::Out::Copy { title, sub, .. }) => (title.clone(), sub.clone(), G_COPY),
         }
     }
 
@@ -1162,6 +1173,11 @@ impl Launcher {
                 crate::textedit::copy(hwnd, &calc::format(r));
                 After::None
             }
+            Item::Command(crate::command::Out::Copy { text, .. }) => {
+                crate::textedit::copy(hwnd, &text);
+                After::None
+            }
+            Item::Command(crate::command::Out::Run { cmd, .. }) => After::Command(cmd, self.prev_fg),
             Item::Web(t) => {
                 shell_open(&format!("https://www.google.com/search?q={}", vitral_core::http::encode(&t)), None, None);
                 After::None
@@ -1331,17 +1347,26 @@ fn open_project(p: &Path, m: Mod) {
 
 /// Cola (Ctrl+V) na janela que estava na frente antes da busca.
 pub fn send_paste() {
+    send_ctrl(VK_V);
+}
+
+/// Copia (Ctrl+C) o que estiver selecionado na janela da frente.
+pub fn send_copy() {
+    send_ctrl(VK_C);
+}
+
+fn send_ctrl(letter: VIRTUAL_KEY) {
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
     };
-    let inputs = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
+    let inputs = [key(VK_CONTROL, false), key(letter, false), key(letter, true), key(VK_CONTROL, true)];
     // Teclas que ainda estejam apertadas (Shift, Alt do atalho) atrapalhariam o Ctrl+V.
     let mods = [VK_SHIFT, VK_MENU, VK_LWIN].map(|k| key(k, true));
     unsafe {
         SendInput(&mods, size_of::<INPUT>() as i32);
         let n = SendInput(&inputs, size_of::<INPUT>() as i32);
-        log::info!("busca: colando ({n} teclas enviadas)");
+        log::info!("busca: Ctrl+{} ({n} teclas enviadas)", char::from(letter.0 as u8));
     }
 }
 

@@ -1,0 +1,311 @@
+//! Vitral Command dentro do app: executa o que foi digitado na busca.
+
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use super::App;
+use super::flowapp::{set_brightness, set_windows_theme};
+use crate::command::Cmd;
+use crate::island::Popup;
+use vitral_core::i18n::tr;
+
+/// Traduzir: lê o que o Ctrl+C copiou.
+pub(super) const TIMER_CMD_TRANSLATE: usize = 43;
+/// Suspender daqui a N minutos.
+pub(super) const TIMER_CMD_SLEEP: usize = 44;
+/// Fim do "manter acordado por N minutos".
+pub(super) const TIMER_CMD_AWAKE: usize = 45;
+/// Converter: espera o Explorer voltar para a frente.
+pub(super) const TIMER_CMD_CONVERT: usize = 46;
+
+fn clip_seq() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// Monitores da esquerda para a direita (e de cima para baixo), como a pessoa vê.
+fn ordered_monitors() -> Vec<RECT> {
+    let mut v: Vec<RECT> = crate::sys::monitors().into_iter().map(|h| crate::sys::monitor_info(h).rcWork).collect();
+    v.sort_by_key(|r| (r.left, r.top));
+    v
+}
+
+fn usable(h: HWND) -> bool {
+    !h.is_invalid() && unsafe { IsWindow(Some(h)).as_bool() }
+}
+
+impl App {
+    fn cmd_popup(&mut self, title: String, text: String) {
+        self.flow_popup(title, text, None);
+    }
+
+    /// Executa um comando da busca. `prev`: a janela que estava na frente.
+    pub(super) fn run_command(&mut self, cmd: Cmd, prev: HWND) {
+        log::info!("comando: {cmd:?}");
+        match cmd {
+            Cmd::Brightness(p) => {
+                set_brightness(p);
+                self.island.show_popup(Popup::Brightness { level: p as f32 / 100.0 }, Instant::now());
+                self.raise();
+                self.set_visible_state();
+                self.dirty = true;
+            }
+            Cmd::Volume(p) => {
+                if let Some(v) = &self.volume {
+                    v.set_mute(false);
+                    v.set(p as f32 / 100.0);
+                }
+            }
+            Cmd::Mute => {
+                if let Some(v) = &self.volume {
+                    let muted = v.get().is_some_and(|(_, m)| m);
+                    v.set_mute(!muted);
+                }
+            }
+            Cmd::Timer(m) => self.start_timer(m),
+            Cmd::Focus(m) => self.start_focus(m),
+            Cmd::Theme { light } => {
+                set_windows_theme(light);
+                self.cmd_popup(tr(if light { "Tema claro" } else { "Tema escuro" }).into_owned(), tr("Windows e apps").into_owned());
+            }
+            Cmd::Convert => {
+                // A busca fechou agora: devolve a frente ao Explorer e lê a seleção logo depois.
+                if usable(prev) {
+                    unsafe {
+                        let _ = SetForegroundWindow(prev);
+                    }
+                }
+                self.cmd_convert_from = Some(prev);
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_CMD_CONVERT, 150, None);
+                }
+            }
+            Cmd::Monitor(k) => self.send_window_to_monitor(prev, k),
+            Cmd::Translate => {
+                if !usable(prev) {
+                    return;
+                }
+                let before = clip_seq();
+                unsafe {
+                    let _ = SetForegroundWindow(prev);
+                }
+                crate::launcher::send_copy();
+                self.cmd_translate = Some(before);
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_CMD_TRANSLATE, 350, None);
+                }
+            }
+            Cmd::OnTop => {
+                if !usable(prev) {
+                    return;
+                }
+                unsafe {
+                    let ex = GetWindowLongPtrW(prev, GWL_EXSTYLE) as u32;
+                    let on = ex & WS_EX_TOPMOST.0 == 0;
+                    let _ = SetWindowPos(prev, Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    let _ = SetForegroundWindow(prev);
+                    let title = tr(if on { "Sempre no topo: ligado" } else { "Sempre no topo: desligado" }).into_owned();
+                    self.cmd_popup(title, window_title(prev));
+                }
+            }
+            Cmd::Opacity(p) => {
+                if !usable(prev) {
+                    return;
+                }
+                unsafe {
+                    let ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
+                    if p >= 100 {
+                        let _ = SetLayeredWindowAttributes(prev, COLORREF(0), 255, LWA_ALPHA);
+                        if self.cmd_layered.contains(&(prev.0 as isize)) {
+                            SetWindowLongPtrW(prev, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+                            self.cmd_layered.retain(|h| *h != prev.0 as isize);
+                        }
+                    } else {
+                        if ex & WS_EX_LAYERED.0 as isize == 0 {
+                            SetWindowLongPtrW(prev, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+                            self.cmd_layered.push(prev.0 as isize);
+                        }
+                        let alpha = (p as u32 * 255 / 100) as u8;
+                        if SetLayeredWindowAttributes(prev, COLORREF(0), alpha, LWA_ALPHA).is_err() {
+                            self.cmd_popup(tr("Essa janela não aceita transparência").into_owned(), window_title(prev));
+                            return;
+                        }
+                    }
+                    let _ = SetForegroundWindow(prev);
+                }
+            }
+            Cmd::Awake(m) => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_CMD_AWAKE);
+                }
+                self.cmd_awake = match m {
+                    0 => None,
+                    u32::MAX => Some(None),
+                    m => {
+                        unsafe {
+                            let _ = SetTimer(Some(self.hwnd), TIMER_CMD_AWAKE, m.saturating_mul(60_000), None);
+                        }
+                        Some(Some(Instant::now() + Duration::from_secs(m as u64 * 60)))
+                    }
+                };
+                self.apply_execution_state();
+                let (title, text) = match m {
+                    0 => (tr("O PC pode dormir de novo").into_owned(), String::new()),
+                    u32::MAX => (tr("PC acordado").into_owned(), tr("Até você digitar \"acordado off\"").into_owned()),
+                    m => (tr("PC acordado").into_owned(), format!("{m} min")),
+                };
+                self.cmd_popup(title, text);
+            }
+            Cmd::PowerIn { minutes, sleep } => {
+                self.cancel_power();
+                if sleep {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_CMD_SLEEP, minutes.saturating_mul(60_000), None);
+                    }
+                    self.cmd_power = Some(true);
+                } else {
+                    let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", &(minutes * 60).to_string()]).spawn();
+                    self.cmd_power = Some(false);
+                }
+                let title = if sleep { tr("Suspender em") } else { tr("Desligar em") };
+                self.cmd_popup(format!("{title} {minutes} min"), tr("Digite \"desligar cancelar\" para desistir").into_owned());
+            }
+            Cmd::CancelPower => {
+                self.cancel_power();
+                self.cmd_popup(tr("Desligamento cancelado").into_owned(), String::new());
+            }
+            Cmd::Qr(text) => {
+                if !crate::qrwin::show(self.hwnd, &text) {
+                    self.cmd_popup(tr("Texto grande demais para um QR Code").into_owned(), String::new());
+                }
+            }
+        }
+    }
+
+    fn cancel_power(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CMD_SLEEP);
+        }
+        if self.cmd_power == Some(false) {
+            let _ = std::process::Command::new("shutdown.exe").arg("/a").spawn();
+        }
+        self.cmd_power = None;
+    }
+
+    /// Foco de N minutos: Pomodoro (com a barra superior) ou o temporizador da ilha.
+    fn start_focus(&mut self, minutes: u32) {
+        if let Some(p) = &mut self.prod {
+            use vitral_productivity::pomodoro::Phase;
+            let saved = p.pomo.cfg.focus;
+            p.pomo.stop();
+            p.pomo.phase = Phase::Focus;
+            p.pomo.cfg.focus = minutes;
+            p.pomo.start(Instant::now());
+            // O tempo de foco escolhido vale só desta vez.
+            p.pomo.cfg.focus = saved;
+            self.sync_pomodoro();
+        } else {
+            self.start_timer(minutes);
+            self.island.timer_label = "Foco restante";
+        }
+    }
+
+    /// Manda a janela para o monitor `k` (1 = o mais à esquerda), no mesmo lugar relativo.
+    fn send_window_to_monitor(&mut self, h: HWND, k: usize) {
+        let mons = ordered_monitors();
+        let Some(to) = mons.get(k - 1).copied() else {
+            self.cmd_popup(format!("{} {k}", tr("Não existe o monitor")), format!("{} {}", mons.len(), tr("monitor(es) conectados")));
+            return;
+        };
+        if !usable(h) {
+            return;
+        }
+        unsafe {
+            let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(h, &mut wp).is_err() {
+                return;
+            }
+            let max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || IsZoomed(h).as_bool();
+            let from = crate::sys::monitor_info(windows::Win32::Graphics::Gdi::MonitorFromWindow(h, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)).rcWork;
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            let (fw, fh) = ((from.right - from.left).max(1) as f32, (from.bottom - from.top).max(1) as f32);
+            let (tw, th) = ((to.right - to.left) as f32, (to.bottom - to.top) as f32);
+            let w = ((r.right - r.left) as f32).min(tw) as i32;
+            let hgt = ((r.bottom - r.top) as f32).min(th) as i32;
+            let x = to.left + (((r.left - from.left) as f32 / fw) * tw) as i32;
+            let y = to.top + (((r.top - from.top) as f32 / fh) * th) as i32;
+            let x = x.clamp(to.left, to.right - w);
+            let y = y.clamp(to.top, to.bottom - hgt);
+            if max {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetWindowPos(h, None, x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE);
+            if max {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+
+    /// Agentes trabalhando ou "acordado": o PC não dorme (com "acordado", a tela também não apaga).
+    pub(super) fn apply_execution_state(&mut self) {
+        use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        let mut f = ES_CONTINUOUS;
+        if self.keep_awake {
+            f |= ES_SYSTEM_REQUIRED;
+        }
+        if self.cmd_awake.is_some() {
+            f |= ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+        }
+        unsafe {
+            SetThreadExecutionState(f);
+        }
+    }
+
+    pub(super) fn cmd_timer(&mut self, id: usize) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+        }
+        match id {
+            TIMER_CMD_TRANSLATE => {
+                let Some(before) = self.cmd_translate.take() else { return };
+                let text = if clip_seq() != before { crate::launcher::read_clipboard_text(self.hwnd).unwrap_or_default() } else { String::new() };
+                let text: String = text.trim().chars().take(4000).collect();
+                if text.is_empty() {
+                    self.cmd_popup(tr("Selecione um texto antes").into_owned(), tr("Depois digite \"traduzir\" na busca").into_owned());
+                    return;
+                }
+                let lang = vitral_core::i18n::current().code().split('-').next().unwrap_or("en").to_string();
+                let url = format!("https://translate.google.com/?sl=auto&tl={lang}&op=translate&text={}", vitral_core::http::encode(&text));
+                crate::apps::launch(&url);
+            }
+            TIMER_CMD_SLEEP => {
+                self.cmd_power = None;
+                log::info!("comando: suspendendo o PC");
+                unsafe {
+                    let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+                }
+            }
+            TIMER_CMD_AWAKE => {
+                self.cmd_awake = None;
+                self.apply_execution_state();
+            }
+            TIMER_CMD_CONVERT => {
+                let prev = self.cmd_convert_from.take().unwrap_or_default();
+                match crate::selection::of_window(prev).or_else(crate::selection::foreground) {
+                    Some(p) => self.open_converter(p.files, p.at, false, false),
+                    None => self.cmd_popup(tr("Nenhum arquivo selecionado").into_owned(), tr("Selecione no Explorer e digite \"converter\"").into_owned()),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn window_title(h: HWND) -> String {
+    let mut buf = [0u16; 120];
+    let n = unsafe { GetWindowTextW(h, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}

@@ -80,7 +80,7 @@ fn reveal(p: &std::path::Path) {
 }
 
 /// Tema do Windows (apps e sistema) claro ou escuro, e avisa todos os programas.
-fn set_windows_theme(light: bool) {
+pub(super) fn set_windows_theme(light: bool) {
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
         let key = windows_core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -95,7 +95,7 @@ fn set_windows_theme(light: bool) {
 }
 
 /// Brilho da tela do notebook e dos monitores externos (DDC/CI), fora da thread da tela.
-fn set_brightness(percent: u8) {
+pub(super) fn set_brightness(percent: u8) {
     std::thread::spawn(move || {
         let p = percent as u32;
         let _ = vitral_system::brightness::set_internal(p);
@@ -337,7 +337,7 @@ impl App {
 
     // ---------- ações ----------
 
-    fn flow_popup(&mut self, title: String, text: String, path: Option<PathBuf>) {
+    pub(super) fn flow_popup(&mut self, title: String, text: String, path: Option<PathBuf>) {
         self.island.show_popup(Popup::Flow { title, text, path }, Instant::now());
         self.raise();
         self.set_visible_state();

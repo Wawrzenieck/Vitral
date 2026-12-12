@@ -1,0 +1,465 @@
+//! Vitral Command: o que dá para digitar na busca (Alt+Espaço) para fazer algo na hora.
+//! Tudo local, sem IA e sem internet. Este arquivo só entende o texto; quem executa é o app.
+
+use vitral_core::i18n::tr;
+
+/// Uma ação que o app executa.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Brightness(u8),
+    Volume(u8),
+    Mute,
+    Timer(u32),
+    Focus(u32),
+    Theme { light: bool },
+    /// Converte os arquivos selecionados no Explorer (abre a roda de conversão).
+    Convert,
+    /// Manda a janela ativa para o monitor N (começando em 1).
+    Monitor(usize),
+    /// Traduz o texto selecionado na janela ativa.
+    Translate,
+    /// Liga/desliga "sempre no topo" na janela ativa.
+    OnTop,
+    /// Transparência da janela ativa (100 = normal).
+    Opacity(u8),
+    /// Mantém o PC acordado por N minutos (0 = desliga; `u32::MAX` = até mandar parar).
+    Awake(u32),
+    /// Desliga (ou suspende) daqui a N minutos.
+    PowerIn { minutes: u32, sleep: bool },
+    CancelPower,
+    Qr(String),
+}
+
+/// Resultado de um comando: algo para executar ou um texto pronto para copiar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Out {
+    Run { cmd: Cmd, title: String, sub: String },
+    Copy { title: String, sub: String, text: String },
+}
+
+fn run(cmd: Cmd, title: String, sub: &str) -> Out {
+    Out::Run { cmd, title, sub: tr(sub).into_owned() }
+}
+
+fn copy(title: String, sub: String, text: String) -> Out {
+    Out::Copy { title, sub, text }
+}
+
+/// Tira acentos e passa para minúsculas (para "transparência" = "transparencia").
+fn plain(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+fn number(s: &str) -> Option<u32> {
+    let s = s.trim().trim_end_matches('%').trim_end_matches("min").trim_end_matches('m').trim();
+    s.parse().ok()
+}
+
+/// Palavras de cada comando (português primeiro, depois os outros idiomas mais comuns).
+const BRIGHT: &[&str] = &["brilho", "brightness", "brillo", "luminosite"];
+const VOLUME: &[&str] = &["volume", "vol", "volumen"];
+const MUTE: &[&str] = &["mudo", "silenciar", "mute"];
+const TIMER: &[&str] = &["timer", "temporizador", "minuteur"];
+const FOCUS: &[&str] = &["foco", "focus", "pomodoro", "enfoque"];
+const THEME: &[&str] = &["tema", "theme", "modo"];
+const CONVERT: &[&str] = &["converter", "convert", "convertir"];
+const MONITOR: &[&str] = &["monitor", "tela", "screen", "ecran", "pantalla"];
+const TRANSLATE: &[&str] = &["traduzir", "translate", "traducir", "traduire", "tradurre"];
+const ONTOP: &[&str] = &["topo", "fixar", "ontop", "top", "sempre"];
+const OPACITY: &[&str] = &["transparencia", "opacidade", "opacity", "transparency", "transparente"];
+const AWAKE: &[&str] = &["acordado", "awake", "cafe", "coffee", "despierto"];
+const SHUTDOWN: &[&str] = &["desligar", "shutdown", "apagar"];
+const SLEEP: &[&str] = &["suspender", "dormir", "sleep"];
+const QR: &[&str] = &["qr", "qrcode"];
+const CLOCK: &[&str] = &["hora", "horas", "time", "relogio", "clock", "fuso"];
+const COLOR: &[&str] = &["cor", "color", "colour", "couleur"];
+
+fn is(word: &str, list: &[&str]) -> bool {
+    list.contains(&word)
+}
+
+/// Entende o texto da busca. Vazio quando não é um comando.
+pub fn parse(raw: &str) -> Vec<Out> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let low = plain(raw);
+    let mut words = low.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let rest: Vec<&str> = words.collect();
+    let rest_text = rest.join(" ");
+    // O resto como foi digitado (para QR e textos), sem a primeira palavra.
+    let raw_rest = raw.split_once(char::is_whitespace).map(|(_, r)| r.trim()).unwrap_or("");
+    let n = rest.first().and_then(|w| number(w));
+    let mut out = Vec::new();
+
+    if let Some(c) = color(raw) {
+        out.extend(c);
+    }
+    if is(first, COLOR) {
+        if let Some(c) = color(raw_rest) {
+            out.extend(c);
+        }
+    }
+    if let Some(r) = ratio(&low) {
+        out.extend(r);
+    }
+
+    if is(first, BRIGHT) {
+        if let Some(p) = n.filter(|p| *p <= 100) {
+            out.push(run(Cmd::Brightness(p as u8), format!("{} {p}%", tr("Brilho")), "Tela do notebook e monitores compatíveis"));
+        }
+    } else if is(first, VOLUME) {
+        match n {
+            Some(p) if p <= 100 => out.push(run(Cmd::Volume(p as u8), format!("{} {p}%", tr("Volume")), "Saída de som atual")),
+            None if rest.is_empty() => {}
+            _ => {}
+        }
+    } else if is(first, MUTE) && rest.is_empty() {
+        out.push(run(Cmd::Mute, tr("Silenciar o som").into_owned(), "Aperte de novo para voltar o som"));
+    } else if is(first, TIMER) {
+        if let Some(m) = n.filter(|m| (1..=24 * 60).contains(m)) {
+            out.push(run(Cmd::Timer(m), format!("{} {m} min", tr("Temporizador")), "Aparece na ilha"));
+        }
+    } else if is(first, FOCUS) {
+        let m = n.unwrap_or(25);
+        if (1..=240).contains(&m) {
+            out.push(run(Cmd::Focus(m), format!("{} {m} min", tr("Sessão de foco")), "Pomodoro com esse tempo de foco"));
+        }
+    } else if is(first, THEME) {
+        let dark = ["escuro", "dark", "oscuro", "sombre", "scuro"];
+        let light = ["claro", "light", "clair", "chiaro"];
+        if rest.iter().any(|w| dark.contains(w)) {
+            out.push(run(Cmd::Theme { light: false }, tr("Tema escuro").into_owned(), "Windows e apps"));
+        } else if rest.iter().any(|w| light.contains(w)) {
+            out.push(run(Cmd::Theme { light: true }, tr("Tema claro").into_owned(), "Windows e apps"));
+        } else if rest.is_empty() {
+            out.push(run(Cmd::Theme { light: false }, tr("Tema escuro").into_owned(), "Windows e apps"));
+            out.push(run(Cmd::Theme { light: true }, tr("Tema claro").into_owned(), "Windows e apps"));
+        }
+    } else if is(first, CONVERT) {
+        out.push(run(Cmd::Convert, tr("Converter os arquivos selecionados").into_owned(), "Selecione no Explorer antes de abrir a busca"));
+    } else if is(first, MONITOR) {
+        if let Some(k) = n.filter(|k| (1..=9).contains(k)) {
+            out.push(run(Cmd::Monitor(k as usize), format!("{} {k}", tr("Mandar a janela para o monitor")), "A janela que estava ativa"));
+        }
+    } else if is(first, TRANSLATE) {
+        out.push(run(Cmd::Translate, tr("Traduzir o texto selecionado").into_owned(), "Abre a tradução no navegador"));
+    } else if is(first, ONTOP) && (rest.is_empty() || rest_text.contains("topo") || rest_text.contains("top")) {
+        out.push(run(Cmd::OnTop, tr("Sempre no topo").into_owned(), "Liga ou desliga na janela que estava ativa"));
+    } else if is(first, OPACITY) {
+        let p = n.unwrap_or(80).clamp(20, 100);
+        out.push(run(Cmd::Opacity(p as u8), format!("{} {p}%", tr("Transparência da janela")), "100% volta ao normal"));
+    } else if is(first, AWAKE) {
+        let off = rest.iter().any(|w| ["off", "nao", "parar", "desligar", "stop"].contains(w));
+        if off {
+            out.push(run(Cmd::Awake(0), tr("Deixar o PC dormir de novo").into_owned(), "Volta ao normal"));
+        } else {
+            let m = n.unwrap_or(u32::MAX);
+            let title = if m == u32::MAX { tr("Manter o PC acordado").into_owned() } else { format!("{} {m} min", tr("Manter o PC acordado por")) };
+            out.push(run(Cmd::Awake(m), title, "A tela e o PC não apagam sozinhos"));
+        }
+    } else if is(first, SHUTDOWN) || is(first, SLEEP) {
+        let sleep = is(first, SLEEP);
+        let cancel = rest.iter().any(|w| ["cancelar", "cancel", "nao"].contains(w));
+        if cancel {
+            out.push(run(Cmd::CancelPower, tr("Cancelar o desligamento programado").into_owned(), "Nada vai desligar"));
+        } else if let Some(m) = rest.iter().filter_map(|w| number(w)).next().filter(|m| (1..=24 * 60).contains(m)) {
+            let title = if sleep { format!("{} {m} min", tr("Suspender em")) } else { format!("{} {m} min", tr("Desligar em")) };
+            out.push(run(Cmd::PowerIn { minutes: m, sleep }, title, "Digite \"desligar cancelar\" para desistir"));
+        }
+    } else if is(first, QR) {
+        if !raw_rest.is_empty() {
+            let short: String = raw_rest.chars().take(60).collect();
+            out.push(run(Cmd::Qr(raw_rest.to_string()), format!("{}: {short}", tr("QR Code")), "Abre o código para ler com o celular"));
+        }
+    } else if is(first, CLOCK) {
+        out.extend(clocks(&rest_text));
+    }
+    out
+}
+
+// ---------- cores ----------
+
+fn hex2(s: &str) -> Option<u8> {
+    u8::from_str_radix(s, 16).ok()
+}
+
+/// "#C8A96B", "c8a96b", "rgb(200, 169, 107)" → a cor em HEX, RGB e HSL.
+fn color(s: &str) -> Option<Vec<Out>> {
+    let t = s.trim();
+    let (r, g, b) = if let Some(h) = t.strip_prefix('#').or_else(|| (t.len() == 6 && t.chars().all(|c| c.is_ascii_hexdigit()) && t.chars().any(|c| c.is_ascii_alphabetic())).then_some(t)) {
+        match h.len() {
+            6 => (hex2(&h[0..2])?, hex2(&h[2..4])?, hex2(&h[4..6])?),
+            3 => {
+                let d = |i: usize| hex2(&h[i..i + 1].repeat(2));
+                (d(0)?, d(1)?, d(2)?)
+            }
+            _ => return None,
+        }
+    } else {
+        let l = plain(t);
+        let inner = l.strip_prefix("rgb(")?.strip_suffix(')')?;
+        let v: Vec<u8> = inner.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() != 3 {
+            return None;
+        }
+        (v[0], v[1], v[2])
+    };
+    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+    let rgb = format!("rgb({r}, {g}, {b})");
+    let (h, sa, li) = hsl(r, g, b);
+    let hsl = format!("hsl({h}, {sa}%, {li}%)");
+    let sub = |what: &str| format!("{} · {}", tr("Cor"), tr(what));
+    Some(vec![
+        copy(hex.clone(), sub("Enter copia o HEX"), hex),
+        copy(rgb.clone(), sub("Enter copia o RGB"), rgb),
+        copy(hsl.clone(), sub("Enter copia o HSL"), hsl),
+    ])
+}
+
+fn hsl(r: u8, g: u8, b: u8) -> (u32, u32, u32) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d == 0.0 {
+        return (0, 0, (l * 100.0).round() as u32);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r {
+        60.0 * (((g - b) / d) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    (h.round() as u32 % 360, (s * 100.0).round() as u32, (l * 100.0).round() as u32)
+}
+
+// ---------- proporções ----------
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// "1920x1080" → proporção 16:9; "1920x1080 1280" → 1280 × 720 (mesma proporção).
+fn ratio(low: &str) -> Option<Vec<Out>> {
+    let mut parts = low.split_whitespace();
+    let size = parts.next()?;
+    let (w, h) = size.split_once(['x', '×', '*'])?;
+    let (w, h): (u32, u32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+    if w == 0 || h == 0 || w > 100_000 || h > 100_000 {
+        return None;
+    }
+    let g = gcd(w, h);
+    let mut out = Vec::new();
+    let name = format!("{}:{}", w / g, h / g);
+    let dec = format!("{:.3}", w as f32 / h as f32);
+    out.push(copy(format!("{w} × {h} = {name}"), format!("{} · {dec}:1 · {}", tr("Proporção"), tr("Enter copia")), name.clone()));
+    let target = parts.find_map(|p| p.trim_start_matches(['p', 'h', 'w', '=']).parse::<u32>().ok());
+    if let Some(t) = target.filter(|t| *t > 0) {
+        // Número sozinho: nova largura. "h720": nova altura.
+        let by_height = low.split_whitespace().nth(1).is_some_and(|p| p.starts_with('h'));
+        let (nw, nh) = if by_height { ((t as f64 * w as f64 / h as f64).round() as u32, t) } else { (t, (t as f64 * h as f64 / w as f64).round() as u32) };
+        let text = format!("{nw} × {nh}");
+        out.push(copy(text.clone(), format!("{} {name} · {}", tr("Mesma proporção"), tr("Enter copia")), text));
+    }
+    Some(out)
+}
+
+// ---------- relógios mundiais ----------
+
+/// Cidade → fuso do Windows (nomes das chaves do registro, iguais em todo idioma).
+pub const CITIES: &[(&str, &str)] = &[
+    ("São Paulo", "E. South America Standard Time"),
+    ("Lisboa", "GMT Standard Time"),
+    ("Londres", "GMT Standard Time"),
+    ("Nova York", "Eastern Standard Time"),
+    ("Los Angeles", "Pacific Standard Time"),
+    ("Chicago", "Central Standard Time"),
+    ("Cidade do México", "Central Standard Time (Mexico)"),
+    ("Buenos Aires", "Argentina Standard Time"),
+    ("Santiago", "Pacific SA Standard Time"),
+    ("Bogotá", "SA Pacific Standard Time"),
+    ("Paris", "Romance Standard Time"),
+    ("Madri", "Romance Standard Time"),
+    ("Berlim", "W. Europe Standard Time"),
+    ("Roma", "W. Europe Standard Time"),
+    ("Moscou", "Russian Standard Time"),
+    ("Dubai", "Arabian Standard Time"),
+    ("Índia", "India Standard Time"),
+    ("Pequim", "China Standard Time"),
+    ("Xangai", "China Standard Time"),
+    ("Hong Kong", "China Standard Time"),
+    ("Singapura", "Singapore Standard Time"),
+    ("Tóquio", "Tokyo Standard Time"),
+    ("Seul", "Korea Standard Time"),
+    ("Sydney", "AUS Eastern Standard Time"),
+    ("Auckland", "New Zealand Standard Time"),
+    ("UTC", "UTC"),
+];
+
+/// Outros nomes das cidades (inglês e apelidos).
+const ALIASES: &[(&str, &str)] = &[
+    ("sp", "São Paulo"),
+    ("brasil", "São Paulo"),
+    ("brasilia", "São Paulo"),
+    ("london", "Londres"),
+    ("new york", "Nova York"),
+    ("nyc", "Nova York"),
+    ("ny", "Nova York"),
+    ("la", "Los Angeles"),
+    ("mexico", "Cidade do México"),
+    ("madrid", "Madri"),
+    ("berlin", "Berlim"),
+    ("rome", "Roma"),
+    ("moscow", "Moscou"),
+    ("india", "Índia"),
+    ("delhi", "Índia"),
+    ("mumbai", "Índia"),
+    ("beijing", "Pequim"),
+    ("shanghai", "Xangai"),
+    ("singapore", "Singapura"),
+    ("tokyo", "Tóquio"),
+    ("japao", "Tóquio"),
+    ("japan", "Tóquio"),
+    ("seoul", "Seul"),
+    ("coreia", "Seul"),
+    ("lisbon", "Lisboa"),
+    ("portugal", "Lisboa"),
+    ("china", "Pequim"),
+    ("gmt", "UTC"),
+];
+
+/// Cidades que combinam com o texto (vazio: uma lista curta das mais usadas).
+pub fn find_cities(q: &str) -> Vec<(&'static str, &'static str)> {
+    let q = plain(q.trim());
+    if q.is_empty() {
+        return ["Nova York", "Londres", "Paris", "Tóquio", "UTC"].iter().filter_map(|c| CITIES.iter().find(|x| x.0 == *c).copied()).collect();
+    }
+    let mut v: Vec<(&str, &str)> = CITIES.iter().filter(|(c, _)| plain(c).starts_with(&q) || plain(c).contains(&q)).copied().collect();
+    for (a, c) in ALIASES {
+        if (*a == q || (q.len() >= 3 && a.starts_with(&q))) && !v.iter().any(|x| x.0 == *c) {
+            if let Some(x) = CITIES.iter().find(|x| x.0 == *c) {
+                v.push(*x);
+            }
+        }
+    }
+    v.truncate(6);
+    v
+}
+
+fn clocks(q: &str) -> Vec<Out> {
+    find_cities(q)
+        .into_iter()
+        .filter_map(|(city, tz)| {
+            let (h, m, day) = city_time(tz)?;
+            let when = match day {
+                d if d > 0 => tr("amanhã").into_owned(),
+                d if d < 0 => tr("ontem").into_owned(),
+                _ => tr("hoje").into_owned(),
+            };
+            let time = format!("{h:02}:{m:02}");
+            Some(copy(format!("{time} {}", tr(city)), format!("{} · {when} · {}", tr("Relógio mundial"), tr("Enter copia")), format!("{time} ({})", tr(city))))
+        })
+        .collect()
+}
+
+/// Hora e minuto agora no fuso, e se é ontem/hoje/amanhã em relação ao relógio local.
+fn city_time(tz_key: &str) -> Option<(u16, u16, i32)> {
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx};
+    unsafe {
+        let mut i = 0;
+        loop {
+            let mut z = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            if EnumDynamicTimeZoneInformation(i, &mut z) != 0 {
+                return None;
+            }
+            let key = String::from_utf16_lossy(&z.TimeZoneKeyName).trim_end_matches('\0').to_string();
+            if key == tz_key {
+                let utc = GetSystemTime();
+                let mut t = Default::default();
+                SystemTimeToTzSpecificLocalTimeEx(Some(&z), &utc, &mut t).ok()?;
+                let local = GetLocalTime();
+                let a = (t.wYear as i32, t.wMonth as i32, t.wDay as i32);
+                let b = (local.wYear as i32, local.wMonth as i32, local.wDay as i32);
+                let day = a.cmp(&b) as i32;
+                return Some((t.wHour, t.wMinute, day));
+            }
+            i += 1;
+            if i > 400 {
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmds(s: &str) -> Vec<Cmd> {
+        parse(s).into_iter().filter_map(|o| if let Out::Run { cmd, .. } = o { Some(cmd) } else { None }).collect()
+    }
+
+    fn copies(s: &str) -> Vec<String> {
+        parse(s).into_iter().filter_map(|o| if let Out::Copy { text, .. } = o { Some(text) } else { None }).collect()
+    }
+
+    #[test]
+    fn commands_from_the_list() {
+        assert_eq!(cmds("brilho 40"), vec![Cmd::Brightness(40)]);
+        assert_eq!(cmds("Volume 25%"), vec![Cmd::Volume(25)]);
+        assert_eq!(cmds("timer 15"), vec![Cmd::Timer(15)]);
+        assert_eq!(cmds("foco 50"), vec![Cmd::Focus(50)]);
+        assert_eq!(cmds("tema escuro"), vec![Cmd::Theme { light: false }]);
+        assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
+        assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
+        assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);
+        assert_eq!(cmds("transparência 70"), vec![Cmd::Opacity(70)]);
+        assert_eq!(cmds("desligar em 30"), vec![Cmd::PowerIn { minutes: 30, sleep: false }]);
+        assert_eq!(cmds("suspender 10 min"), vec![Cmd::PowerIn { minutes: 10, sleep: true }]);
+        assert_eq!(cmds("desligar cancelar"), vec![Cmd::CancelPower]);
+        assert_eq!(cmds("acordado 60"), vec![Cmd::Awake(60)]);
+        assert_eq!(cmds("acordado off"), vec![Cmd::Awake(0)]);
+        assert_eq!(cmds("qr https://exemplo.com/A"), vec![Cmd::Qr("https://exemplo.com/A".into())]);
+        assert!(cmds("brilho 400").is_empty());
+        assert!(cmds("spotify").is_empty());
+    }
+
+    #[test]
+    fn colors_and_ratios_are_ready_to_copy() {
+        assert_eq!(copies("cor #C8A96B"), vec!["#C8A96B", "rgb(200, 169, 107)", "hsl(40, 46%, 60%)"]);
+        assert_eq!(copies("#fff")[0], "#FFFFFF");
+        assert_eq!(copies("rgb(0, 0, 0)")[0], "#000000");
+        assert!(copies("123456").is_empty(), "só números não é cor");
+        assert_eq!(copies("1920x1080"), vec!["16:9"]);
+        assert_eq!(copies("1920x1080 1280"), vec!["16:9", "1280 × 720"]);
+        assert_eq!(copies("1080x1920 h1280")[1], "720 × 1280");
+    }
+
+    #[test]
+    fn cities_by_name_or_alias() {
+        assert_eq!(find_cities("tok")[0].0, "Tóquio");
+        assert_eq!(find_cities("tokyo")[0].0, "Tóquio");
+        assert_eq!(find_cities("nyc")[0].0, "Nova York");
+        assert_eq!(find_cities("").len(), 5);
+    }
+}
