@@ -1,4 +1,4 @@
-﻿//! Barra superior: botão Iniciar, app em uso, áreas de trabalho, bandeja, rede, som,
+//! Barra superior: botão Iniciar, app em uso, áreas de trabalho, bandeja, rede, som,
 //! bateria, CPU/memória (opcional), data e hora. Painel de controles e calendário.
 //!
 //! A barra reserva o espaço no topo da tela (janelas maximizadas param embaixo dela).
@@ -180,6 +180,12 @@ pub(crate) enum PHit {
     AppVol(u8),
     /// Mudo de um programa.
     AppMute(u8),
+    /// Entrada de som (microfone) na lista.
+    Input(u8),
+    /// Perfil de áudio (clique aplica ou guarda; botão direito guarda por cima).
+    Profile(u8),
+    /// Volta o som a como estava ao abrir o painel.
+    AudioRestore,
     SoundSettings,
     Mixer,
     /// Fixar na barra / ocultar um limite das IAs (índice na lista mostrada).
@@ -224,7 +230,11 @@ struct Panel {
 #[derive(Default)]
 struct AudioView {
     outputs: Vec<vitral_system::audio::Output>,
+    inputs: Vec<vitral_system::audio::Output>,
     apps: Vec<(vitral_system::audio::AppVolume, String)>,
+    profiles: Vec<Option<crate::audioprof::Snap>>,
+    /// Como o som estava antes da primeira mudança feita neste painel ("Restaurar").
+    before: Option<crate::audioprof::Snap>,
     loaded: Option<Instant>,
 }
 
@@ -249,15 +259,23 @@ impl AudioView {
                 (a, name)
             })
             .collect();
-        Self { outputs, apps, loaded: Some(Instant::now()) }
+        Self { outputs, inputs: vitral_system::audio::inputs(), apps, profiles: crate::audioprof::load(), before: None, loaded: Some(Instant::now()) }
+    }
+
+    /// Guarda como o som está, uma vez, antes de mexer.
+    fn remember(&mut self, volume: Option<&vitral_system::volume::VolumeWatcher>) {
+        if self.before.is_none() {
+            self.before = Some(crate::audioprof::Snap::now(volume.and_then(|v| v.get())));
+        }
     }
 
     /// Altura extra que o som ocupa no painel de controle.
     fn extra_h(&self) -> f32 {
         let o = if self.outputs.is_empty() { 0.0 } else { 18.0 + 28.0 * self.outputs.len() as f32 + 6.0 };
         let a = if self.apps.is_empty() { 0.0 } else { 18.0 + 30.0 * self.apps.len() as f32 + 4.0 };
-        // Os atalhos (40) cabem na sobra que o painel já tinha.
-        o + a + 4.0
+        let i = if self.inputs.is_empty() { 0.0 } else { 18.0 + 28.0 * self.inputs.len() as f32 + 6.0 };
+        // Perfis (18 + 30 + 8); os atalhos (40) cabem na sobra que o painel já tinha.
+        o + a + i + 56.0 + 4.0
     }
 }
 
@@ -1621,7 +1639,9 @@ impl TopBar {
         let (net, vol, bat, bright_self) = (self.net.clone(), self.volume, self.battery, self.brightness);
         let Some(p) = self.panel.as_mut() else { return Ok(()) };
         if p.kind == PanelKind::Sound && p.drag.is_none() && p.audio.loaded.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            let before = p.audio.before.take();
             p.audio = AudioView::load();
+            p.audio.before = before;
         }
         let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, .. } = p;
         let (w, h) = win.size_px();
@@ -2397,6 +2417,9 @@ impl TopBar {
             }
             WM_LBUTTONDOWN => {
                 if let Some((h @ (PHit::Volume | PHit::Brightness | PHit::AppVol(_)), r)) = hit(p, pt.0, pt.1) {
+                    if h != PHit::Brightness {
+                        p.audio.remember(volume);
+                    }
                     p.drag = Some(h);
                     unsafe {
                         SetCapture(p.win.hwnd);
@@ -2476,7 +2499,40 @@ impl TopBar {
                             }
                         }
                     }
+                    Some(PHit::Input(i)) => {
+                        if let Some(o) = p.audio.inputs.get(i as usize) {
+                            if !o.default {
+                                let ok = vitral_system::audio::set_default(&o.id);
+                                log::info!("som: entrada trocada para {} ({})", o.name, if ok { "ok" } else { "falhou" });
+                            }
+                        }
+                        p.audio.loaded = None;
+                    }
+                    Some(PHit::Profile(i)) => {
+                        let i = i as usize;
+                        match p.audio.profiles.get(i).cloned().flatten() {
+                            Some(snap) => {
+                                p.audio.remember(volume);
+                                snap.apply(volume);
+                                log::info!("som: perfil {} aplicado", i + 1);
+                            }
+                            None => {
+                                p.audio.profiles[i] = Some(crate::audioprof::Snap::now(volume.and_then(|v| v.get())));
+                                crate::audioprof::save(&p.audio.profiles);
+                                log::info!("som: perfil {} guardado", i + 1);
+                            }
+                        }
+                        p.audio.loaded = None;
+                    }
+                    Some(PHit::AudioRestore) => {
+                        if let Some(snap) = p.audio.before.take() {
+                            snap.apply(volume);
+                            log::info!("som: volumes restaurados");
+                        }
+                        p.audio.loaded = None;
+                    }
                     Some(PHit::Output(i)) => {
+                        p.audio.remember(volume);
                         if let Some(o) = p.audio.outputs.get(i as usize) {
                             if !o.default {
                                 let ok = vitral_system::audio::set_default(&o.id);
@@ -2486,6 +2542,7 @@ impl TopBar {
                         p.audio.loaded = None;
                     }
                     Some(PHit::AppMute(i)) => {
+                        p.audio.remember(volume);
                         if let Some((a, _)) = p.audio.apps.get_mut(i as usize) {
                             a.muted = !a.muted;
                             vitral_system::audio::set_app(&a.key, None, Some(a.muted));
@@ -2673,9 +2730,39 @@ impl TopBar {
                 self.dirty = true;
                 (done, req)
             }
+            WM_RBUTTONUP => {
+                if let Some((PHit::Profile(i), _)) = hit(p, pt.0, pt.1) {
+                    let i = i as usize;
+                    p.audio.profiles[i] = Some(crate::audioprof::Snap::now(volume.and_then(|v| v.get())));
+                    crate::audioprof::save(&p.audio.profiles);
+                    log::info!("som: perfil {} guardado por cima", i + 1);
+                    p.dirty = true;
+                }
+                (done, req)
+            }
             WM_MOUSEWHEEL => {
                 let d = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                 match p.kind {
+                    PanelKind::Sound => {
+                        // Rodinha sobre um volume: sobe ou desce 2% por clique.
+                        let mut c = windows::Win32::Foundation::POINT::default();
+                        unsafe {
+                            let _ = GetCursorPos(&mut c);
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(p.win.hwnd, &mut c);
+                        }
+                        let (x, y) = (c.x as f32 / s, c.y as f32 / s);
+                        let cur = match hit(p, x, y) {
+                            Some((h @ PHit::AppVol(i), _)) => p.audio.apps.get(i as usize).map(|(a, _)| (h, a.volume)),
+                            Some((h @ PHit::Volume, _)) => volume.and_then(|v| v.get()).map(|(l, _)| (h, l)),
+                            _ => None,
+                        };
+                        if let Some((h, level)) = cur {
+                            p.audio.remember(volume);
+                            let v = (((level * 50.0).round() + d) / 50.0).clamp(0.0, 1.0);
+                            apply_slider(h, v, volume, self.hmon, &mut self.brightness, p);
+                            p.dirty = true;
+                        }
+                    }
                     PanelKind::Calendar if !p.setup => {
                         p.month += if d > 0.0 { -1 } else { 1 };
                         p.dirty = true;
@@ -3416,6 +3503,32 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
         }
         y += 6.0;
     }
+    if !a.inputs.is_empty() {
+        c.white(0.6);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Entrada", sr(c, rect(pad, y, 100.0, 14.0)));
+        y += 18.0;
+        for (i, o) in a.inputs.iter().enumerate() {
+            let r = rect(pad - 4.0, y, w + 8.0, 26.0);
+            let id = PHit::Input(i as u8);
+            if o.default {
+                c.white(0.14);
+                c.fill_round(sr(c, r), c.s(8.0));
+            } else if hover == Some(id) {
+                c.white(0.08);
+                c.fill_round(sr(c, r), c.s(8.0));
+            }
+            c.white(if o.default { 0.95 } else { 0.6 });
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E720}", sr(c, rect(pad, y, 24.0, 26.0)));
+            text::draw(c.d2d, &c.fonts.body, c.brush, &o.full, sr(c, rect(pad + 30.0, y + 2.0, w - 56.0, 22.0)));
+            if o.default {
+                c.color(0.35, 0.85, 0.45, 1.0);
+                text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CHECK, sr(c, rect(pad + w - 24.0, y, 24.0, 26.0)));
+            }
+            hits.push((id, r));
+            y += 28.0;
+        }
+        y += 6.0;
+    }
     if !a.apps.is_empty() {
         c.white(0.6);
         text::draw(c.d2d, &c.fonts.small, c.brush, "Volume por app", sr(c, rect(pad, y, 160.0, 14.0)));
@@ -3441,10 +3554,27 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
         }
         y += 4.0;
     }
-    let lw = (w - 8.0) * 0.5;
-    for (k, (id, label)) in [(PHit::Mixer, "Mixer do Windows"), (PHit::SoundSettings, "Configurações de som")].into_iter().enumerate() {
+    // Perfis: clique aplica (vazio: guarda o som de agora); botão direito guarda por cima.
+    c.white(0.6);
+    text::draw(c.d2d, &c.fonts.small, c.brush, "Perfis · botão direito guarda o som de agora", sr(c, rect(pad, y, w, 14.0)));
+    y += 18.0;
+    let pw3 = (w - 16.0) / 3.0;
+    for (k, slot) in a.profiles.iter().enumerate() {
+        let r = rect(pad + k as f32 * (pw3 + 8.0), y, pw3, 30.0);
+        let id = PHit::Profile(k as u8);
+        let label = match slot {
+            Some(s) if !s.label.is_empty() => format!("{} · {}", k + 1, s.label),
+            Some(_) => format!("{} {}", vitral_core::i18n::tr("Perfil"), k + 1),
+            None => format!("+ {} {}", vitral_core::i18n::tr("Guardar"), k + 1),
+        };
+        link(c, r, hover == Some(id), &label);
+        hits.push((id, r));
+    }
+    y += 38.0;
+    let lw = (w - 16.0) / 3.0;
+    for (k, (id, label)) in [(PHit::Mixer, "Mixer do Windows"), (PHit::SoundSettings, "Configurações de som"), (PHit::AudioRestore, "Restaurar")].into_iter().enumerate() {
         let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
-        link(c, r, hover == Some(id), label);
+        link(c, r, hover == Some(id) || (id == PHit::AudioRestore && a.before.is_some() && hover == Some(id)), label);
         hits.push((id, r));
     }
     y + 40.0

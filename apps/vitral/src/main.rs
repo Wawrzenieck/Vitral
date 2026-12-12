@@ -14,6 +14,7 @@ mod app;
 mod appearance;
 mod agents;
 mod appicon;
+mod audioprof;
 mod apps;
 mod autostart;
 mod browser;

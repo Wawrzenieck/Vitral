@@ -844,4 +844,7 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Volta ao normal", "Retour à la normale", "Torna normale", "Вернуть как было", "元に戻します"),
     ("Windows e apps", "Windows et applications", "Windows e app", "Windows и приложения", "Windows とアプリ"),
     ("Xangai", "Shanghai", "Shanghai", "Шанхай", "上海"),
+    ("Entrada", "Entrée", "Ingresso", "Вход", "入力"),
+    ("Perfil", "Profil", "Profilo", "Профиль", "プロファイル"),
+    ("Perfis · botão direito guarda o som de agora", "Profils · clic droit enregistre le son actuel", "Profili · clic destro salva l'audio attuale", "Профили · правый клик сохраняет текущий звук", "プロファイル · 右クリックで今の音を保存"),
 ];

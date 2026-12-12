@@ -9,7 +9,7 @@
 use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
-    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, EDataFlow, eCapture, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
@@ -53,16 +53,25 @@ fn device_id(dev: &IMMDevice) -> Option<String> {
 
 /// Saídas de som ligadas agora, com a padrão marcada.
 pub fn outputs() -> Vec<Output> {
+    endpoints(eRender)
+}
+
+/// Entradas de som (microfones) ligadas agora, com a padrão marcada.
+pub fn inputs() -> Vec<Output> {
+    endpoints(eCapture)
+}
+
+fn endpoints(flow: EDataFlow) -> Vec<Output> {
     let Some(en) = enumerator() else { return Vec::new() };
     let mut v = Vec::new();
     unsafe {
-        let def = en.GetDefaultAudioEndpoint(eRender, eMultimedia).ok().and_then(|d| device_id(&d));
-        let Ok(col) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return v };
+        let def = en.GetDefaultAudioEndpoint(flow, eMultimedia).ok().and_then(|d| device_id(&d));
+        let Ok(col) = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return v };
         let n = col.GetCount().unwrap_or(0);
         for i in 0..n {
             let Ok(dev) = col.Item(i) else { continue };
             let Some(id) = device_id(&dev) else { continue };
-            let full = crate::device::full_name(&dev).unwrap_or_else(|| "Saída de som".into());
+            let full = crate::device::full_name(&dev).unwrap_or_else(|| if flow == eCapture { "Microfone".into() } else { "Saída de som".into() });
             let name = crate::device::short_name(&full);
             v.push(Output { default: def.as_deref() == Some(id.as_str()), id, name, full });
         }
@@ -119,7 +128,7 @@ mod policy {
     }
 }
 
-/// Faz desta a saída padrão (para tudo: músicas, vídeos, chamadas).
+/// Faz desta a saída (ou entrada) padrão, para tudo: músicas, vídeos, chamadas.
 pub fn set_default(id: &str) -> bool {
     policy::set_default_impl(id)
 }

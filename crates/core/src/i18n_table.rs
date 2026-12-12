@@ -865,4 +865,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Volta ao normal", "Back to normal", "Vuelve a la normalidad", "恢复正常"),
     ("Windows e apps", "Windows and apps", "Windows y aplicaciones", "Windows 和应用"),
     ("Xangai", "Shanghai", "Shanghái", "上海"),
+    ("Entrada", "Input", "Entrada", "输入"),
+    ("Perfil", "Profile", "Perfil", "配置"),
+    ("Perfis · botão direito guarda o som de agora", "Profiles · right-click saves the current sound", "Perfiles · clic derecho guarda el sonido actual", "配置 · 右键保存当前声音"),
 ];
