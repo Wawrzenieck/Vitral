@@ -194,3 +194,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Inicie uma segunda conversão enquanto a primeira continua. Feche a roda. Ao terminar a mais nova, confirme que a ilha volta a mostrar a primeira se ela ainda estiver em andamento.
 - [ ] Repita com música tocando e com um temporizador ativo. O indicador de conversão deve caber na pílula compacta sem substituir essas atividades.
 - [ ] Feche a roda no momento em que uma conversão rápida termina. A ilha mostra o resultado e não volta a exibir uma atividade já encerrada.
+
+## Cancelamento de conversões de texto
+
+- [ ] Selecione vários arquivos de texto grandes, converta para RTF e clique em **Cancelar** no centro da roda. Repita ativando com Enter.
+- [ ] Confirme que os originais e resultados já concluídos continuam intactos. A conversão não deixa um arquivo de saída incompleto nem um temporário após cancelar.
+- [ ] Repita com RTF, DOCX ou ODT para TXT. Teste com um TXT de mesmo nome no destino. O arquivo existente deve permanecer intacto.
+- [ ] Pressione Esc durante a conversão. A roda fecha e a tarefa continua em segundo plano. Para áudio e vídeo, a roda mantém o andamento normal sem o botão **Cancelar**.

@@ -57,6 +57,7 @@ const R_CENTER: f32 = 70.0;
 pub struct Outcome {
     pub job: u64,
     pub result: Result<Vec<PathBuf>, &'static str>,
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,10 +80,11 @@ enum State {
         action: Action,
         progress: Arc<AtomicU32>,
         done: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
         started: Instant,
         last: u32,
     },
-    Done { files: Vec<PathBuf>, at: Instant },
+    Done { files: Vec<PathBuf>, at: Instant, cancelled: bool },
     Fail { message: &'static str },
 }
 
@@ -292,7 +294,7 @@ pub fn demo_end(ok: bool) {
         w.pinned = true;
         w.state = if ok {
             let out = w.files[0].with_extension("png");
-            State::Done { files: vec![out], at: Instant::now() + Duration::from_secs(3600) }
+            State::Done { files: vec![out], at: Instant::now() + Duration::from_secs(3600), cancelled: false }
         } else {
             State::Fail { message: "Não deu para abrir este PDF (protegido por senha ou danificado)." }
         };
@@ -376,7 +378,7 @@ pub fn finished(o: &Outcome) -> bool {
         if let State::Run { job, .. } = &w.state {
             if *job == o.job {
                 w.state = match &o.result {
-                    Ok(files) => State::Done { files: files.clone(), at: Instant::now() },
+                    Ok(files) => State::Done { files: files.clone(), at: Instant::now(), cancelled: o.cancelled },
                     Err(m) => State::Fail { message: m },
                 };
                 w.dirty = true;
@@ -596,6 +598,8 @@ impl Wheel {
 
                 let done = Arc::new(AtomicBool::new(false));
                 let done2 = done.clone();
+                let cancel = matches!(action, Action::TextToRtf | Action::ToText).then(|| Arc::new(AtomicBool::new(false)));
+                let worker_cancel = cancel.clone();
                 let last_sent_pct = AtomicU32::new(0);
                 let files = self.files.clone();
                 let office = self.caps.office.clone();
@@ -611,28 +615,34 @@ impl Wheel {
                             }
                         }
                     };
-                    let r = vitral_convert::run(action, &files, &office, &f);
-                    let result = match r {
-                        Ok(v) => {
-                            log::info!("conversor: pronto ({} arquivo(s) novo(s))", v.len());
-                            Ok(v)
+                    let r = if let Some(cancel) = worker_cancel {
+                        vitral_convert::run_text_batch(action, &files, &f, &cancel)
+                            .map(|batch| (batch.files, batch.cancelled))
+                    } else {
+                        let result = vitral_convert::run(action, &files, &office, &f);
+                        unsafe { windows::Win32::System::Com::CoUninitialize() };
+                        result.map(|paths| (paths, false))
+                    };
+                    let (result, cancelled) = match r {
+                        Ok((paths, cancelled)) => {
+                            log::info!("conversor: {} ({} arquivo(s) novo(s))", if cancelled { "cancelado" } else { "pronto" }, paths.len());
+                            (Ok(paths), cancelled)
                         }
                         Err(e) => {
                             log::warn!("conversor: {} ({})", e.message, e.detail);
-                            Err(e.message)
+                            (Err(e.message), false)
                         }
                     };
                     done2.store(true, Ordering::Release);
                     unsafe {
-                        windows::Win32::System::Com::CoUninitialize();
-                        let b = Box::into_raw(Box::new(Outcome { job, result }));
+                        let b = Box::into_raw(Box::new(Outcome { job, result, cancelled }));
                         if PostMessageW(Some(HWND(owner as *mut _)), WM_APP_CONV, WPARAM(DONE), LPARAM(b as isize)).is_err() {
                             drop(Box::from_raw(b));
                         }
                     }
                 });
                 self.state = match spawned {
-                    Ok(_) => State::Run { job, action, progress, done, started: Instant::now(), last: 0 },
+                    Ok(_) => State::Run { job, action, progress, done, cancel, started: Instant::now(), last: 0 },
                     Err(_) => State::Fail { message: "O Windows não conseguiu converter este arquivo." },
                 };
                 self.hover = None;
@@ -748,6 +758,10 @@ impl Wheel {
                         let (close, shelf) = self.pick(i);
                         (Some(LRESULT(0)), close, shelf)
                     }
+                    (State::Run { cancel: Some(cancel), .. }, Some(Hit::Center)) => {
+                        cancel.store(true, Ordering::Release);
+                        (Some(LRESULT(0)), false, None)
+                    }
                     (State::Done { files, .. }, Some(Hit::Center)) => {
                         if let Some(f) = files.first() {
                             reveal(f);
@@ -799,7 +813,12 @@ impl Wheel {
                             return (Some(LRESULT(0)), true, None);
                         }
                         State::Fail { .. } => return (Some(LRESULT(0)), true, None),
-                        State::Run { .. } => {}
+                        State::Run { cancel, .. } => {
+                            if let Some(cancel) = cancel {
+                                cancel.store(true, Ordering::Release);
+                                self.dirty = true;
+                            }
+                        }
                     },
                     k @ 0x31..=0x39 if self.choosing() => {
                         let i = (k - 0x31) as usize;
@@ -953,7 +972,7 @@ impl Wheel {
                         raw(c, &fm.small, &name, rect(left + 8.0 * s, cy + 18.0 * s, wbox - 16.0 * s, 18.0 * s));
                     }
                 }
-                State::Run { progress, started, action, .. } => {
+                State::Run { progress, started, action, cancel, .. } => {
                     let p = progress_value(progress.load(Ordering::Relaxed)) as f32 / 1000.0;
                     let ring = rc - 5.0 * s;
                     c.white(0.12);
@@ -978,18 +997,26 @@ impl Wheel {
                     let big = if p > 0.001 { format!("{}%", (p * 100.0).round() as u32) } else { format!("→ {}", action.label()) };
                     raw(c, &fm.badge, &big, rect(left, cy - 16.0 * s, wbox, 24.0 * s));
                     c.white(0.65);
-                    text::draw(c.d2d, &fm.small, c.brush, "Convertendo…", rect(left, cy + 10.0 * s, wbox, 18.0 * s));
+                    let status = match cancel {
+                        Some(flag) if flag.load(Ordering::Acquire) => "Cancelando…",
+                        Some(_) => "Cancelar",
+                        None => "Convertendo…",
+                    };
+                    text::draw(c.d2d, &fm.small, c.brush, status, rect(left, cy + 10.0 * s, wbox, 18.0 * s));
                 }
-                State::Done { files: out, .. } => {
+                State::Done { files: out, cancelled, .. } => {
                     c.accent(1.0);
-                    text::draw(c.d2d, &fm.icon_big, c.brush, "\u{E73E}", rect(left, cy - 46.0 * s, wbox, 36.0 * s));
+                    let icon = if *cancelled { "\u{E711}" } else { "\u{E73E}" };
+                    text::draw(c.d2d, &fm.icon_big, c.brush, icon, rect(left, cy - 46.0 * s, wbox, 36.0 * s));
                     c.white(1.0);
-                    text::draw(c.d2d, &fm.badge, c.brush, "Pronto", rect(left, cy - 8.0 * s, wbox, 24.0 * s));
+                    text::draw(c.d2d, &fm.badge, c.brush, if *cancelled { "Cancelado" } else { "Pronto" }, rect(left, cy - 8.0 * s, wbox, 24.0 * s));
                     c.white(0.65);
                     let name = out.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     raw(c, &fm.small, &name, rect(left + 8.0 * s, cy + 15.0 * s, wbox - 16.0 * s, 16.0 * s));
                     c.white(if center_hover { 0.95 } else { 0.5 });
-                    text::draw(c.d2d, &fm.small, c.brush, "Clique para mostrar", rect(left, cy + 31.0 * s, wbox, 16.0 * s));
+                    if !out.is_empty() {
+                        text::draw(c.d2d, &fm.small, c.brush, "Clique para mostrar", rect(left, cy + 31.0 * s, wbox, 16.0 * s));
+                    }
                 }
                 State::Fail { message } => {
                     c.color(1.0, 0.42, 0.38, 1.0);

@@ -15,6 +15,7 @@ mod text;
 use std::path::{Path, PathBuf};
 
 pub use office::Office;
+pub use text::{TextBatch, run_text_batch};
 pub use pdf::ocr_available;
 
 /// O que este PC tem além do básico (procurado uma vez, ao abrir a roda).
@@ -389,6 +390,9 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    if matches!(action, Action::TextToRtf | Action::ToText) {
+        return run_text_batch(action, paths, progress, &std::sync::atomic::AtomicBool::new(false)).map(|batch| batch.files);
+    }
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -412,10 +416,9 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
                     Action::Extract => archive::extract(src).map(|p| vec![p]),
                     Action::Repack(p) => archive::repack(src, p).map(|p| vec![p]),
                     Action::Media(m) => media::convert(src, m, prog).map(|p| vec![p]),
-                    Action::TextToRtf => text::to_rtf(src).map(|p| vec![p]),
-                    Action::ToText => text::to_text(src).map(|p| vec![p]),
+
                     Action::Office(d) => office.convert(src, d).map(|p| vec![p]),
-                    Action::ImagesToPdf | Action::Compress(_) => Ok(Vec::new()),
+                    Action::ImagesToPdf | Action::Compress(_) | Action::TextToRtf | Action::ToText => unreachable!(),
                 })?;
                 out.extend(r);
                 progress((i + 1) as f32 / n);

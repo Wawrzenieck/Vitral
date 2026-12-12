@@ -1,6 +1,12 @@
 //! Texto sem Office: TXT → RTF e RTF/DOCX/ODT → TXT.
 
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use windows::Win32::Storage::FileSystem::MoveFileW;
+use windows_core::HSTRING;
 
 use crate::{Error, Result};
 
@@ -250,14 +256,7 @@ fn unescape(s: &str) -> String {
     out
 }
 
-pub(crate) fn to_rtf(src: &Path) -> Result<PathBuf> {
-    let text = read_text(src)?;
-    let out = crate::free_path(&crate::parent(src), &crate::stem(src), Some("rtf"));
-    std::fs::write(&out, rtf_from(&text)).map_err(|e| Error::new("Não deu para gravar o arquivo nesta pasta.", e))?;
-    Ok(out)
-}
-
-pub(crate) fn to_text(src: &Path) -> Result<PathBuf> {
+fn extract_text(src: &Path) -> Result<String> {
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let text = match ext.as_str() {
         "rtf" => rtf_to_string(&read_text(src)?),
@@ -265,14 +264,145 @@ pub(crate) fn to_text(src: &Path) -> Result<PathBuf> {
         "odt" => xml_to_string(&String::from_utf8_lossy(&crate::archive::read_entry(src, "content.xml")?)),
         _ => return Err(Error::new("Este formato precisa do Word ou do LibreOffice.", ext)),
     };
-    let out = crate::free_path(&crate::parent(src), &crate::stem(src), Some("txt"));
-    write_utf8(&out, &text.replace('\n', "\r\n"))?;
-    Ok(out)
+    Ok(text)
+}
+
+pub struct TextBatch {
+    pub files: Vec<PathBuf>,
+    pub cancelled: bool,
+}
+
+/// Cancela entre arquivos ou antes de publicar o arquivo em gravação.
+/// Saídas já publicadas permanecem disponíveis.
+pub fn run_text_batch(
+    action: crate::Action,
+    paths: &[PathBuf],
+    progress: &(dyn Fn(f32) + Sync),
+    cancel: &AtomicBool,
+) -> Result<TextBatch> {
+    use crate::Action::{TextToRtf, ToText};
+    if !matches!(action, TextToRtf | ToText) {
+        return Err(Error::new("Este formato não oferece cancelamento.", format!("{action:?}")));
+    }
+    let mut files = Vec::new();
+    for (i, src) in paths.iter().enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(TextBatch { files, cancelled: true });
+        }
+        let (ext, bytes) = if action == TextToRtf {
+            ("rtf", rtf_from(&read_text(src)?).into_bytes())
+        } else {
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(extract_text(src)?.replace('\n', "\r\n").as_bytes());
+            ("txt", bytes)
+        };
+        let Some(out) = publish_text(src, ext, &bytes, cancel)? else {
+            return Ok(TextBatch { files, cancelled: true });
+        };
+        files.push(out);
+        progress((i + 1) as f32 / paths.len() as f32);
+    }
+    Ok(TextBatch { files, cancelled: false })
+}
+
+/// Desfaz apenas o temporário que esta conversão reservou com criação exclusiva.
+struct PendingFile(Option<PathBuf>);
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn publish_text(src: &Path, ext: &str, bytes: &[u8], cancel: &AtomicBool) -> Result<Option<PathBuf>> {
+    const WRITE_ERROR: &str = "Não deu para gravar o arquivo nesta pasta.";
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let parent = crate::parent(src);
+    let output_dir = if parent.as_os_str().is_empty() { Path::new(".") } else { &parent };
+    let dir = fs::canonicalize(output_dir).map_err(|e| Error::new(WRITE_ERROR, e))?;
+    let (mut temp, mut file) = loop {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".vitral-{}-{id}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => break (PendingFile(Some(path)), file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(Error::new(WRITE_ERROR, e)),
+        }
+    };
+    // Fecha o descritor antes de tentar remover ou mover o temporário no Windows.
+    let written = file.write_all(bytes);
+    drop(file);
+    written.map_err(|e| Error::new(WRITE_ERROR, e))?;
+    let stem = crate::stem(src);
+    for _ in 0..32 {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let out = crate::free_path(&dir, &stem, Some(ext));
+        let from = HSTRING::from(temp.0.as_ref().expect("temporário reservado").as_os_str());
+        let to = HSTRING::from(out.as_os_str());
+        match unsafe { MoveFileW(&from, &to) } {
+            Ok(()) => {
+                temp.0 = None;
+                return Ok(Some(parent.join(out.file_name().unwrap_or_default())));
+            }
+            Err(e) if out.exists() => {
+                // Outro conversor ou aplicativo ocupou o nome; procura outro.
+                if e.code() != windows::Win32::Foundation::ERROR_FILE_EXISTS.to_hresult() && e.code() != windows::Win32::Foundation::ERROR_ALREADY_EXISTS.to_hresult() {
+                    return Err(Error::new(WRITE_ERROR, e));
+                }
+            }
+            Err(e) => return Err(Error::new(WRITE_ERROR, e)),
+        }
+    }
+    Err(Error::new(WRITE_ERROR, "não foi encontrado um nome livre"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_between_files_preserves_published_outputs_and_originals() {
+        let dir = std::env::temp_dir().join(format!("vitral-text-cancel-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let first = dir.join("a.txt");
+        let second = dir.join("b.txt");
+        let reserved = dir.join("a.rtf");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        fs::write(&reserved, b"existing").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let batch = run_text_batch(crate::Action::TextToRtf, &[first.clone(), second.clone()], &|_| {
+            cancel.store(true, Ordering::Release);
+        }, &cancel).unwrap();
+        assert!(batch.cancelled);
+        assert_eq!(batch.files, [dir.join("a (2).rtf")]);
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(fs::read(&reserved).unwrap(), b"existing");
+        assert!(!dir.join("b.rtf").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+
+        for file in [first, second, reserved, batch.files[0].clone()] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn pre_cancelled_batch_leaves_both_paths_untouched() {
+        let input = PathBuf::from("vitral-cancelled-nonexistent.txt");
+        let cancel = AtomicBool::new(true);
+        let batch = run_text_batch(crate::Action::TextToRtf, &[input], &|_| panic!("cancelled job reported progress"), &cancel).unwrap();
+        assert!(batch.cancelled && batch.files.is_empty());
+    }
 
     #[test]
     fn rtf_round_trip_keeps_accents_and_symbols() {

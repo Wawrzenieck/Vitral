@@ -4287,6 +4287,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if !crate::convwheel::finished(&o) {
                             // A roda já fechou: avisa na ilha.
                             let text = match &o.result {
+                                Ok(_) if o.cancelled => vitral_core::i18n::tr("Cancelado").into_owned(),
                                 Ok(files) => {
                                     let name = files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                                     format!("{} {name}", vitral_core::i18n::tr("Pronto:"))

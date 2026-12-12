@@ -13,6 +13,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Trocar", "Change", "Cambiar", "更换"),
     ("Escolher", "Choose", "Elegir", "选择"),
     ("Cancelar", "Cancel", "Cancelar", "取消"),
+    ("Cancelado", "Cancelled", "Cancelado", "已取消"),
+    ("Cancelando…", "Cancelling…", "Cancelando…", "正在取消…"),
     ("Salvar", "Save", "Guardar", "保存"),
     ("Copiar", "Copy", "Copiar", "复制"),
     ("Fixar", "Pin", "Fijar", "固定"),

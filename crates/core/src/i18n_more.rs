@@ -12,6 +12,8 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Trocar", "Changer", "Cambia", "Сменить", "変更"),
     ("Escolher", "Choisir", "Scegli", "Выбрать", "選択"),
     ("Cancelar", "Annuler", "Annulla", "Отмена", "キャンセル"),
+    ("Cancelado", "Annulé", "Annullato", "Отменено", "キャンセル済み"),
+    ("Cancelando…", "Annulation…", "Annullamento…", "Отмена…", "キャンセルしています…"),
     ("Salvar", "Enregistrer", "Salva", "Сохранить", "保存"),
     ("Copiar", "Copier", "Copia", "Копировать", "コピー"),
     ("Fixar", "Épingler", "Fissa", "Закрепить", "ピン留め"),
