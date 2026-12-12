@@ -59,8 +59,9 @@ impl Ui {
 static ACTIVITY: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> u64 {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+    // O tempo de suspensão e hibernação não conta como tempo de travamento.
+    let awake_ticks = unsafe { windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTimePrecise() };
+    awake_ticks / 10_000 + 1
 }
 
 fn activity(since: u64, stage: Ui) -> u64 {
@@ -179,9 +180,9 @@ fn restart_now(stage: Ui, n: u32) {
 pub fn test_hang() {
     use std::sync::atomic::AtomicBool;
     static DONE: AtomicBool = AtomicBool::new(false);
-    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     // Espera uns segundos depois de abrir (a barra do Windows já escondida, a bandeja ligada).
-    let first = *FIRST.get_or_init(std::time::Instant::now);
+    let first = *FIRST.get_or_init(Instant::now);
     if first.elapsed() < Duration::from_secs(6) {
         return;
     }

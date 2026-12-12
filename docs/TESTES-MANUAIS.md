@@ -165,3 +165,5 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Mantenha um menu aberto por mais de 20 segundos. Feche o menu e confirme que a interface continua respondendo e que o processo não reiniciou.
 - [ ] Na sessão de testes, inicie uma instância limpa com `VITRAL_TESTE=interface`. Após a pausa induzida, confira em `vitral.log` a etapa registrada e o reinício. Deve ficar somente uma instância do Vitral.
 - [ ] Repita com a barra original substituída e confira que ela volta se o Vitral não retornar. Teste também Ctrl+Alt+Shift+F12 e verifique todas as telas.
+- [ ] Suspenda o computador por pelo menos 30 segundos com o Vitral ativo. Ao retornar, confira que o Vitral continua com o mesmo PID e que a suspensão não gerou aviso de travamento.
+- [ ] Em sessão de testes, deixe o vigia adotar o Vitral após um reinício. Induza um travamento na segunda instância antes da primeira sondagem bem-sucedida e confirme que o vigia reage à nova instância.

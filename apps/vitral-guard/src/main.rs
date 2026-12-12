@@ -114,14 +114,13 @@ fn main() {
         let restored_msg = RegisterWindowMessageW(w!("VitralBarraDevolvida"));
         let mut pid = pid.or_else(|| vitral_window(None).map(|(_, p)| p));
         log(&format!("vigia iniciado, acompanhando o processo {pid:?}"));
-        let mut hung_since: Option<Instant> = None;
         loop {
             let Some(p) = pid else { break };
             let Ok(proc) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, p) else {
                 give_back("o Vitral não está rodando", None);
                 break;
             };
-            let exited = wait_loop(proc, p, restored_msg, &mut hung_since);
+            let exited = wait_loop(proc, p, restored_msg);
             let _ = CloseHandle(proc);
             if !exited {
                 break;
@@ -144,7 +143,8 @@ fn main() {
 }
 
 /// Espera o processo. Devolve `true` se ele terminou, `false` se o vigia deve sair.
-unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32, hung_since: &mut Option<Instant>) -> bool {
+unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32) -> bool {
+    let mut was_hung = false;
     unsafe {
         loop {
             let r = MsgWaitForMultipleObjects(Some(&[proc]), false, 2000, QS_ALLINPUT);
@@ -177,11 +177,12 @@ unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32, hung_since: &mut 
             if taskbar::saved().is_some() {
                 if let Some((h, _)) = vitral_window(Some(pid)) {
                     if responds(h) {
-                        if hung_since.take().is_some() {
+                        if was_hung {
+                            was_hung = false;
                             log("o Vitral voltou a responder");
                         }
-                    } else if hung_since.is_none() {
-                        *hung_since = Some(Instant::now());
+                    } else if !was_hung {
+                        was_hung = true;
                         give_back("o Vitral parou de responder", Some(proc));
                     }
                 }
