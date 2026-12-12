@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    EnumWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
 };
 use windows_core::{BOOL, PWSTR, w};
 
@@ -159,7 +159,7 @@ pub fn hide() {
     }
     for h in tray_windows() {
         unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
+            let _ = ShowWindowAsync(h, SW_HIDE);
         }
     }
 }
@@ -169,7 +169,7 @@ pub fn rehide_windows() {
     for h in tray_windows() {
         unsafe {
             if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindow(h, SW_HIDE);
+                let _ = ShowWindowAsync(h, SW_HIDE);
             }
         }
     }
@@ -181,7 +181,7 @@ pub fn rehide_windows() {
 pub fn restore() -> bool {
     for h in tray_windows() {
         unsafe {
-            let _ = ShowWindow(h, SW_SHOWNA);
+            let _ = ShowWindowAsync(h, SW_SHOWNA);
         }
     }
     if let Some(s) = saved() {

@@ -691,23 +691,27 @@ fn main_loop() -> i32 {
                 Action::Render => {
                     watchdog::busy(watchdog::Ui::Drawing);
                     if app.want_island {
+                        watchdog::busy(watchdog::Ui::DrawIsland);
                         if let Some(g) = &app.gfx {
                             let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
                         }
                         app.frame();
                     }
                     if app.want_dock {
+                        watchdog::busy(watchdog::Ui::DrawDock);
                         if let Some(h) = app.dock.as_ref().and_then(|d| d.waitable()) {
                             let _ = WaitForSingleObjectEx(h, 100, true);
                         }
                         app.dock_frame();
                     }
                     if app.want_bar {
+                        watchdog::busy(watchdog::Ui::DrawBar);
                         if let Some(b) = &app.topbar {
                             let _ = WaitForSingleObjectEx(b.waitable(), 100, true);
                         }
                         app.bar_frame();
                     }
+                    watchdog::busy(watchdog::Ui::DrawPanels);
                     if app.launcher.as_ref().is_some_and(|l| l.dirty) {
                         app.launcher_frame();
                     }
@@ -3733,6 +3737,7 @@ unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bit
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.check_fullscreen();
+        watchdog::busy(watchdog::Ui::Foreground);
         a.raise();
         if let Some(d) = &mut a.dock {
             d.check_overlap();
@@ -3773,7 +3778,7 @@ unsafe extern "system" fn on_explorer_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND,
         let n = GetClassNameW(hwnd, &mut buf).max(0) as usize;
         let class = String::from_utf16_lossy(&buf[..n]);
         if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = ShowWindowAsync(hwnd, SW_HIDE);
         }
     }
 }
@@ -4062,6 +4067,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     TIMER_FULLSCREEN => {
                         a.check_fullscreen();
+                        watchdog::busy(watchdog::Ui::Timers);
                         if a.agents.prune(Instant::now()) {
                             a.agents_changed();
                         }
@@ -4076,6 +4082,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 a.on_bar_returned();
                             } else {
                                 // O Explorer às vezes mostra a barra sozinho: esconde de novo.
+                                watchdog::busy(watchdog::Ui::Taskbar);
                                 vitral_shell::taskbar::rehide_windows();
                                 a.ensure_guard();
                             }
@@ -4450,7 +4457,7 @@ fn switch_to(h: HWND) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         if SetForegroundWindow(h).as_bool() {
             return;
@@ -4462,7 +4469,7 @@ fn switch_to(h: HWND) {
         let seq = [k(VK_MENU, false), k(VIRTUAL_KEY(0xE8), false), k(VIRTUAL_KEY(0xE8), true), k(VK_MENU, true)];
         SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
         if !SetForegroundWindow(h).as_bool() {
-            let _ = ShowWindow(h, SW_SHOW);
+            let _ = ShowWindowAsync(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         }
     }

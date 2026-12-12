@@ -771,11 +771,11 @@ pub fn show_in_folder(target: &str) {
 pub fn activate(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         if !SetForegroundWindow(h).as_bool() {
             // Plano B: o Windows às vezes recusa; mostrar de novo costuma bastar.
-            let _ = ShowWindow(h, SW_SHOW);
+            let _ = ShowWindowAsync(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         }
     }
@@ -783,7 +783,7 @@ pub fn activate(h: HWND) {
 
 pub fn minimize(h: HWND) {
     unsafe {
-        let _ = ShowWindow(h, SW_MINIMIZE);
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
 }
 

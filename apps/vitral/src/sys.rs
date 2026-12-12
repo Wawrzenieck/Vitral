@@ -301,7 +301,7 @@ pub fn windows_volume_osd(show: bool) {
                 GetWindowThreadProcessId(w, Some(&mut pid));
                 let explorer = crate::apps::process_exe(pid).is_some_and(|e| e.to_lowercase().ends_with("\\explorer.exe"));
                 if explorer && GetWindowTextLengthW(w) == 0 {
-                    let _ = ShowWindow(w, if show { SW_RESTORE } else { SW_MINIMIZE });
+                    let _ = ShowWindowAsync(w, if show { SW_RESTORE } else { SW_MINIMIZE });
                 }
             }
             h = Some(w);

@@ -17,12 +17,19 @@ pub enum Ui {
     Fullscreen,
     Sound,
     Dock,
+    Foreground,
+    Timers,
+    Taskbar,
+    DrawIsland,
+    DrawDock,
+    DrawBar,
+    DrawPanels,
 }
 
 impl Ui {
     fn from_u8(v: u8) -> Self {
         use Ui::*;
-        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock].get(v as usize).copied().unwrap_or(Messages)
+        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock, Foreground, Timers, Taskbar, DrawIsland, DrawDock, DrawBar, DrawPanels].get(v as usize).copied().unwrap_or(Messages)
     }
 
     fn label(self) -> &'static str {
@@ -37,6 +44,13 @@ impl Ui {
             Ui::Fullscreen => "verificando tela cheia",
             Ui::Sound => "lendo o dispositivo de som",
             Ui::Dock => "atualizando o dock",
+            Ui::Foreground => "reagindo à troca de janela",
+            Ui::Timers => "tarefas periódicas",
+            Ui::Taskbar => "escondendo a barra do Windows",
+            Ui::DrawIsland => "desenhando a ilha",
+            Ui::DrawDock => "desenhando o dock",
+            Ui::DrawBar => "desenhando a barra",
+            Ui::DrawPanels => "desenhando painéis",
         }
     }
 }
@@ -90,7 +104,7 @@ pub fn start(restarts: u32) {
             }
             let stuck = clock().saturating_sub(since);
             if reported.is_none() && stuck > 4000 {
-                log::warn!("interface presa há mais de 4 s em \"{}\"", stage.label());
+                log::warn!("interface presa há mais de 4 s em \"{}\" ({})", stage.label(), context());
                 reported = Some((since, stage));
             }
             if stuck > RESTART_AFTER_MS && !gave_up {
@@ -103,6 +117,25 @@ pub fn start(restarts: u32) {
             }
         }
     });
+}
+
+/// O que pode estar segurando a interface: o programa da frente e se o Explorer responde.
+/// Só leituras que nunca esperam por outro programa.
+fn context() -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow};
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        let exe = crate::apps::process_exe(pid).map(|e| e.rsplit('\\').next().unwrap_or_default().to_string()).unwrap_or_else(|| "?".into());
+        let explorer = match vitral_shell::taskbar::tray_windows().first() {
+            Some(h) if IsHungAppWindow(*h).as_bool() => "Explorer sem responder",
+            Some(_) => "Explorer respondendo",
+            None => "barra do Explorer não encontrada",
+        };
+        let fg_hung = !fg.is_invalid() && IsHungAppWindow(fg).as_bool();
+        format!("janela da frente: {exe}{}; {explorer}", if fg_hung { " (sem responder)" } else { "" })
+    }
 }
 
 /// Abre uma ilha nova e encerra esta na hora (sem rodar a limpeza normal, que poderia

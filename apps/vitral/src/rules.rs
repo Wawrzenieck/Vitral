@@ -116,7 +116,7 @@ impl Rules {
         crate::tiling::place(h, rule.rect);
         if rule.maximized {
             unsafe {
-                let _ = ShowWindow(h, SW_MAXIMIZE);
+                let _ = ShowWindowAsync(h, SW_MAXIMIZE);
             }
         }
         log::info!("regra de janela aplicada: {}", rule.name);
