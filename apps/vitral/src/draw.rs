@@ -8,7 +8,7 @@ use vitral_media::MediaInfo;
 
 use vitral_glass::ShapeRect;
 
-use crate::island::{Island, Kind, Popup};
+use crate::island::{ConvProgress, Island, Kind, Popup};
 use crate::text::{self, Fonts, glyph};
 
 pub struct Ctx<'a> {
@@ -323,6 +323,29 @@ fn ring(c: &Ctx, cx: f32, cy: f32, r: f32, frac: f32, col: (f32, f32, f32)) {
 }
 
 pub const TIMER_COLOR: (f32, f32, f32) = (1.0, 0.62, 0.25);
+/// Arco estático usado quando a conversão não fornece porcentagem (sem animação/timer).
+const INDETERMINATE_ARC: f32 = 0.28;
+
+/// Rótulo localizado da pílula de conversão em segundo plano.
+pub fn conversion_label(conv: ConvProgress, active_count: usize) -> String {
+    format_conversion_label(&vitral_core::i18n::tr(conv.label), conv.verb, conv.permille, active_count)
+}
+
+fn format_conversion_label(base: &str, verb: bool, permille: u16, active_count: usize) -> String {
+    let head = if permille > 0 {
+        let pct = ((permille as u32 + 5) / 10).clamp(1, 100);
+        format!("{base} {pct}%")
+    } else if verb {
+        base.to_string()
+    } else {
+        format!("→ {base}")
+    };
+    if active_count > 1 {
+        format!("{head} +{}", active_count - 1)
+    } else {
+        head
+    }
+}
 
 /// Pílula do temporizador (sem música): anel + tempo que falta.
 fn compact_timer(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
@@ -339,6 +362,28 @@ fn compact_timer(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
     let tx = cx + r + c.s(10.0);
     let right = shape.x + shape.w - c.s(14.0) - island.indicators() as f32 * c.s(22.0);
     text::draw(c.d2d, &c.fonts.title, c.brush, &fmt_left(left), rect(tx, shape.y, right - tx, shape.h));
+    indicators(c, island, shape);
+}
+
+/// Pílula de conversão em segundo plano: anel de progresso (ou estático se indeterminado) + rótulo.
+fn compact_conversion(c: &Ctx, island: &Island, shape: ShapeRect) {
+    let Some(conv) = island.active_conversion() else {
+        indicators(c, island, shape);
+        return;
+    };
+    let cy = shape.y + shape.h * 0.5;
+    let r = c.s(9.0);
+    let cx = shape.x + c.s(12.0) + r;
+    let col = crate::appearance::accent();
+    let frac = if conv.permille > 0 { conv.permille as f32 / 1000.0 } else { INDETERMINATE_ARC };
+    ring(c, cx, cy, r, frac, col);
+    c.white(0.95);
+    let tx = cx + r + c.s(10.0);
+    let right = shape.x + shape.w - c.s(14.0) - island.indicators() as f32 * c.s(22.0);
+    if right > tx + c.s(8.0) {
+        let label = conversion_label(conv, island.conversion_count());
+        text::draw(c.d2d, &c.fonts.title, c.brush, &label, rect(tx, shape.y, right - tx, shape.h));
+    }
     indicators(c, island, shape);
 }
 
@@ -513,7 +558,9 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
     match (island.kind, media) {
         (Kind::Idle, _) => indicators(c, island, shape),
         (Kind::Compact, Some(m)) if island.compact_media() => compact(c, island, m, shape),
-        (Kind::Compact, _) => compact_timer(c, island, e, shape),
+        (Kind::Compact, _) if island.timer.is_some() => compact_timer(c, island, e, shape),
+        (Kind::Compact, _) if island.conversion_active() => compact_conversion(c, island, shape),
+        (Kind::Compact, _) => indicators(c, island, shape),
         (Kind::Popup, _) => {
             if let Some((p, _)) = &island.popup {
                 popup(c, p, shape);
@@ -549,6 +596,11 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
     }
     if island.timer.is_some() && island.has_media {
         put(glyph::TIMER, TIMER_COLOR);
+    }
+    if let Some(conv) = island.active_conversion().filter(|_| island.compact_media() || island.timer.is_some()) {
+        let r = c.s(6.5);
+        let frac = if conv.permille > 0 { conv.permille as f32 / 1000.0 } else { INDETERMINATE_ARC };
+        ring(c, x - size * 0.5, cy, r, frac, crate::appearance::accent());
     }
 }
 
@@ -700,5 +752,24 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
                 text::draw(c.d2d, &c.fonts.body, c.brush, msg, rect(mx, y0, right - mx, h));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_label_formats_known_indeterminate_and_multi_job_states() {
+        assert_eq!(format_conversion_label("MP4", false, 420, 1), "MP4 42%");
+        assert_eq!(format_conversion_label("ZIP", false, 0, 1), "→ ZIP");
+        assert_eq!(format_conversion_label("Extract", true, 0, 1), "Extract");
+        assert_eq!(format_conversion_label("MP4", false, 420, 3), "MP4 42% +2");
+        // Verifica que `conversion_label` passa pela tabela de tradução ativa.
+        let translated = vitral_core::i18n::tr("Extrair").into_owned();
+        assert_eq!(
+            conversion_label(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 }, 1),
+            translated
+        );
     }
 }

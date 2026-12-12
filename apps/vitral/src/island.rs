@@ -15,6 +15,7 @@ pub const WIN_H: f32 = 320.0;
 pub const AGENT_PAGE: usize = 4;
 /// Limita a fila para que uma rajada de notificações não ocupe a ilha por minutos.
 const MAX_PENDING_POPUPS: usize = 4;
+
 /// Distância do topo da tela até a ilha (DIP).
 pub const TOP: f32 = 8.0;
 
@@ -118,6 +119,28 @@ impl Popup {
     }
 }
 
+/// Conversão em andamento em segundo plano (após fechar a roda).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConvProgress {
+    pub job: u64,
+    /// Chave traduzível ("Extrair", "Reduzir", "Texto") ou formato alvo ("MP4", "PDF", "ZIP").
+    pub label: &'static str,
+    /// `true` quando `label` já é ação verbal; `false` para extensão/formato.
+    pub verb: bool,
+    /// 0 = progresso desconhecido (indicador estático); 1..=1000 = fração conhecida.
+    pub permille: u16,
+}
+
+impl ConvProgress {
+    pub fn percent(self) -> u32 {
+        if self.permille == 0 {
+            0
+        } else {
+            ((self.permille as u32 + 5) / 10).clamp(1, 100)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Pílula pequena, sem nada acontecendo.
@@ -173,6 +196,8 @@ pub struct Island {
     pub pinned: bool,
     /// Temporizador: (fim, duração total).
     pub timer: Option<(Instant, Duration)>,
+    /// Conversões ativas em segundo plano (ordenadas por `job`; a mais nova fica no topo).
+    conversions: Vec<ConvProgress>,
 }
 
 /// O que a ilha tem para mostrar (decide o tamanho de cada estado).
@@ -186,6 +211,8 @@ struct Content {
     slim: bool,
     /// O aviso atual é uma notificação (duas linhas, mais largo).
     notice: bool,
+    timer: bool,
+    conversion: bool,
 }
 
 fn size_of(kind: Kind, c: Content) -> (f32, f32) {
@@ -193,6 +220,7 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
     match kind {
         Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
+        Kind::Compact if !c.media && !c.timer && c.conversion => (156.0 + extra, 34.0),
         Kind::Compact if !c.media => (124.0 + extra, 34.0),
         Kind::Compact if c.lyrics => (320.0 + extra, 34.0),
         Kind::Compact => (230.0 + extra, 34.0),
@@ -238,6 +266,7 @@ impl Island {
             below_bar: false,
             pinned: false,
             timer: None,
+            conversions: Vec::new(),
         }
     }
 
@@ -250,6 +279,8 @@ impl Island {
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
             notice: matches!(self.popup, Some((Popup::Notice { .. }, _))),
+            timer: self.timer.is_some(),
+            conversion: self.conversion_active(),
         }
     }
 
@@ -258,9 +289,72 @@ impl Island {
         self.timer.map(|(end, _)| end.saturating_duration_since(now))
     }
 
-    /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música).
+    pub fn active_conversion(&self) -> Option<ConvProgress> {
+        self.conversions.last().copied()
+    }
+
+    pub fn conversion_count(&self) -> usize {
+        self.conversions.len()
+    }
+
+    pub fn conversion_active(&self) -> bool {
+        !self.conversions.is_empty()
+    }
+
+    /// Registra uma conversão em segundo plano sem deixar o progresso diminuir.
+    pub fn start_conversion(&mut self, mut c: ConvProgress) -> bool {
+        c.permille = c.permille.min(1000);
+        if c.job == 0 {
+            return false;
+        }
+        let is_top = self.active_conversion().is_some_and(|top| top.job == c.job);
+        if let Some(existing) = self.conversions.iter_mut().find(|x| x.job == c.job) {
+            if c.permille > existing.permille {
+                let old_pct = existing.percent();
+                existing.permille = c.permille;
+                return is_top && existing.percent() != old_pct;
+            }
+            return false;
+        }
+        let pos = self.conversions.partition_point(|x| x.job < c.job);
+        self.conversions.insert(pos, c);
+        true
+    }
+
+    /// Atualiza o progresso de uma conversão ativa em segundo plano (monotônico; ignora atrasados).
+    pub fn update_conversion(&mut self, job: u64, permille: u16) -> bool {
+        let permille = permille.min(1000);
+
+        let is_top = self.active_conversion().is_some_and(|top| top.job == job);
+        let Some(existing) = self.conversions.iter_mut().find(|x| x.job == job) else {
+            return false;
+        };
+        if permille <= existing.permille {
+            return false;
+        }
+        let old_pct = existing.percent();
+        existing.permille = permille;
+        is_top && existing.percent() != old_pct
+    }
+
+    /// Remove a conversão concluída. A ilha volta a mostrar o trabalho anterior, se houver.
+    pub fn finish_conversion(&mut self, job: u64) -> bool {
+        if job == 0 {
+            return false;
+        }
+
+        let before = self.conversions.len();
+        self.conversions.retain(|c| c.job != job);
+        self.conversions.len() != before
+    }
+
+    /// Ícones pequenos na pílula: câmera, microfone, agente, temporizador (com música) e conversão em paralelo.
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agents_active() as u32 + (self.timer.is_some() && self.has_media) as u32
+        self.camera as u32
+            + (self.mic || self.mic_muted) as u32
+            + self.agents_active() as u32
+            + (self.timer.is_some() && self.has_media) as u32
+            + (self.conversion_active() && (self.compact_media() || self.timer.is_some())) as u32
     }
 
     pub fn agents_active(&self) -> bool {
@@ -399,7 +493,7 @@ impl Island {
             Kind::Expanded
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
-        } else if self.timer.is_some() {
+        } else if self.timer.is_some() || self.conversion_active() {
             Kind::Compact
         } else {
             Kind::Idle
@@ -645,5 +739,75 @@ mod tests {
         }
         assert!(!i.is_animating());
         assert!((i.w.value - 320.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn background_conversion_shows_compact_without_idle_deadline() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        assert_eq!(i.kind, Kind::Idle);
+        assert_eq!(i.next_deadline(), None);
+
+        assert!(i.start_conversion(ConvProgress { job: 1, label: "MP4", verb: false, permille: 0 }));
+        assert!(i.update(t0));
+        assert_eq!(i.kind, Kind::Compact);
+        assert_eq!(i.next_deadline(), None);
+
+        assert!(i.update_conversion(1, 450));
+        assert_eq!(i.active_conversion().map(|c| c.percent()), Some(45));
+        assert!(!i.update_conversion(1, 450));
+        assert!(!i.update_conversion(1, 451));
+
+        assert!(i.finish_conversion(1));
+        assert!(i.update(t0));
+        assert_eq!(i.kind, Kind::Idle);
+        assert_eq!(i.next_deadline(), None);
+    }
+
+    #[test]
+    fn finished_or_regressed_conversion_events_are_ignored() {
+        let mut i = Island::new();
+        assert!(i.start_conversion(ConvProgress { job: 1, label: "PDF", verb: false, permille: 600 }));
+        // Regressão de progresso é ignorada.
+        assert!(!i.update_conversion(1, 400));
+        assert_eq!(i.active_conversion().map(|c| c.permille), Some(600));
+
+        // Job concluído não pode ressurgir por evento atrasado.
+        assert!(i.finish_conversion(1));
+
+        assert!(!i.update_conversion(1, 800));
+        assert_eq!(i.active_conversion(), None);
+
+        // Progresso órfão sem job iniciado não cria indicador.
+        assert!(!i.update_conversion(99, 500));
+        assert_eq!(i.active_conversion(), None);
+    }
+
+    #[test]
+    fn multiple_background_jobs_fall_back_to_previous_active_job() {
+        let mut i = Island::new();
+        let t0 = Instant::now();
+        assert!(i.start_conversion(ConvProgress { job: 1, label: "MP4", verb: false, permille: 200 }));
+        assert!(i.start_conversion(ConvProgress { job: 2, label: "Extrair", verb: true, permille: 0 }));
+        assert_eq!(i.conversion_count(), 2);
+        assert_eq!(i.active_conversion().map(|c| c.job), Some(2));
+
+        // Job 1 avança em silêncio atrás do job 2 (sem disparar redesenho do topo).
+        assert!(!i.update_conversion(1, 750));
+
+        // Quando o job mais novo termina, a ilha volta a exibir o job 1 com o progresso atual.
+        assert!(i.finish_conversion(2));
+        assert_eq!(i.conversion_count(), 1);
+        assert_eq!(i.active_conversion(), Some(ConvProgress { job: 1, label: "MP4", verb: false, permille: 750 }));
+
+        // Com mídia tocando, a conversão passa para o indicador lateral.
+        i.set_media(true, true, t0);
+        i.update(t0);
+        assert!(i.compact_media());
+        assert_eq!(i.indicators(), 1);
+
+        assert!(i.finish_conversion(1));
+        assert_eq!(i.indicators(), 0);
+        assert_eq!(i.active_conversion(), None);
     }
 }

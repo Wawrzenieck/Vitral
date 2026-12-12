@@ -4269,8 +4269,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let files = *Box::from_raw(lp.0 as *mut Vec<PathBuf>);
                         a.shelf_add(files);
                     }
+                    crate::convwheel::BACKGROUND if lp.0 != 0 => {
+                        let event = *Box::from_raw(lp.0 as *mut crate::convwheel::Background);
+                        if event.active().is_some_and(|info| a.island.start_conversion(info)) {
+                            a.dirty = true;
+                        }
+                    }
+                    crate::convwheel::PROGRESS => {
+                        let (job, permille) = crate::convwheel::unpack_progress(lp.0);
+                        if a.island.update_conversion(job, permille) {
+                            a.dirty = true;
+                        }
+                    }
                     crate::convwheel::DONE if lp.0 != 0 => {
                         let o = *Box::from_raw(lp.0 as *mut crate::convwheel::Outcome);
+                        let cleared = a.island.finish_conversion(o.job);
                         if !crate::convwheel::finished(&o) {
                             // A roda já fechou: avisa na ilha.
                             let text = match &o.result {
@@ -4281,6 +4294,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 Err(m) => vitral_core::i18n::tr(m).into_owned(),
                             };
                             a.island.show_popup(Popup::Agent { name: "Conversor".into(), working: false, text }, Instant::now());
+                            a.dirty = true;
+                        } else if cleared {
                             a.dirty = true;
                         }
                     }

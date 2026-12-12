@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -32,13 +32,20 @@ use crate::draw::{Ctx, rect};
 use crate::glasswin::{GlassWin, panel_params};
 use crate::text;
 
-/// Avisos para a janela principal. `wparam`: CLOSED, SHELF (lparam = Box<Vec<PathBuf>>) ou DONE (lparam = Box<Outcome>).
+/// Avisos para a janela principal. `wparam`: CLOSED, SHELF (`Box<Vec<PathBuf>>`), DONE (`Box<Outcome>`),
+/// BACKGROUND (`Box<Background>`) ou PROGRESS (`(job, permille)` empacotado no `lparam`).
 pub const WM_APP_CONV: u32 = WM_APP + 48;
 pub const CLOSED: usize = 0;
 pub const SHELF: usize = 1;
 pub const DONE: usize = 2;
+pub const BACKGROUND: usize = 3;
+pub const PROGRESS: usize = 4;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
 const TIMER: usize = 1;
+const PERMILLE_BITS: u32 = 11;
+// O mesmo atômico guarda a porcentagem e a ativação dos avisos na ilha.
+const IN_BACKGROUND: u32 = 1 << 31;
+const PERMILLE_MASK: u64 = (1 << PERMILLE_BITS) - 1;
 
 /// Diâmetro da roda e raios (pixels lógicos).
 const D: f32 = 344.0;
@@ -67,7 +74,14 @@ enum Hit {
 
 enum State {
     Choose,
-    Run { job: u64, action: Action, progress: Arc<AtomicU32>, started: Instant, last: u32 },
+    Run {
+        job: u64,
+        action: Action,
+        progress: Arc<AtomicU32>,
+        done: Arc<AtomicBool>,
+        started: Instant,
+        last: u32,
+    },
     Done { files: Vec<PathBuf>, at: Instant },
     Fail { message: &'static str },
 }
@@ -109,6 +123,56 @@ thread_local! {
     static OPEN: RefCell<Option<Wheel>> = const { RefCell::new(None) };
 }
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
+/// Empacota `(job, permille)` no `LPARAM` sem alocar na heap (0 = desconhecido, 1..=1000 = fração).
+pub fn pack_progress(job: u64, permille: u16) -> isize {
+    let p = permille.min(1000) as u64;
+    ((job << PERMILLE_BITS) | (p & PERMILLE_MASK)) as isize
+}
+
+pub fn unpack_progress(lp: isize) -> (u64, u16) {
+    let v = lp as u64;
+    (v >> PERMILLE_BITS, ((v & PERMILLE_MASK) as u16).min(1000))
+}
+
+pub struct Background {
+    info: crate::island::ConvProgress,
+    done: Arc<AtomicBool>,
+}
+
+impl Background {
+    pub fn active(self) -> Option<crate::island::ConvProgress> {
+        (!self.done.load(Ordering::Acquire)).then_some(self.info)
+    }
+}
+
+fn progress_value(word: u32) -> u32 {
+    word & !IN_BACKGROUND
+}
+
+/// Retorna true se os avisos já foram ativados. O fechamento da roda
+/// recupera o progresso anterior ao ponto de ativação no mesmo atômico.
+fn record_progress(progress: &AtomicU32, permille: u32) -> bool {
+    if progress.fetch_max(permille, Ordering::Relaxed) & IN_BACKGROUND == 0 {
+        return false;
+    }
+    progress.fetch_max(IN_BACKGROUND | permille, Ordering::Relaxed);
+    true
+}
+
+fn post_progress(owner: HWND, job: u64, permille: u32) {
+    unsafe {
+        let _ = PostMessageW(Some(owner), WM_APP_CONV, WPARAM(PROGRESS), LPARAM(pack_progress(job, permille as u16)));
+    }
+}
+
+fn progress_step(permille: u32) -> u32 {
+    if permille == 0 || permille >= 1000 { 0 } else { (permille / 10).max(1) }
+}
+
+fn action_is_verb(a: Action) -> bool {
+    matches!(a, Action::Extract | Action::Ocr | Action::Shrink)
+}
 
 fn fonts(dw: &IDWriteFactory, s: f32) -> windows_core::Result<Fmts> {
     let ui = w!("Segoe UI");
@@ -241,6 +305,28 @@ pub fn close() {
     if let Some(w) = &w {
         unsafe {
             let _ = KillTimer(Some(w.win.hwnd), TIMER);
+        }
+        if let State::Run { job, action, progress, done, .. } = &w.state {
+            if !done.load(Ordering::Acquire) {
+                let initial = progress_value(progress.load(Ordering::Relaxed)).min(999);
+                let info = crate::island::ConvProgress {
+                    job: *job,
+                    label: action.label(),
+                    verb: action_is_verb(*action),
+                    permille: initial as u16,
+                };
+                let b = Box::into_raw(Box::new(Background { info, done: done.clone() }));
+                unsafe {
+                    if PostMessageW(Some(w.owner), WM_APP_CONV, WPARAM(BACKGROUND), LPARAM(b as isize)).is_ok() {
+                        let latest = progress_value(progress.fetch_or(IN_BACKGROUND, Ordering::Relaxed)).min(999);
+                        if latest > initial {
+                            post_progress(w.owner, *job, latest);
+                        }
+                    } else {
+                        drop(Box::from_raw(b));
+                    }
+                }
+            }
         }
     }
     drop(w);
@@ -507,12 +593,24 @@ impl Wheel {
                 let job = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
                 let progress = Arc::new(AtomicU32::new(0));
                 let p2 = progress.clone();
+
+                let done = Arc::new(AtomicBool::new(false));
+                let done2 = done.clone();
+                let last_sent_pct = AtomicU32::new(0);
                 let files = self.files.clone();
                 let office = self.caps.office.clone();
                 let owner = self.owner.0 as isize;
                 log::info!("conversor: {:?} em {} arquivo(s)", action, files.len());
                 let spawned = std::thread::Builder::new().name("conversor".into()).spawn(move || {
-                    let f = move |x: f32| p2.store((x.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+                    let f = move |x: f32| {
+                        let permille = (x.clamp(0.0, 1.0) * 1000.0) as u32;
+                        if record_progress(&p2, permille) {
+                            let pct = progress_step(permille);
+                            if pct > 0 && last_sent_pct.fetch_max(pct, Ordering::Relaxed) < pct {
+                                post_progress(HWND(owner as *mut _), job, permille);
+                            }
+                        }
+                    };
                     let r = vitral_convert::run(action, &files, &office, &f);
                     let result = match r {
                         Ok(v) => {
@@ -524,6 +622,7 @@ impl Wheel {
                             Err(e.message)
                         }
                     };
+                    done2.store(true, Ordering::Release);
                     unsafe {
                         windows::Win32::System::Com::CoUninitialize();
                         let b = Box::into_raw(Box::new(Outcome { job, result }));
@@ -533,7 +632,7 @@ impl Wheel {
                     }
                 });
                 self.state = match spawned {
-                    Ok(_) => State::Run { job, action, progress, started: Instant::now(), last: 0 },
+                    Ok(_) => State::Run { job, action, progress, done, started: Instant::now(), last: 0 },
                     Err(_) => State::Fail { message: "O Windows não conseguiu converter este arquivo." },
                 };
                 self.hover = None;
@@ -560,7 +659,7 @@ impl Wheel {
                 let mut close = false;
                 match &mut self.state {
                     State::Run { progress, last, .. } => {
-                        let p = progress.load(Ordering::Relaxed);
+                        let p = progress_value(progress.load(Ordering::Relaxed));
                         // Sem porcentagem (compactar, Office): o anel gira; com ela, só quando muda.
                         if p != *last || p == 0 {
                             *last = p;
@@ -855,7 +954,7 @@ impl Wheel {
                     }
                 }
                 State::Run { progress, started, action, .. } => {
-                    let p = progress.load(Ordering::Relaxed) as f32 / 1000.0;
+                    let p = progress_value(progress.load(Ordering::Relaxed)) as f32 / 1000.0;
                     let ring = rc - 5.0 * s;
                     c.white(0.12);
                     let full = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: ring, radiusY: ring };
@@ -908,5 +1007,48 @@ impl Wheel {
         // Anima só a abertura; o resto redesenha quando algo muda.
         self.dirty = opening;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_and_unpack_progress_roundtrip() {
+        for (job, permille, want) in [(1, 0, 0), (42, 456, 456), (999_999, 1000, 1000), (7, 1500, 1000)] {
+            assert_eq!(unpack_progress(pack_progress(job, permille)), (job, want));
+        }
+    }
+
+    #[test]
+    fn background_activation_recovers_progress_between_snapshot_and_post() {
+        let progress = AtomicU32::new(0);
+        assert!(!record_progress(&progress, 100));
+        assert_eq!(progress_value(progress.load(Ordering::Relaxed)), 100);
+        assert!(!record_progress(&progress, 210));
+        assert_eq!(progress_value(progress.fetch_or(IN_BACKGROUND, Ordering::Relaxed)), 210);
+        assert!(record_progress(&progress, 330));
+        assert!(record_progress(&progress, 150));
+        assert_eq!(progress_value(progress.load(Ordering::Relaxed)), 330);
+    }
+
+    #[test]
+    fn completed_background_message_does_not_create_an_activity() {
+        let done = Arc::new(AtomicBool::new(false));
+        let info = crate::island::ConvProgress { job: 1, label: "PDF", verb: false, permille: 0 };
+        assert_eq!(Background { info, done: done.clone() }.active(), Some(info));
+        let queued = Background { info, done: done.clone() };
+        done.store(true, Ordering::Release);
+        assert_eq!(queued.active(), None);
+    }
+
+    #[test]
+    fn progress_step_skips_indeterminate_and_completion() {
+        assert_eq!(progress_step(0), 0);
+        assert_eq!(progress_step(1), 1);
+        assert_eq!(progress_step(450), 45);
+        assert_eq!(progress_step(999), 99);
+        assert_eq!(progress_step(1000), 0);
     }
 }

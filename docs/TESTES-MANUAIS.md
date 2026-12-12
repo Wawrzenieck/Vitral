@@ -187,3 +187,10 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Repita com as opções originais do Explorer de ocultar automaticamente ligadas e desligadas. Após sair do Vitral, confira que voltou ao valor original em todos os monitores.
 - [ ] Simule falha ao gravar reinicio.txt, falha ao iniciar a nova instância e falha na resposta do Explorer. Em cada situação, o Vitral reiniciado deve manter a barra do Explorer à mostra e nunca assumir a substituição sem confirmação da restauração.
 - [ ] Aperte Ctrl+Alt+Shift+F12 durante a troca de instância. A barra do Explorer deve continuar visível.
+
+## Conversão em segundo plano na ilha
+
+- [ ] Inicie uma conversão longa e feche a roda com Esc. A ilha mostra o formato e o progresso, ou um anel estático quando o conversor não informa porcentagem.
+- [ ] Inicie uma segunda conversão enquanto a primeira continua. Feche a roda. Ao terminar a mais nova, confirme que a ilha volta a mostrar a primeira se ela ainda estiver em andamento.
+- [ ] Repita com música tocando e com um temporizador ativo. O indicador de conversão deve caber na pílula compacta sem substituir essas atividades.
+- [ ] Feche a roda no momento em que uma conversão rápida termina. A ilha mostra o resultado e não volta a exibir uma atividade já encerrada.
