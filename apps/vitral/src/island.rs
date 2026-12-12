@@ -3,6 +3,7 @@
 //! A ilha muda de tamanho conforme o que tem para mostrar. O tamanho anima com
 //! molas e o conteúdo novo aparece com um esmaecimento curto.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use vitral_glass::ShapeRect;
@@ -12,6 +13,8 @@ use vitral_ui::Spring;
 pub const WIN_W: f32 = 560.0;
 pub const WIN_H: f32 = 320.0;
 pub const AGENT_PAGE: usize = 4;
+/// Limita a fila para que uma rajada de notificações não ocupe a ilha por minutos.
+const MAX_PENDING_POPUPS: usize = 4;
 /// Distância do topo da tela até a ilha (DIP).
 pub const TOP: f32 = 8.0;
 
@@ -93,6 +96,11 @@ pub enum Popup {
 }
 
 impl Popup {
+    /// Controles diretos e bateria fraca dão retorno sem esperar outros avisos.
+    fn immediate(&self) -> bool {
+        matches!(self, Self::Volume { .. } | Self::Brightness { .. } | Self::Mic { .. } | Self::Battery { low: true, .. })
+    }
+
     pub fn duration(&self) -> Duration {
         match self {
             Popup::Volume { .. } | Popup::Brightness { .. } => Duration::from_millis(1600),
@@ -130,6 +138,7 @@ pub struct Island {
     pub hovered: bool,
     hover_since: Option<Instant>,
     pub popup: Option<(Popup, Instant)>,
+    pending_popups: VecDeque<Popup>,
     /// Há mídia para mostrar e se ela está tocando.
     pub has_media: bool,
     /// A música atual tem letra sincronizada (a ilha aberta ganha uma linha a mais).
@@ -207,6 +216,7 @@ impl Island {
             hovered: false,
             hover_since: None,
             popup: None,
+            pending_popups: VecDeque::new(),
             has_media: false,
             has_lyrics: false,
             slim_idle: false,
@@ -286,9 +296,44 @@ impl Island {
         self.paused_at.is_some_and(|t| now.duration_since(t) < PAUSE_LINGER)
     }
 
-    pub fn show_popup(&mut self, p: Popup, now: Instant) {
-        let until = now + p.duration();
-        self.popup = Some((p, until));
+    pub fn show_popup(&mut self, popup: Popup, now: Instant) {
+        if popup.immediate() {
+            if let Some((previous, until)) = self.popup.take() {
+                if until > now && !previous.immediate() {
+                    self.pending_popups.truncate(MAX_PENDING_POPUPS - 1);
+                    self.pending_popups.push_front(previous);
+                }
+            }
+            self.set_popup(popup, now);
+            return;
+        }
+
+        self.advance_popup(now);
+        if self.popup.is_none() {
+            self.set_popup(popup, now);
+        } else {
+            if self.pending_popups.len() == MAX_PENDING_POPUPS {
+                self.pending_popups.pop_front();
+            }
+            self.pending_popups.push_back(popup);
+        }
+    }
+
+    fn set_popup(&mut self, popup: Popup, now: Instant) {
+        let until = now + popup.duration();
+        self.popup = Some((popup, until));
+    }
+
+    /// Um aviso da fila começa a contar quando chega à tela.
+    fn advance_popup(&mut self, now: Instant) -> bool {
+        if self.popup.as_ref().is_none_or(|(_, until)| now < *until) {
+            return false;
+        }
+        self.popup = None;
+        if let Some(next) = self.pending_popups.pop_front() {
+            self.set_popup(next, now);
+        }
+        true
     }
 
     pub fn set_hovered(&mut self, hovered: bool, now: Instant) {
@@ -363,11 +408,7 @@ impl Island {
 
     /// Avança a animação. Devolve `true` se algo mudou de alvo.
     pub fn update(&mut self, now: Instant) -> bool {
-        if let Some((_, until)) = &self.popup {
-            if now >= *until {
-                self.popup = None;
-            }
-        }
+        let popup_changed = self.advance_popup(now);
         if self.left_at.is_some_and(|t| now.duration_since(t) >= LEAVE_GRACE) {
             self.left_at = None;
             self.agents_panel = false;
@@ -381,7 +422,7 @@ impl Island {
             content.media = self.compact_media();
         }
         let (tw, th) = size_of(kind, content);
-        let changed = kind != self.kind || tw != self.w.target || th != self.h.target;
+        let changed = popup_changed || kind != self.kind || tw != self.w.target || th != self.h.target;
         if kind != self.kind {
             self.kind = kind;
             self.fade.value = 0.0;
@@ -461,6 +502,55 @@ mod tests {
         i.set_hovered(false, t0 + Duration::from_secs(1));
         i.update(t0 + Duration::from_secs(1) + LEAVE_GRACE);
         assert_eq!(i.kind, Kind::Idle);
+    }
+
+    #[test]
+    fn pending_popup_redraws_even_with_the_same_size() {
+        let mut island = Island::new();
+        let now = Instant::now();
+        let first = Popup::Reminder { text: "Primeiro".into() };
+        let second = Popup::Reminder { text: "Segundo".into() };
+        island.show_popup(first.clone(), now);
+        island.update(now);
+        island.show_popup(second.clone(), now);
+        assert_eq!(island.popup.as_ref().map(|(popup, _)| popup), Some(&first));
+
+        let promoted_at = now + first.duration();
+        assert!(island.update(promoted_at));
+        assert_eq!(island.popup, Some((second.clone(), promoted_at + second.duration())));
+    }
+
+    #[test]
+    fn volume_is_immediate_and_returns_to_the_interrupted_notice() {
+        let mut island = Island::new();
+        let now = Instant::now();
+        let reminder = Popup::Reminder { text: "Lembrete".into() };
+        let later = Popup::TimerDone { minutes: 2 };
+        let volume = Popup::Volume { level: 0.5, muted: false };
+        island.show_popup(reminder.clone(), now);
+        island.show_popup(later.clone(), now);
+        island.show_popup(volume.clone(), now);
+        assert_eq!(island.popup, Some((volume.clone(), now + volume.duration())));
+
+        let resumed_at = now + volume.duration();
+        island.update(resumed_at);
+        assert_eq!(island.popup, Some((reminder.clone(), resumed_at + reminder.duration())));
+        island.update(resumed_at + reminder.duration());
+        assert_eq!(island.popup.as_ref().map(|(popup, _)| popup), Some(&later));
+    }
+
+    #[test]
+    fn pending_notifications_keep_only_the_latest_when_the_queue_fills() {
+        let mut island = Island::new();
+        let now = Instant::now();
+        let first = Popup::TimerDone { minutes: 0 };
+        island.show_popup(first.clone(), now);
+        for minutes in 1..=MAX_PENDING_POPUPS as u32 + 1 {
+            island.show_popup(Popup::TimerDone { minutes }, now);
+        }
+        assert_eq!(island.pending_popups.len(), MAX_PENDING_POPUPS);
+        island.update(now + first.duration());
+        assert!(matches!(island.popup, Some((Popup::TimerDone { minutes: 2 }, _))));
     }
 
     #[test]

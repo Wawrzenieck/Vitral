@@ -174,3 +174,9 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Abra **Consumo**. Confira versão do Vitral e do Windows, RAM privada, CPU, tempo até o primeiro quadro e número de monitores.
 - [ ] Compare o relatório com o vidro ao vivo ligado e desligado. O modo de captura deve mudar para **Vidro estático** quando a captura estiver inativa.
 - [ ] Troque o idioma e confira os rótulos do relatório. A RAM privada aparece separada das estimativas por componente.
+
+## Fila de avisos da ilha
+
+- [ ] Dispare dois lembretes com poucos segundos de diferença. O segundo aparece ao terminar o primeiro, mesmo quando os avisos têm o mesmo tamanho.
+- [ ] Durante um lembrete, ajuste o volume duas vezes. O valor mais recente aparece imediatamente e o lembrete volta após o aviso de volume.
+- [ ] Dispare mais de quatro avisos enquanto um já está na tela. A ilha mantém até quatro pendentes e volta ao estado compacto ou ocioso quando terminarem.
