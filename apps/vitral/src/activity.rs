@@ -29,6 +29,26 @@ use vitral_core::i18n::tr;
 pub const WM_APP_TASKS: u32 = WM_APP + 54;
 pub const TASKS: usize = 0;
 pub const BATTERIES: usize = 1;
+/// Uma imagem terminou de baixar (`Box<PathBuf>`), para o Vitral Flow.
+pub const IMAGE: usize = 2;
+
+/// Extensões de imagem que contam como "baixar uma imagem".
+const IMAGES: [&str; 11] = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"];
+
+/// O que vigiar: janelas e baterias (atividades da ilha) e imagens novas (Flow).
+static WATCH_TASKS: AtomicBool = AtomicBool::new(true);
+static WATCH_IMAGES: AtomicBool = AtomicBool::new(false);
+
+/// Liga, desliga ou ajusta o vigia. Nada pedido: o thread para e libera tudo.
+pub fn configure(owner: HWND, tasks: bool, images: bool) {
+    WATCH_TASKS.store(tasks, Ordering::Release);
+    WATCH_IMAGES.store(images, Ordering::Release);
+    if tasks || images {
+        start(owner);
+    } else {
+        stop();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TaskKind {
@@ -53,6 +73,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn start(owner: HWND) {
     if RUNNING.swap(true, Ordering::AcqRel) {
+        // Ainda rodando (talvez saindo): fica.
+        STOP.store(false, Ordering::Release);
         return;
     }
     STOP.store(false, Ordering::Release);
@@ -89,21 +111,34 @@ fn run(owner: HWND) {
     let mut procs: HashMap<u32, bool> = HashMap::new();
     let mut batteries_at: Option<Instant> = None;
     let mut last_batteries: Vec<(String, u8)> = Vec::new();
+    // Imagens que já estavam lá não contam como "baixadas agora".
+    let mut known: std::collections::HashSet<PathBuf> = dl.as_deref().map(image_files).unwrap_or_default().into_iter().collect();
     log::info!("atividades da ilha: vigiando cópias, instaladores e downloads");
     while !STOP.load(Ordering::Acquire) {
-        let mut tasks = scan_windows(&mut procs);
+        let watch_tasks = WATCH_TASKS.load(Ordering::Acquire);
+        let mut tasks = if watch_tasks { scan_windows(&mut procs) } else { Vec::new() };
         if check_downloads {
             if let Some(d) = &dl {
-                let found = scan_downloads(d, &mut downloads, Instant::now(), SystemTime::now());
-                check_downloads = !found.is_empty();
-                tasks.extend(found);
+                if WATCH_IMAGES.load(Ordering::Acquire) {
+                    for p in new_images(d, &mut known, SystemTime::now()) {
+                        log::info!("flow: imagem baixada");
+                        post(owner, IMAGE, p);
+                    }
+                }
+                if watch_tasks {
+                    let found = scan_downloads(d, &mut downloads, Instant::now(), SystemTime::now());
+                    check_downloads = !found.is_empty();
+                    tasks.extend(found);
+                } else {
+                    check_downloads = false;
+                }
             }
         }
         if tasks != last {
             post(owner, TASKS, tasks.clone());
             last = tasks;
         }
-        if batteries_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(300)) {
+        if watch_tasks && batteries_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(300)) {
             batteries_at = Some(Instant::now());
             let b = vitral_system::device::batteries();
             if b != last_batteries {
@@ -298,6 +333,39 @@ pub fn download_name(file: &str) -> String {
     }
 }
 
+fn is_image(p: &Path) -> bool {
+    p.extension().is_some_and(|e| IMAGES.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+}
+
+fn image_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect()).unwrap_or_default()
+}
+
+/// Imagens novas na pasta (criadas há menos de 2 min), cada uma uma vez só.
+fn new_images(dir: &Path, known: &mut std::collections::HashSet<PathBuf>, wall: SystemTime) -> Vec<PathBuf> {
+    let now: Vec<PathBuf> = image_files(dir);
+    let mut out = Vec::new();
+    let mut pending: Vec<PathBuf> = Vec::new();
+    for p in &now {
+        if known.contains(p) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(p) else { continue };
+        // O Firefox cria o arquivo vazio e baixa num ".part" ao lado: espera terminar.
+        let busy = meta.len() == 0 || PARTIAL.iter().any(|x| p.with_file_name(format!("{}.{x}", p.file_name().unwrap_or_default().to_string_lossy())).exists());
+        if busy {
+            pending.push(p.clone());
+            continue;
+        }
+        let recent = meta.created().or_else(|_| meta.modified()).ok().and_then(|t| wall.duration_since(t).ok()).is_none_or(|d| d < Duration::from_secs(120));
+        if recent {
+            out.push(p.clone());
+        }
+    }
+    *known = now.into_iter().filter(|p| !pending.contains(p)).collect();
+    out
+}
+
 fn mb(bytes: u64) -> String {
     let m = bytes as f64 / 1_048_576.0;
     if m >= 1024.0 { format!("{:.1} GB", m / 1024.0) } else if m >= 10.0 { format!("{m:.0} MB") } else { format!("{m:.1} MB") }
@@ -377,6 +445,27 @@ mod tests {
         assert!(looks_like_installer("Instalação do 7-Zip"));
         assert!(looks_like_installer("msiexec.exe"));
         assert!(!looks_like_installer("Bloco de Notas"));
+    }
+
+    #[test]
+    fn new_images_fire_once_and_wait_for_partial_downloads() {
+        let dir = std::env::temp_dir().join(format!("vitral-flow-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("velha.png"), b"x").unwrap();
+        let mut known: std::collections::HashSet<PathBuf> = image_files(&dir).into_iter().collect();
+        let now = SystemTime::now();
+        assert!(new_images(&dir, &mut known, now).is_empty());
+        // Firefox: arquivo vazio + ".part" ao lado → ainda não.
+        std::fs::write(dir.join("foto.jpg"), b"").unwrap();
+        std::fs::write(dir.join("foto.jpg.part"), b"abc").unwrap();
+        std::fs::write(dir.join("nota.txt"), b"abc").unwrap();
+        assert!(new_images(&dir, &mut known, now).is_empty());
+        std::fs::remove_file(dir.join("foto.jpg.part")).unwrap();
+        std::fs::write(dir.join("foto.jpg"), b"abc").unwrap();
+        assert_eq!(new_images(&dir, &mut known, now), vec![dir.join("foto.jpg")]);
+        assert!(new_images(&dir, &mut known, now).is_empty(), "a mesma imagem não dispara de novo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -153,4 +153,5 @@ pub mod glyph {
     pub const KEYBOARD: &str = "\u{E765}";
     pub const USB: &str = "\u{E88E}";
     pub const CONVERT: &str = "\u{E8AB}";
+    pub const PICTURE: &str = "\u{E91B}";
 }

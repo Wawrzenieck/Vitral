@@ -102,6 +102,10 @@ pub enum Popup {
     Drive { letter: char, label: String, connected: bool },
     /// Bateria fraca num periférico (mouse, teclado, fone).
     LowBattery { name: String, percent: u8 },
+    /// Aviso de uma regra do Vitral Flow (clique abre o arquivo, se houver).
+    Flow { title: String, text: String, path: Option<std::path::PathBuf> },
+    /// Imagem baixada: botões Converter e Organizar.
+    Offer { path: std::path::PathBuf, name: String },
 }
 
 impl Popup {
@@ -127,6 +131,8 @@ impl Popup {
             Popup::Drive { connected: true, .. } => Duration::from_millis(5000),
             Popup::Drive { .. } => Duration::from_millis(2500),
             Popup::LowBattery { .. } => Duration::from_millis(6000),
+            Popup::Flow { .. } => Duration::from_millis(6000),
+            Popup::Offer { .. } => Duration::from_millis(9000),
         }
     }
 }
@@ -389,7 +395,7 @@ impl Island {
             agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
-            notice: matches!(self.popup, Some((Popup::Notice { .. }, _))),
+            notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. }, _))),
             primary: None,
             chip: false,
             rows: self.rows().len(),

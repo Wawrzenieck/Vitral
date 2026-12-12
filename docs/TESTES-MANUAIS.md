@@ -222,3 +222,18 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Conecte um pendrive. A ilha mostra o nome e a letra; clique para abrir a unidade. Ao remover, aparece "Removido".
 - [ ] Com um compromisso na agenda (link ICS) começando em até 15 minutos, a ilha mostra o título e "Em N min".
 - [ ] Com um fone ou mouse Bluetooth com 15% ou menos de bateria, aparece um aviso uma única vez (volta a avisar só depois de carregar).
+
+## Vitral Flow: automações (Quando → Se → Então)
+
+- [ ] Abra Preferências > Vitral Flow. Aparecem as 9 receitas prontas, todas desligadas.
+- [ ] Ligue a chave de "Abrir um jogo → Ativar o modo jogo + Silenciar notificações". Abra um jogo em tela cheia: nenhuma notificação aparece na ilha; ao sair do jogo, elas voltam.
+- [ ] Ligue "Conectar um fone ou caixa de som → Trocar a saída de áudio". Conecte o fone Bluetooth: o som passa para ele sozinho.
+- [ ] Ligue "Conectar um monitor → Restaurar a organização das janelas". Arrume as janelas com os 3 monitores, desconecte um, depois reconecte: em uns 3 segundos as janelas voltam ao lugar.
+- [ ] Clique numa receita (fora da chave) para abrir o editor. Troque o "Quando" para "Chegar a um horário" e escolha um horário daqui a 1 minuto. No horário, a ação acontece.
+- [ ] No editor, escolha "Emitir um aviso personalizado", escreva um texto e aperte Enter. "Testar agora" mostra o aviso na ilha com um som.
+- [ ] Ligue "Baixar uma imagem → Oferecer conversão e organização". Baixe uma foto no navegador: a ilha oferece "Converter" e "Organizar". "Organizar" move para Imagens\Baixadas\AAAA-MM.
+- [ ] Ligue "Terminar uma conversão → Mostrar o resultado na ilha". Converta um arquivo: a ilha mostra o arquivo pronto; clique para abrir a pasta.
+- [ ] Ligue "Iniciar uma reunião → Ativar o modo privacidade". Com a câmera ou o microfone em uso, as notificações aparecem sem o conteúdo e o que você copia não vai para o histórico.
+- [ ] Ligue "Bateria ficar baixa → Ativar a economia de recursos" (mude o nível para um valor acima da bateria atual para testar). Fora da tomada, o vidro fica fixo e o papel de parede animado para; ao ligar o carregador, tudo volta.
+- [ ] "Nova automação" cria uma regra; "Apagar automação" remove; "Restaurar as receitas prontas" traz de volta as que faltam.
+- [ ] Desligue a chave "Vitral Flow": nenhuma automação dispara.

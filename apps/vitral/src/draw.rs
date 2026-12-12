@@ -781,6 +781,15 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
 }
 
 
+/// Botões "Converter" e "Organizar" do aviso de imagem baixada.
+pub fn offer_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
+    let s = |v: f32| v * scale;
+    let (bw, bh, gap) = (s(92.0), s(28.0), s(6.0));
+    let right = shape.x + shape.w - s(16.0);
+    let y = shape.y + (shape.h - bh) * 0.5;
+    [rect(right - 2.0 * bw - gap, y, bw, bh), rect(right - bw, y, bw, bh)]
+}
+
 fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
     let pad = c.s(16.0);
     let icon_w = c.s(26.0);
@@ -942,6 +951,35 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
                 c.white(0.6);
                 text::draw(c.d2d, &c.fonts.body_right, c.brush, "Removido", rect(right - bw, y0, bw, h));
             }
+        }
+        Popup::Flow { title, text: msg, .. } => {
+            c.accent(1.0);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BOLT, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let right = shape.x + shape.w - pad;
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            let (ly, lh) = if msg.is_empty() { (y0, h) } else { (top, line) };
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, title, rect(tx, ly, right - tx, lh));
+            if !msg.is_empty() {
+                c.white(0.75);
+                text::draw(c.d2d, &c.fonts.body, c.brush, msg, rect(tx, top + line, right - tx, line));
+            }
+        }
+        Popup::Offer { name, .. } => {
+            c.color(0.55, 0.78, 1.0, 0.95);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::PICTURE, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let [conv, org] = offer_buttons(shape, c.scale);
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, "Imagem baixada", rect(tx, top, conv.left - tx - c.s(6.0), line));
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.body, c.brush, name, rect(tx, top + line, conv.left - tx - c.s(6.0), line));
+            pill_button(c, conv, "Converter");
+            pill_button(c, org, "Organizar");
         }
         Popup::LowBattery { name, percent } => {
             let col = (1.0, 0.42, 0.38);

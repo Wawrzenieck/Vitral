@@ -5,7 +5,7 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation,
 };
 use windows::Win32::Media::Audio::{
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
     IMMNotificationClient_Impl, MMDeviceEnumerator, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
@@ -13,6 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows_core::{PCWSTR, implement};
 
 use crate::{WM_APP_AUDIO_DEVICE, WM_APP_VOLUME};
+
+/// `wparam` de [`WM_APP_AUDIO_DEVICE`] quando um aparelho ficou disponível; `lparam` = `Box<String>` com o id.
+pub const DEVICE_ARRIVED: usize = 1;
 
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeCallback {
@@ -42,7 +45,17 @@ struct DeviceCallback {
 }
 
 impl IMMNotificationClient_Impl for DeviceCallback_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows_core::Result<()> {
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> windows_core::Result<()> {
+        // Aparelho de som ficou disponível (fone conectado…): avisa com o id (o app libera a caixa).
+        if state == DEVICE_STATE_ACTIVE && !id.is_null() {
+            let id = unsafe { id.to_string() }.unwrap_or_default();
+            let b = Box::into_raw(Box::new(id));
+            unsafe {
+                if PostMessageW(Some(HWND(self.hwnd as *mut _)), WM_APP_AUDIO_DEVICE, WPARAM(DEVICE_ARRIVED), LPARAM(b as isize)).is_err() {
+                    drop(Box::from_raw(b));
+                }
+            }
+        }
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> windows_core::Result<()> {

@@ -54,6 +54,9 @@ use crate::options::Options;
 use crate::sys;
 use crate::text::Fonts;
 
+mod flowapp;
+use flowapp::Payload;
+
 pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
 
 const TIMER_FULLSCREEN: usize = 1;
@@ -262,6 +265,19 @@ pub struct App {
     last_audio_device: Option<(String, Instant)>,
     /// Atividades na ilha (cópias, instaladores, downloads, bateria de periféricos) ligadas.
     island_activities: bool,
+    /// Vitral Flow: regras, liga/desliga geral, efeitos valendo e a regra aberta no editor.
+    flow: crate::flow::Flow,
+    flow_on: bool,
+    flow_fx: crate::flow::Effects,
+    flow_editing: Option<usize>,
+    flow_game: bool,
+    flow_meeting: bool,
+    flow_monitors: usize,
+    flow_last_arrival: Option<(String, Instant)>,
+    /// Organização das janelas por conjunto de monitores (só com a ação "Restaurar janelas").
+    layouts: crate::layouts::Layouts,
+    layout_hold: Option<Instant>,
+    layout_saved: Option<Instant>,
     /// Estado conhecido de Caps Lock e Num Lock.
     locks: Option<(bool, bool)>,
     /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
@@ -482,6 +498,17 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             rule_pending: Vec::new(),
             last_audio_device: None,
             island_activities: false,
+            flow: crate::flow::Flow::load(),
+            flow_on: false,
+            flow_fx: Default::default(),
+            flow_editing: None,
+            flow_game: false,
+            flow_meeting: false,
+            flow_monitors: 0,
+            flow_last_arrival: None,
+            layouts: Default::default(),
+            layout_hold: None,
+            layout_saved: None,
             locks: None,
             battery_warned: Vec::new(),
             event_checked: None,
@@ -606,6 +633,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.sync_rules_hook();
             app.apply_converter();
             app.apply_island_activities();
+            app.flow_init();
         }
         app.island.priority = island::Priority::from_key(app.settings.get("ilha_prioridade"));
         // Aberto pelo botão direito do Explorer com o Vitral fechado: já mostra a roda.
@@ -777,7 +805,7 @@ impl App {
 
     /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
     fn glass_live(&self) -> bool {
-        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.hidden_fullscreen
+        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.flow_fx.eco && !self.hidden_fullscreen
     }
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
@@ -1232,10 +1260,11 @@ impl App {
             }
             self.set_visible_state();
         }
-        let want = fs && self.settings.get_bool("modo_jogo", true);
+        let want = (fs && self.settings.get_bool("modo_jogo", true)) || self.flow_fx.game;
         if want != self.game_mode {
             self.set_game_mode(want);
         }
+        self.flow_game(game);
         self.update_game_overlay();
     }
 
@@ -1296,6 +1325,8 @@ impl App {
             },
             _ => Mode::Windows,
         };
+        // Economia do Flow: papel de parede do Windows (sem vídeo nem Aurora).
+        let mode = if self.flow_fx.eco { Mode::Windows } else { mode };
         vitral_desktop::Config {
             mode,
             widgets: self.settings.get_bool("widgets_mesa", false),
@@ -1413,7 +1444,7 @@ impl App {
             return;
         }
         let n = unsafe { Box::from_raw(lp.0 as *mut crate::toasts::Notification) };
-        if self.toasts.is_none() || self.game_mode {
+        if self.toasts.is_none() || self.game_mode || self.flow_fx.quiet {
             return;
         }
         let key = format!("{}\n{}\n{}", n.app, n.title, n.body);
@@ -1423,7 +1454,14 @@ impl App {
         self.toast_last = Some((key, Instant::now()));
         let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
-        self.island.show_popup(Popup::Notice { app: cut(&n.app, 40), title: cut(&n.title, 80), body: cut(&n.body, 160) }, Instant::now());
+        let popup = if self.flow_fx.privacy {
+            // Modo privacidade: só quem mandou, sem o conteúdo.
+            let app = if n.app.is_empty() { vitral_core::i18n::tr("Nova notificação").into_owned() } else { cut(&n.app, 40) };
+            Popup::Notice { app: String::new(), title: app, body: String::new() }
+        } else {
+            Popup::Notice { app: cut(&n.app, 40), title: cut(&n.title, 80), body: cut(&n.body, 160) }
+        };
+        self.island.show_popup(popup, Instant::now());
         self.set_visible_state();
         self.dirty = true;
     }
@@ -2254,6 +2292,10 @@ impl App {
 
     /// Algo foi copiado: guarda no histórico; imagem depois de "recortar a tela" avisa na ilha.
     fn on_clipboard(&mut self) {
+        if self.flow_fx.privacy {
+            // Modo privacidade: nada vai para o histórico.
+            return;
+        }
         let Some(d) = &mut self.search else { return };
         if let Some(t) = crate::launcher::read_clipboard_text(self.hwnd) {
             d.history.push(&t);
@@ -2375,10 +2417,8 @@ impl App {
             return;
         }
         self.island_activities = on;
-        if on {
-            crate::activity::start(self.hwnd);
-        } else {
-            crate::activity::stop();
+        crate::activity::configure(self.hwnd, on, self.flow_wants_images());
+        if !on {
             self.island.tasks.clear();
             self.dirty = true;
         }
@@ -2852,12 +2892,16 @@ impl App {
         use crate::agents::State;
         let now = Instant::now();
         let state = State::parse(state, text);
-        if self.agents.update(name, project, session, state, now) {
+        let changed = self.agents.update(name, project, session, state, now);
+        if changed {
             log::info!("agente {name}: {}", state.label());
             let text = if text.is_empty() { state.label().to_string() } else { text.chars().take(200).collect() };
             self.island.show_popup(Popup::Agent { name: name.chars().take(90).collect(), working: state == State::Working, text }, now);
         }
         self.agents_changed();
+        if changed && state == State::Done {
+            self.flow_event(crate::flow::Trigger::Agent, Payload::Agent(name.chars().take(90).collect()));
+        }
     }
 
     /// Agente trabalhando: o PC não dorme sozinho (a tela pode apagar). Agente esquecido há 3 h sai.
@@ -3335,9 +3379,15 @@ impl App {
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
+            (Action::Flow, state(self.flow_on)),
+            (Action::FlowNew, "Criar"),
+            (Action::FlowRecipes, "Restaurar"),
         ].into_iter().map(|(action, value)| (action, value.to_string())).collect();
+        let (flow, flow_editor) = self.flow_rows();
         Snapshot {
             values,
+            flow,
+            flow_editor,
             scale: self.size_k,
             contrast: crate::appearance::high_contrast(),
             reduced: crate::appearance::reduced_motion(),
@@ -3473,6 +3523,10 @@ impl App {
         };
         if let Some(command) = command {
             self.on_command(command);
+            return;
+        }
+        if matches!(action, Flow | FlowNew | FlowRecipes) {
+            self.flow_action(action);
             return;
         }
         match action {
@@ -3853,6 +3907,7 @@ impl App {
         if ac {
             self.low_warned = 100;
         }
+        self.flow_battery();
         match old {
             Some((was_ac, _)) if was_ac != ac => {
                 log::info!("energia: {} ({pct}%)", if ac { "carregador ligado" } else { "na bateria" });
@@ -3993,6 +4048,7 @@ unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bit
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.check_fullscreen();
+        a.flow_windows_moved(Instant::now());
         watchdog::busy(watchdog::Ui::Foreground);
         a.raise();
         if let Some(d) = &mut a.dock {
@@ -4051,8 +4107,11 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, _: HWND, id_object:
 
 /// Uma janela terminou de mudar de lugar ou voltou do minimizado.
 unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-    if let Some(d) = app().and_then(|a| a.dock.as_mut()) {
-        d.check_overlap();
+    if let Some(a) = app() {
+        a.flow_windows_moved(Instant::now());
+        if let Some(d) = a.dock.as_mut() {
+            d.check_overlap();
+        }
     }
 }
 
@@ -4221,7 +4280,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_flow_popup(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {
@@ -4292,11 +4351,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
                     b.place(&g.gpu);
                 }
+                a.flow_display_changed();
+                LRESULT(0)
+            }
+            WM_TIMECHANGE => {
+                a.flow_clock_changed();
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {
                 if wp.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
                     a.on_power_change();
+                }
+                if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+                    a.flow_clock_changed();
                 }
                 if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
@@ -4375,6 +4442,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_CLOCK => a.dirty = true,
+                    flowapp::TIMER_FLOW_TIME | flowapp::TIMER_FLOW_FX | flowapp::TIMER_FLOW_LAYOUT => a.flow_timer(wp.0),
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
                     TIMER_GOOGLE => {
                         let _ = KillTimer(Some(hwnd), TIMER_GOOGLE);
@@ -4530,6 +4598,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     crate::convwheel::DONE if lp.0 != 0 => {
                         let o = *Box::from_raw(lp.0 as *mut crate::convwheel::Outcome);
                         let cleared = a.island.finish_conversion(o.job);
+                        if let (Ok(files), false) = (&o.result, o.cancelled) {
+                            if !files.is_empty() {
+                                a.flow_event(crate::flow::Trigger::Conversion, Payload::Files(files.clone()));
+                            }
+                        }
                         if !crate::convwheel::finished(&o) {
                             // A roda já fechou: avisa na ilha.
                             let text = match &o.result {
@@ -4556,8 +4629,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             crate::preferences::WM_APP_PREFERENCE => {
-                if wp.0 == crate::preferences::CLOSED {
+                if (crate::preferences::FLOW_RULE..crate::preferences::CLOSED).contains(&wp.0) {
+                    a.flow_pref(wp.0, lp);
+                } else if wp.0 == crate::preferences::CLOSED {
                     // Fechou pelo X ou Esc: devolve a memória de vídeo e esquece a área na captura.
+                    a.flow_prefs_closed();
                     if let Some(g) = &a.gfx {
                         g.gpu.trim();
                     }
@@ -4587,6 +4663,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 a.raise();
                 a.dirty = true;
+                LRESULT(0)
+            }
+            m if m == WM_APP_AUDIO_DEVICE && wp.0 == vitral_system::volume::DEVICE_ARRIVED => {
+                let id = *Box::from_raw(lp.0 as *mut String);
+                a.flow_audio_arrived(id);
                 LRESULT(0)
             }
             m if m == WM_APP_AUDIO_DEVICE => {
@@ -4622,6 +4703,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.island.mic = st.mic.is_some();
                     a.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
                     a.dirty = true;
+                    let meeting = a.island.camera || a.island.mic;
+                    a.flow_meeting(meeting);
                 }
                 LRESULT(0)
             }
@@ -4695,6 +4778,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if a.island_activities {
                             a.on_batteries(list);
                         }
+                    }
+                    crate::activity::IMAGE => {
+                        let path = *Box::from_raw(lp.0 as *mut PathBuf);
+                        a.flow_event(crate::flow::Trigger::Image, Payload::Image(path));
                     }
                     _ => {}
                 }

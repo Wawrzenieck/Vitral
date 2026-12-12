@@ -1,4 +1,4 @@
-﻿//! Configurações nativas, no mesmo vidro do resto do Vitral (janela de vidro + Direct2D).
+//! Configurações nativas, no mesmo vidro do resto do Vitral (janela de vidro + Direct2D).
 //! A janela manda comandos para o mesmo controlador dos menus (`WM_APP_PREFERENCE`).
 //! Teclado: setas escolhem, Enter/Espaço mudam, Tab troca entre a lista de páginas e as opções,
 //! Ctrl+Tab/PgUp/PgDn trocam de página, Esc fecha.
@@ -98,12 +98,45 @@ pub enum Action {
     Usage,
     Export,
     Import,
+    Flow,
+    FlowNew,
+    FlowRecipes,
+}
+
+/// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
+pub const FLOW_PAGE: usize = 7;
+/// `wparam` de `WM_APP_PREFERENCE` para o Flow: abrir a regra i, ligar/desligar a regra i,
+/// mexer no campo j do editor, e o texto do aviso (`lparam` = `Box<String>`).
+pub const FLOW_RULE: usize = 1000;
+pub const FLOW_SWITCH: usize = 2000;
+pub const FLOW_FIELD: usize = 3000;
+pub const FLOW_TEXT: usize = 3999;
+
+/// Uma linha montada pelo app (regra na lista ou campo do editor).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlowRow {
+    pub title: String,
+    pub hint: String,
+    /// "Ligado"/"Desligado" vira chave; outro texto vira etiqueta; vazio, só a seta.
+    pub value: String,
+    /// Caixa de texto (o valor é o texto atual).
+    pub text: bool,
+}
+
+/// Linha pronta para desenhar (fixa ou do Flow).
+struct RowView {
+    post: usize,
+    title: String,
+    hint: String,
+    value: String,
+    switch: Option<usize>,
+    text: bool,
 }
 
 struct Row(Action, &'static str, &'static str);
 struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 10] = [
+const PAGES: [Page; 11] = [
     Page(
         "Aparência",
         "Vidro Líquido, contraste e movimento.",
@@ -288,6 +321,15 @@ const PAGES: [Page; 10] = [
         ],
     ),
     Page(
+        "Vitral Flow",
+        "Automações sem programação: Quando → Se → Então.",
+        &[
+            Row(Action::Flow, "Vitral Flow", "Desligado, nenhuma automação fica esperando avisos."),
+            Row(Action::FlowNew, "Nova automação", "Escolha o Quando, o Se e até três ações."),
+            Row(Action::FlowRecipes, "Restaurar as receitas prontas", "Traz de volta os exemplos da lista, desligados."),
+        ],
+    ),
+    Page(
         "Celular",
         "Controle remoto e arquivos pelo Wi-Fi, sem instalar nada.",
         &[
@@ -345,6 +387,9 @@ impl Action {
 
 pub struct Snapshot {
     pub values: Vec<(Action, String)>,
+    /// Regras do Flow (lista) e, quando uma está aberta, os campos do editor.
+    pub flow: Vec<FlowRow>,
+    pub flow_editor: Option<Vec<FlowRow>>,
     pub scale: f32,
     pub contrast: bool,
     pub reduced: bool,
@@ -359,12 +404,16 @@ impl Snapshot {
 
 
 /// Ícone (Segoe MDL2) de cada página, na ordem de `PAGES`.
-const PAGE_ICONS: [&str; 10] = ["\u{E790}", "\u{E8D6}", "\u{E8A9}", "\u{E7C4}", "\u{E765}", "\u{E943}", "\u{E8EA}", "\u{E7F4}", "\u{E81E}", "\u{E713}"];
+const PAGE_ICONS: [&str; 11] = ["\u{E790}", "\u{E8D6}", "\u{E8A9}", "\u{E7C4}", "\u{E765}", "\u{E943}", "\u{E8EA}", "\u{E945}", "\u{E7F4}", "\u{E81E}", "\u{E713}"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     Tab(usize),
     Row(usize),
+    /// A chave de liga/desliga de uma regra do Flow.
+    Switch(usize),
+    /// A caixa de texto do editor do Flow.
+    Text,
     Close,
 }
 
@@ -391,6 +440,9 @@ struct Prefs {
     preview_from: f32,
     dirty: bool,
     tracking: bool,
+    /// Texto do aviso personalizado (editor do Flow) e se está sendo digitado.
+    edit: crate::textedit::TextEdit,
+    editing: bool,
 }
 
 thread_local! {
@@ -471,6 +523,8 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
         preview_from: 1.0,
         dirty: true,
         tracking: false,
+        edit: crate::textedit::TextEdit::new("Texto do aviso", false),
+        editing: false,
     };
     OPEN.with(|o| *o.borrow_mut() = Some(p));
     Ok(())
@@ -531,6 +585,19 @@ pub fn sync(snapshot: Snapshot) {
     with(|p| {
         let before = p.preview_size();
         let old = std::mem::replace(&mut p.snapshot, snapshot);
+        if old.flow_editor.is_some() != p.snapshot.flow_editor.is_some() {
+            // Abriu ou fechou o editor: começa do alto.
+            p.page = FLOW_PAGE;
+            p.row = 0;
+            p.scroll = 0.0;
+            p.editing = false;
+        }
+        if !p.editing {
+            let text = p.snapshot.flow_editor.as_ref().and_then(|e| e.iter().find(|r| r.text)).map(|r| r.value.clone());
+            if let Some(text) = text {
+                p.edit.set(&text);
+            }
+        }
         let new = &p.snapshot;
         if !new.reduced && (old.scale != new.scale || old.notch != new.notch || old.reduced) {
             p.preview_from = if old.reduced { before * 0.88 } else { before };
@@ -605,8 +672,52 @@ impl Prefs {
         self.win.scale
     }
 
-    fn rows(&self) -> &'static [Row] {
-        PAGES[self.page].2
+    fn rows(&self) -> Vec<RowView> {
+        let editor = self.snapshot.flow_editor.as_ref().filter(|_| self.page == FLOW_PAGE);
+        if let Some(ed) = editor {
+            return ed
+                .iter()
+                .enumerate()
+                .map(|(j, r)| RowView { post: FLOW_FIELD + j, title: r.title.clone(), hint: r.hint.clone(), value: r.value.clone(), switch: None, text: r.text })
+                .collect();
+        }
+        let mut v: Vec<RowView> = PAGES[self.page]
+            .2
+            .iter()
+            .map(|r| RowView { post: r.0.id(), title: r.1.to_string(), hint: r.2.to_string(), value: self.snapshot.text(r.0).to_string(), switch: None, text: false })
+            .collect();
+        if self.page == FLOW_PAGE {
+            v.extend(self.snapshot.flow.iter().enumerate().map(|(i, r)| RowView {
+                post: FLOW_RULE + i,
+                title: r.title.clone(),
+                hint: r.hint.clone(),
+                value: r.value.clone(),
+                switch: Some(FLOW_SWITCH + i),
+                text: false,
+            }));
+        }
+        v
+    }
+
+    fn post(&self, id: usize, lp: isize) {
+        unsafe {
+            let _ = PostMessageW(Some(self.owner), WM_APP_PREFERENCE, WPARAM(id), LPARAM(lp));
+        }
+    }
+
+    /// Termina de digitar o aviso: manda o texto ao app.
+    fn commit_text(&mut self) {
+        if !self.editing {
+            return;
+        }
+        self.editing = false;
+        let b = Box::into_raw(Box::new(self.edit.text.clone()));
+        unsafe {
+            if PostMessageW(Some(self.owner), WM_APP_PREFERENCE, WPARAM(FLOW_TEXT), LPARAM(b as isize)).is_err() {
+                drop(Box::from_raw(b));
+            }
+        }
+        self.dirty = true;
     }
 
     fn has_preview(&self) -> bool {
@@ -664,8 +775,10 @@ impl Prefs {
     fn activate(&mut self, row: usize) {
         if let Some(r) = self.rows().get(row) {
             self.row = row;
-            unsafe {
-                let _ = PostMessageW(Some(self.owner), WM_APP_PREFERENCE, WPARAM(r.0.id()), LPARAM(0));
+            if r.text {
+                self.editing = true;
+            } else {
+                self.post(r.post, 0);
             }
             self.dirty = true;
         }
@@ -747,6 +860,9 @@ impl Prefs {
             WM_LBUTTONDOWN => {
                 let (x, y) = pt();
                 self.press = self.hit(x, y);
+                if self.press != Some(Hit::Text) {
+                    self.commit_text();
+                }
                 self.keys = false;
                 self.dirty = true;
                 (Some(LRESULT(0)), false)
@@ -769,6 +885,17 @@ impl Prefs {
                         self.in_tabs = false;
                         self.activate(i);
                     }
+                    Some(Hit::Switch(i)) => {
+                        self.in_tabs = false;
+                        self.row = i;
+                        if let Some(id) = self.rows().get(i).and_then(|r| r.switch) {
+                            self.post(id, 0);
+                        }
+                    }
+                    Some(Hit::Text) => {
+                        self.in_tabs = false;
+                        self.editing = true;
+                    }
                     None => {}
                 }
                 (Some(LRESULT(0)), false)
@@ -777,6 +904,24 @@ impl Prefs {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                 let v = self.scroll - delta * 64.0;
                 self.set_scroll(v);
+                (Some(LRESULT(0)), false)
+            }
+            WM_KEYDOWN if self.editing => {
+                self.dirty = true;
+                match wp.0 {
+                    0x0D | 0x1B => self.commit_text(),
+                    vk => {
+                        let _ = self.edit.key(vk as u16, self.win.hwnd);
+                    }
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_CHAR if self.editing => {
+                if let Some(ch) = char::from_u32(wp.0 as u32) {
+                    if self.edit.char(ch) {
+                        self.dirty = true;
+                    }
+                }
                 (Some(LRESULT(0)), false)
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -850,8 +995,13 @@ impl Prefs {
         let active = unsafe { GetForegroundWindow() } == self.win.hwnd;
         let cursor = self.mouse;
         let snapshot = &self.snapshot;
+        let rows = self.rows();
+        let editing = self.editing;
+        let edit = &mut self.edit;
         let (h1, brand, dwrite) = (&self.h1, &self.brand, &self.dwrite);
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
+        // Chaves das regras: por cima das linhas (o clique na chave não abre o editor).
+        let mut switches: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         let draw = |c: &Ctx| {
             let d2d = c.d2d;
             let stroke = |r: D2D_RECT_F, radius: f32, width: f32| unsafe {
@@ -946,7 +1096,7 @@ impl Prefs {
             let view = rect(CX * s - 4.0 * s, ROWS_TOP * s - 6.0 * s, right - CX * s + 8.0 * s, hp - ROWS_TOP * s - 12.0 * s);
             unsafe { d2d.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
             let mut y = ROWS_TOP * s - scroll * s;
-            for (i, row) in page.2.iter().enumerate() {
+            for (i, row) in rows.iter().enumerate() {
                 let r = rect(CX * s, y, right - CX * s, ROW_H * s);
                 y += (ROW_H + ROW_GAP) * s;
                 if r.bottom < view.top || r.top > view.bottom {
@@ -961,12 +1111,25 @@ impl Prefs {
                     c.accent(0.95);
                     stroke(r, 16.0 * s, 2.0 * s);
                 }
-                let value = snapshot.text(row.0);
-                // Valor à direita: chave (liga/desliga) ou etiqueta com seta.
-                let ctrl_w = match toggle_of(value) {
+                let value = row.value.as_str();
+                // Valor à direita: caixa de texto, chave (liga/desliga) ou etiqueta com seta.
+                let toggle = if row.text { None } else { toggle_of(value) };
+                let ctrl_w = match toggle {
+                    _ if row.text => {
+                        let fw = (300.0 * s).min((r.right - r.left) * 0.55);
+                        let fr = rect(r.right - 16.0 * s - fw, r.top + 13.0 * s, fw, ROW_H * s - 26.0 * s);
+                        edit.draw(c, dwrite, &c.fonts.body, fr, editing && active, hover == Some(Hit::Text));
+                        if fr.bottom > view.top && fr.top < view.bottom {
+                            hits.push((Hit::Text, fr));
+                        }
+                        fw + 16.0 * s
+                    }
                     Some(on) => {
                         let (tw, th) = (44.0 * s, 24.0 * s);
                         let t = rect(r.right - 18.0 * s - tw, (r.top + r.bottom - th) * 0.5, tw, th);
+                        if row.switch.is_some() && t.bottom > view.top && t.top < view.bottom {
+                            switches.push((Hit::Switch(i), rect(t.left - 8.0 * s, t.top - 8.0 * s, tw + 16.0 * s, th + 16.0 * s)));
+                        }
                         if on {
                             c.accent(0.95);
                             c.fill_round(t, th * 0.5);
@@ -1001,9 +1164,9 @@ impl Prefs {
                 };
                 let tw = r.right - r.left - 36.0 * s - ctrl_w;
                 c.white(0.96);
-                text::draw(d2d, &c.fonts.title, c.brush, row.1, rect(r.left + 18.0 * s, r.top + 9.0 * s, tw, 22.0 * s));
+                text::draw(d2d, &c.fonts.title, c.brush, &row.title, rect(r.left + 18.0 * s, r.top + 9.0 * s, tw, 22.0 * s));
                 c.white(0.56);
-                text::draw(d2d, &c.fonts.small, c.brush, row.2, rect(r.left + 18.0 * s, r.top + 32.0 * s, tw, 18.0 * s));
+                text::draw(d2d, &c.fonts.small, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, tw, 18.0 * s));
                 // Só a parte visível recebe clique.
                 let clip = D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r };
                 if clip.bottom > clip.top {
@@ -1028,6 +1191,7 @@ impl Prefs {
             }
         };
         let result = self.win.draw(gpu, capture, quality, shape, cursor, draw);
+        hits.extend(switches);
         self.hits = hits;
         self.dirty = animating;
         result
