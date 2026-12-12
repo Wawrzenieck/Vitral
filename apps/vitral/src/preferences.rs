@@ -101,6 +101,9 @@ pub enum Action {
     Flow,
     FlowNew,
     FlowRecipes,
+    ClipAge,
+    ClipIgnored,
+    ClipImages,
 }
 
 /// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
@@ -297,6 +300,9 @@ const PAGES: [Page; 11] = [
                 "Conversor de arquivos",
                 "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.",
             ),
+            Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado."),
+            Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista."),
+            Row(Action::ClipImages, "Guardar imagens copiadas", "Prints e imagens também entram no histórico."),
         ],
     ),
     Page(

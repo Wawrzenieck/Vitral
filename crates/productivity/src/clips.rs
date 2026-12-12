@@ -16,7 +16,16 @@ pub struct Clip {
     pub pinned: bool,
     /// Parece código ou mensagem de erro.
     pub kind: Kind,
+    /// Coleção dos fixados ("" = sem coleção).
+    pub collection: String,
+    /// Programa que copiou (nome do .exe em minúsculas, "" se não deu para saber).
+    pub app: String,
+    /// Quando foi copiado (segundos desde 1970; 0 = fixado vindo do disco).
+    pub at: u64,
 }
+
+/// Separador entre a coleção e o texto na linha do arquivo dos fixados.
+const COLL_SEP: char = '\u{1}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -89,23 +98,43 @@ pub struct History {
 
 impl History {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let items = path.as_ref().map(read_lines).unwrap_or_default().into_iter().map(|text| Clip { kind: classify(&text), text, pinned: true }).collect();
+        let items = path
+            .as_ref()
+            .map(read_lines)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|line| {
+                let (collection, text) = match line.split_once(COLL_SEP) {
+                    Some((c, t)) => (c.to_string(), t.to_string()),
+                    None => (String::new(), line),
+                };
+                Clip { kind: classify(&text), text, pinned: true, collection, app: String::new(), at: 0 }
+            })
+            .collect();
         Self { items, path }
     }
 
     /// Algo novo foi copiado. Devolve se mudou.
     pub fn push(&mut self, text: &str) -> bool {
+        self.push_from(text, "", 0)
+    }
+
+    /// Algo novo foi copiado por `app` no instante `at`.
+    pub fn push_from(&mut self, text: &str, app: &str, at: u64) -> bool {
         if text.trim().is_empty() || text.len() > MAX_TEXT {
             return false;
         }
         if self.items.first().is_some_and(|c| c.text == text) {
             return false;
         }
-        let pinned = match self.items.iter().position(|c| c.text == text) {
-            Some(i) => self.items.remove(i).pinned,
-            None => false,
+        let (pinned, collection) = match self.items.iter().position(|c| c.text == text) {
+            Some(i) => {
+                let c = self.items.remove(i);
+                (c.pinned, c.collection)
+            }
+            None => (false, String::new()),
         };
-        self.items.insert(0, Clip { text: text.to_string(), pinned, kind: classify(text) });
+        self.items.insert(0, Clip { text: text.to_string(), pinned, kind: classify(text), collection, app: app.to_string(), at });
         let mut n = 0;
         self.items.retain(|c| {
             if c.pinned {
@@ -120,8 +149,44 @@ impl History {
     pub fn toggle_pin(&mut self, i: usize) {
         if let Some(c) = self.items.get_mut(i) {
             c.pinned = !c.pinned;
+            if !c.pinned {
+                c.collection.clear();
+            }
             self.save();
         }
+    }
+
+    /// Fixa na coleção `name` (ou tira dela, se já estava).
+    pub fn pin_in(&mut self, i: usize, name: &str) {
+        if let Some(c) = self.items.get_mut(i) {
+            if c.pinned && c.collection == name {
+                c.collection.clear();
+            } else {
+                c.pinned = true;
+                c.collection = name.to_string();
+            }
+            self.save();
+        }
+    }
+
+    /// Nomes das coleções em uso, em ordem alfabética.
+    pub fn collections(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.items.iter().filter(|c| !c.collection.is_empty()).map(|c| c.collection.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Apaga as cópias não fixadas mais velhas que `max_age` segundos. Devolve quantas saíram.
+    pub fn prune(&mut self, max_age: u64, now: u64) -> usize {
+        let before = self.items.len();
+        self.items.retain(|c| c.pinned || c.at == 0 || now.saturating_sub(c.at) <= max_age);
+        before - self.items.len()
+    }
+
+    /// Esquece o que veio deste programa (menos os fixados).
+    pub fn forget_app(&mut self, app: &str) {
+        self.items.retain(|c| c.pinned || c.app != app);
     }
 
     pub fn remove(&mut self, i: usize) {
@@ -135,7 +200,10 @@ impl History {
 
     fn save(&self) {
         if let Some(p) = &self.path {
-            write_lines(p, self.items.iter().filter(|c| c.pinned).map(|c| c.text.clone()));
+            write_lines(
+                p,
+                self.items.iter().filter(|c| c.pinned).map(|c| if c.collection.is_empty() { c.text.clone() } else { format!("{}{COLL_SEP}{}", c.collection, c.text) }),
+            );
         }
     }
 }
@@ -204,6 +272,27 @@ mod tests {
             h.push(&format!("x{i}"));
         }
         assert_eq!(h.items.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn collections_age_and_apps() {
+        let dir = std::env::temp_dir().join(format!("vitral-clips-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("fixados.txt");
+        let mut h = History::load(Some(f.clone()));
+        h.push_from("senha", "keepass.exe", 100);
+        h.push_from("velho", "notepad.exe", 100);
+        h.push_from("novo", "notepad.exe", 5000);
+        assert_eq!(h.prune(3600, 5000), 2);
+        h.push_from("guardar", "code.exe", 5000);
+        h.pin_in(0, "trabalho");
+        h.push_from("x", "keepass.exe", 5001);
+        h.forget_app("keepass.exe");
+        assert_eq!(h.items.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["guardar", "novo"]);
+        let again = History::load(Some(f));
+        assert_eq!(again.items[0].collection, "trabalho");
+        assert_eq!(again.collections(), ["trabalho"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

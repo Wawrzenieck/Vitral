@@ -286,6 +286,8 @@ pub struct App {
     cmd_awake: Option<Option<Instant>>,
     cmd_layered: Vec<isize>,
     cmd_convert_from: Option<HWND>,
+    /// Histórico de cópias em modo privado até este instante.
+    clip_private: Option<Instant>,
     /// Estado conhecido de Caps Lock e Num Lock.
     locks: Option<(bool, bool)>,
     /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
@@ -522,6 +524,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             cmd_awake: None,
             cmd_layered: Vec::new(),
             cmd_convert_from: None,
+            clip_private: None,
             locks: None,
             battery_warned: Vec::new(),
             event_checked: None,
@@ -2046,6 +2049,10 @@ impl App {
                 dk.pin_launch(launch, &mut self.settings);
             }
         }
+        if let crate::launcher::After::IgnoreApp(app) = &after {
+            let app = app.clone();
+            self.clip_ignore(&app);
+        }
         if close {
             // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
             // a busca pela metade.
@@ -2311,9 +2318,22 @@ impl App {
             // Modo privacidade: nada vai para o histórico.
             return;
         }
+        if self.clip_private.is_some_and(|t| Instant::now() < t) {
+            // Modo privado temporário ("privado" na busca).
+            return;
+        }
+        let app = cmdapp::clipboard_app();
+        if !app.is_empty() && self.clip_ignored().iter().any(|x| *x == app) {
+            return;
+        }
+        let max_age = self.settings.get("historico_apagar_horas").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 3600;
         let Some(d) = &mut self.search else { return };
         if let Some(t) = crate::launcher::read_clipboard_text(self.hwnd) {
-            d.history.push(&t);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            d.history.push_from(&t, &app, now);
+            if max_age > 0 {
+                d.history.prune(max_age, now);
+            }
         } else if crate::launcher::clipboard_has_image() {
             let saved = self.settings.get_bool("historico_imagens", true) && d.take_image(self.hwnd);
             if d.snip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) {
@@ -3319,6 +3339,14 @@ impl App {
         let find_key = if self.search_key.is_empty() { "Sem atalho" } else { self.search_key };
         let theme_name = crate::appearance::theme_name();
         let usage = format!("{:.0} MB", process_stats::memory().private_working_set as f64 / 1048576.0);
+        let clip_age = match self.settings.get("historico_apagar_horas").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) {
+            0 => "Nunca".to_string(),
+            1 => "Depois de 1 hora".to_string(),
+            24 => "Depois de 1 dia".to_string(),
+            _ => "Depois de 7 dias".to_string(),
+        };
+        let n_ignored = self.settings.get("historico_ignorar").unwrap_or("").split(',').filter(|s| !s.trim().is_empty()).count();
+        let clip_ignored = if n_ignored == 0 { "Nenhum".to_string() } else { n_ignored.to_string() };
         let values = [
             (Action::Contrast, if flag("contraste_alto", false) { "Alto" } else { "Automático" }),
             (Action::Motion, if flag("movimento_reduzido", false) { "Reduzido" } else { "Automático" }),
@@ -3394,6 +3422,9 @@ impl App {
             (Action::Flow, state(self.flow_on)),
             (Action::FlowNew, "Criar"),
             (Action::FlowRecipes, "Restaurar"),
+            (Action::ClipAge, clip_age.as_str()),
+            (Action::ClipIgnored, clip_ignored.as_str()),
+            (Action::ClipImages, state(flag("historico_imagens", true))),
         ].into_iter().map(|(action, value)| (action, value.to_string())).collect();
         let (flow, flow_editor) = self.flow_rows();
         Snapshot {
@@ -3880,6 +3911,15 @@ impl App {
                 self.toggle_preference("agentes_manter_acordado", true);
                 self.agents_changed();
             }
+            ClipAge => {
+                let opts = [0u64, 1, 24, 24 * 7];
+                let cur = self.settings.get("historico_apagar_horas").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                let i = opts.iter().position(|o| *o == cur).unwrap_or(0);
+                let next = opts[(i + 1) % opts.len()];
+                self.settings.set("historico_apagar_horas", &next.to_string());
+            }
+            ClipIgnored => self.settings.set("historico_ignorar", ""),
+            ClipImages => self.toggle_preference("historico_imagens", true),
             _ => return,
         }
         self.save_settings();

@@ -28,6 +28,10 @@ pub enum Cmd {
     PowerIn { minutes: u32, sleep: bool },
     CancelPower,
     Qr(String),
+    /// Copia o caminho dos arquivos selecionados no Explorer.
+    CopyPaths,
+    /// Modo privado do histórico de cópias por N minutos (0 = desliga).
+    Private(u32),
 }
 
 /// Resultado de um comando: algo para executar ou um texto pronto para copiar.
@@ -35,6 +39,8 @@ pub enum Cmd {
 pub enum Out {
     Run { cmd: Cmd, title: String, sub: String },
     Copy { title: String, sub: String, text: String },
+    /// Cola o texto na janela que estava na frente (Ctrl+Enter só copia).
+    Paste { title: String, sub: String, text: String },
 }
 
 fn run(cmd: Cmd, title: String, sub: &str) -> Out {
@@ -90,8 +96,8 @@ fn is(word: &str, list: &[&str]) -> bool {
     list.contains(&word)
 }
 
-/// Entende o texto da busca. Vazio quando não é um comando.
-pub fn parse(raw: &str) -> Vec<Out> {
+/// Entende o texto da busca. `clip`: o último texto copiado. Vazio quando não é um comando.
+pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Vec::new();
@@ -188,8 +194,136 @@ pub fn parse(raw: &str) -> Vec<Out> {
         }
     } else if is(first, CLOCK) {
         out.extend(clocks(&rest_text));
+    } else if is(first, PATHS) && rest.is_empty() {
+        out.push(run(Cmd::CopyPaths, tr("Copiar o caminho dos arquivos selecionados").into_owned(), "Selecione no Explorer antes de abrir a busca"));
+    } else if is(first, PRIVATE) {
+        if rest.iter().any(|w| ["off", "sair", "desligar", "stop"].contains(w)) {
+            out.push(run(Cmd::Private(0), tr("Sair do modo privado").into_owned(), "O histórico de cópias volta a guardar"));
+        } else {
+            let m = n.unwrap_or(60).clamp(1, 24 * 60);
+            out.push(run(Cmd::Private(m), format!("{} {m} min", tr("Modo privado por")), "Nada do que você copiar vai para o histórico"));
+        }
+    }
+    if let Some(c) = clip.filter(|c| !c.trim().is_empty()) {
+        out.extend(clip_tools(&low, first, c));
     }
     out
+}
+
+const PATHS: &[&str] = &["caminho", "caminhos", "path", "paths", "ruta", "chemin"];
+const PRIVATE: &[&str] = &["privado", "private", "privada", "prive"];
+
+fn short(t: &str) -> String {
+    let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 70 { one.chars().take(68).collect::<String>() + "…" } else { one }
+}
+
+/// Transformações do último texto copiado e o que dá para tirar dele (links, cores, e-mails).
+fn clip_tools(low: &str, first: &str, clip: &str) -> Vec<Out> {
+    let mut out = Vec::new();
+    let paste = |label: &str, text: String| Out::Paste { title: short(&text), sub: format!("{} · {}", tr(label), tr("Enter cola · Ctrl+Enter só copia")), text };
+    let has = |words: &[&str]| words.iter().any(|w| low == *w || low.starts_with(&format!("{w} ")) || (low.len() >= 4 && w.starts_with(low)));
+    if has(&["maiusculas", "maiuscula", "upper", "uppercase", "mayusculas", "majuscules"]) {
+        out.push(paste("Em maiúsculas", clip.to_uppercase()));
+    }
+    if has(&["minusculas", "minuscula", "lower", "lowercase", "minuscules"]) {
+        out.push(paste("Em minúsculas", clip.to_lowercase()));
+    }
+    if has(&["titulo", "title", "capitalizar", "capitalize"]) {
+        out.push(paste("Com iniciais maiúsculas", title_case(clip)));
+    }
+    if has(&["uma linha", "sem quebras", "juntar linhas", "one line", "join lines"]) {
+        out.push(paste("Em uma linha", clip.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    if has(&["sem espacos", "espacos", "trim", "limpar", "clean", "no spaces"]) {
+        let lines: Vec<String> = clip.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+        out.push(paste("Sem espaços sobrando", lines.join("\n")));
+        out.push(paste("Sem nenhum espaço", clip.chars().filter(|c| !c.is_whitespace()).collect()));
+    }
+    if has(&["texto puro", "colar puro", "sem formatacao", "plain", "plain text", "texto simples"]) {
+        out.push(paste("Sem formatação", clip.to_string()));
+    }
+    if is(first, &["links", "link", "urls", "url", "enlaces", "liens"]) {
+        for l in links(clip).into_iter().take(8) {
+            out.push(Out::Copy { title: short(&l), sub: format!("{} · {}", tr("Link do texto copiado"), tr("Enter copia")), text: l });
+        }
+    }
+    if is(first, &["cores", "colors", "colores", "couleurs", "cor", "color"]) {
+        for c in colors_in(clip).into_iter().take(8) {
+            out.push(Out::Copy { title: c.clone(), sub: format!("{} · {}", tr("Cor do texto copiado"), tr("Enter copia")), text: c });
+        }
+    }
+    if is(first, &["emails", "email", "e-mails", "correos"]) {
+        for e in emails(clip).into_iter().take(8) {
+            out.push(Out::Copy { title: e.clone(), sub: format!("{} · {}", tr("E-mail do texto copiado"), tr("Enter copia")), text: e });
+        }
+    }
+    out
+}
+
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if c.is_alphabetic() {
+            if start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            start = false;
+        } else {
+            out.push(c);
+            start = c.is_whitespace() || c == '-' || c == '/';
+        }
+    }
+    out
+}
+
+fn links(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in s.split(|c: char| c.is_whitespace() || c == '"' || c == '<' || c == '>' || c == '(' || c == ')') {
+        let w = w.trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}']);
+        let lw = w.to_lowercase();
+        if (lw.starts_with("http://") || lw.starts_with("https://") || lw.starts_with("www.")) && w.len() > 8 && !v.iter().any(|x| x == w) {
+            v.push(w.to_string());
+        }
+    }
+    v
+}
+
+fn colors_in(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let hex: String = s[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            if hex.len() == 6 || hex.len() == 3 || hex.len() == 8 {
+                let c = format!("#{}", hex.to_uppercase());
+                if !v.contains(&c) {
+                    v.push(c);
+                }
+            }
+            i += 1 + hex.len();
+        } else {
+            i += 1;
+        }
+    }
+    v
+}
+
+fn emails(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in s.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')') {
+        let w = w.trim_matches(['.', '"', '\'']);
+        if let Some((user, host)) = w.split_once('@') {
+            if !user.is_empty() && host.contains('.') && !host.starts_with('.') && !v.iter().any(|x| x == w) {
+                v.push(w.to_string());
+            }
+        }
+    }
+    v
 }
 
 // ---------- cores ----------
@@ -416,11 +550,11 @@ mod tests {
     use super::*;
 
     fn cmds(s: &str) -> Vec<Cmd> {
-        parse(s).into_iter().filter_map(|o| if let Out::Run { cmd, .. } = o { Some(cmd) } else { None }).collect()
+        parse(s, None).into_iter().filter_map(|o| if let Out::Run { cmd, .. } = o { Some(cmd) } else { None }).collect()
     }
 
     fn copies(s: &str) -> Vec<String> {
-        parse(s).into_iter().filter_map(|o| if let Out::Copy { text, .. } = o { Some(text) } else { None }).collect()
+        parse(s, None).into_iter().filter_map(|o| if let Out::Copy { text, .. } = o { Some(text) } else { None }).collect()
     }
 
     #[test]
@@ -453,6 +587,23 @@ mod tests {
         assert_eq!(copies("1920x1080"), vec!["16:9"]);
         assert_eq!(copies("1920x1080 1280"), vec!["16:9", "1280 × 720"]);
         assert_eq!(copies("1080x1920 h1280")[1], "720 × 1280");
+    }
+
+    #[test]
+    fn tools_for_the_last_copied_text() {
+        let clip = "Veja https://exemplo.com/a, e www.site.org. Cor #c8a96b e #fff; fale com ana@ex.com.br";
+        let pastes = |q: &str| parse(q, Some(clip)).into_iter().filter_map(|o| if let Out::Paste { text, .. } = o { Some(text) } else { None }).collect::<Vec<_>>();
+        let copies = |q: &str| parse(q, Some(clip)).into_iter().filter_map(|o| if let Out::Copy { text, .. } = o { Some(text) } else { None }).collect::<Vec<_>>();
+        assert_eq!(copies("links"), ["https://exemplo.com/a", "www.site.org"]);
+        assert_eq!(copies("cores"), ["#C8A96B", "#FFF"]);
+        assert_eq!(copies("emails"), ["ana@ex.com.br"]);
+        assert_eq!(parse("maiusculas", Some("olá mundo")).len(), 1);
+        assert_eq!(pastes("maiúsculas").len(), 1);
+        assert_eq!(parse("titulo", Some("olá MUNDO-novo")).into_iter().find_map(|o| if let Out::Paste { text, .. } = o { Some(text) } else { None }).unwrap(), "Olá Mundo-Novo");
+        assert_eq!(parse("uma linha", Some(" a\n  b \n")).into_iter().find_map(|o| if let Out::Paste { text, .. } = o { Some(text) } else { None }).unwrap(), "a b");
+        assert_eq!(cmds("privado 30"), vec![Cmd::Private(30)]);
+        assert_eq!(cmds("caminho"), vec![Cmd::CopyPaths]);
+        assert!(parse("spotify", Some(clip)).is_empty());
     }
 
     #[test]

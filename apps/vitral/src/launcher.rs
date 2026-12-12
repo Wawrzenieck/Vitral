@@ -289,6 +289,34 @@ pub enum After {
     PinDock(String),
     /// Vitral Command para o app executar, com a janela que estava na frente.
     Command(crate::command::Cmd, HWND),
+    /// Não guardar mais as cópias deste programa (nome do .exe).
+    IgnoreApp(String),
+}
+
+enum ClipFilter {
+    Collection(String),
+    Kind(Kind),
+    Pinned,
+}
+
+/// Filtro no começo da busca do histórico. Devolve o filtro e o resto do texto.
+fn clip_filter(q: &str) -> (Option<ClipFilter>, String) {
+    let q = q.trim();
+    if let Some(name) = q.strip_prefix('#') {
+        let mut it = name.splitn(2, ' ');
+        let n = it.next().unwrap_or("").to_string();
+        let rest = it.next().unwrap_or("").trim().to_string();
+        return if n.is_empty() { (None, String::new()) } else { (Some(ClipFilter::Collection(n)), rest) };
+    }
+    let (first, rest) = q.split_once(' ').map(|(a, b)| (a, b.trim().to_string())).unwrap_or((q, String::new()));
+    let f = match first {
+        "links" | "link:" => ClipFilter::Kind(Kind::Link),
+        "codigos" | "codigo:" | "code:" => ClipFilter::Kind(Kind::Code),
+        "erros" | "erro:" | "errors" => ClipFilter::Kind(Kind::Error),
+        "fixados" | "favoritos" | "pinned" | "favorites" => ClipFilter::Pinned,
+        _ => return (None, String::new()),
+    };
+    (Some(f), rest)
 }
 
 pub struct Launcher {
@@ -455,7 +483,8 @@ impl Launcher {
                 v.push((Item::Clip(i), 0));
             }
         } else {
-            for (k, o) in crate::command::parse(raw.trim()).into_iter().enumerate() {
+            let last = data.history.items.first().map(|c| c.text.clone());
+            for (k, o) in crate::command::parse(raw.trim(), last.as_deref()).into_iter().enumerate() {
                 v.push((Item::Command(o), 1200 - k as u32));
             }
             if let Some(r) = calc::eval(raw.trim()) {
@@ -536,9 +565,24 @@ impl Launcher {
                     v.push((Item::File(p.clone()), sc.saturating_sub(8)));
                 }
             }
+            // "#nome": a coleção primeiro (e Ctrl+P fixa nela); "links", "codigos", "erros", "fixados": só esse tipo.
+            let (filter, rest) = clip_filter(&q);
             for (i, c) in data.history.items.iter().enumerate() {
-                if search::normalize(&c.text).contains(&q) {
-                    v.push((Item::Clip(i), 65 + if c.pinned { 5 } else { 0 }));
+                let keep = match &filter {
+                    Some(ClipFilter::Collection(name)) => {
+                        if search::normalize(&c.collection) == *name {
+                            v.push((Item::Clip(i), 1100 - i.min(100) as u32));
+                            continue;
+                        }
+                        rest.is_empty() || search::normalize(&c.text).contains(rest.as_str())
+                    }
+                    Some(ClipFilter::Kind(k)) => c.kind == *k && (rest.is_empty() || search::normalize(&c.text).contains(rest.as_str())),
+                    Some(ClipFilter::Pinned) => c.pinned && (rest.is_empty() || search::normalize(&c.text).contains(rest.as_str())),
+                    None => search::normalize(&c.text).contains(&q),
+                };
+                if keep {
+                    let base = if filter.is_some() { 1000 - i.min(100) as u32 } else { 65 };
+                    v.push((Item::Clip(i), base + if c.pinned { 5 } else { 0 }));
                 }
             }
             for (label, words, uri) in COMMANDS {
@@ -600,7 +644,11 @@ impl Launcher {
                     };
                     let lines = c.text.lines().count();
                     let extra = if lines > 1 { format!(" · {lines} linhas") } else { String::new() };
-                    let pin = if c.pinned { " · fixado" } else { "" };
+                    let pin = match (c.pinned, c.collection.is_empty()) {
+                        (true, false) => format!(" · #{}", c.collection),
+                        (true, true) => " · fixado".to_string(),
+                        _ => String::new(),
+                    };
                     (one(&c.text), format!("Copiado · {k}{extra}{pin}"), if c.pinned { G_PIN } else { g })
                 }
                 None => (String::new(), String::new(), G_PASTE),
@@ -630,13 +678,14 @@ impl Launcher {
             },
             Item::Command(crate::command::Out::Run { title, sub, .. }) => (title.clone(), sub.clone(), G_RUN),
             Item::Command(crate::command::Out::Copy { title, sub, .. }) => (title.clone(), sub.clone(), G_COPY),
+            Item::Command(crate::command::Out::Paste { title, sub, .. }) => (title.clone(), sub.clone(), G_PASTE),
         }
     }
 
     fn hint_for(&self, it: Option<&Item>) -> &'static str {
         match it {
             Some(Item::Project(_)) => "Enter editor  ·  Shift+Enter terminal  ·  Alt+Enter Claude Code  ·  Ctrl+Enter pasta",
-            Some(Item::Clip(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+P fixa  ·  Ctrl+Del apaga",
+            Some(Item::Clip(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+P fixa  ·  Ctrl+I ignora o app  ·  Ctrl+Del apaga",
             Some(Item::Prompt(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
             Some(Item::Shelf(_)) => "Enter abre  ·  arraste para fora  ·  Ctrl+Enter mostra na pasta  ·  Ctrl+Del tira",
             Some(Item::Image(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
@@ -955,8 +1004,33 @@ impl Launcher {
                     }
                     VK_P if ctrl => {
                         if let Some((Item::Clip(i), _)) = self.items.get(self.sel).cloned() {
-                            data.history.toggle_pin(i);
-                            self.hint = Some("Fixados ficam guardados mesmo depois de reiniciar o PC.".into());
+                            let q = search::normalize(self.edit.text.trim());
+                            match clip_filter(&q).0 {
+                                Some(ClipFilter::Collection(_)) => {
+                                    // Usa o nome como foi digitado (sem o #).
+                                    let name: String = self.edit.text.trim().trim_start_matches('#').split_whitespace().next().unwrap_or("").chars().take(30).collect();
+                                    data.history.pin_in(i, &name);
+                                    self.hint = Some(crate::text::trf("Guardado na coleção {}.", &name));
+                                }
+                                _ => {
+                                    data.history.toggle_pin(i);
+                                    self.hint = Some("Fixados ficam guardados mesmo depois de reiniciar o PC. Digite #nome antes para pôr numa coleção.".into());
+                                }
+                            }
+                            self.rebuild_keep(data);
+                        }
+                    }
+                    VK_I if ctrl => {
+                        if let Some((Item::Clip(i), _)) = self.items.get(self.sel).cloned() {
+                            let app = data.history.items.get(i).map(|c| c.app.clone()).unwrap_or_default();
+                            if app.is_empty() {
+                                self.hint = Some("Não deu para saber de qual app veio esta cópia.".into());
+                            } else {
+                                data.history.forget_app(&app);
+                                self.rebuild_keep(data);
+                                self.hint = Some(crate::text::trf("Cópias de {} não vão mais para o histórico.", &app));
+                                return (Some(LRESULT(0)), false, After::IgnoreApp(app));
+                            }
                         }
                     }
                     VK_DELETE if ctrl => match self.items.get(self.sel).cloned() {
@@ -1178,6 +1252,7 @@ impl Launcher {
                 After::None
             }
             Item::Command(crate::command::Out::Run { cmd, .. }) => After::Command(cmd, self.prev_fg),
+            Item::Command(crate::command::Out::Paste { text, .. }) => paste(&text, m, self.prev_fg),
             Item::Web(t) => {
                 shell_open(&format!("https://www.google.com/search?q={}", vitral_core::http::encode(&t)), None, None);
                 After::None

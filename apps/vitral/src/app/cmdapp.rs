@@ -175,6 +175,30 @@ impl App {
                 self.cancel_power();
                 self.cmd_popup(tr("Desligamento cancelado").into_owned(), String::new());
             }
+            Cmd::CopyPaths => {
+                if usable(prev) {
+                    unsafe {
+                        let _ = SetForegroundWindow(prev);
+                    }
+                }
+                match crate::selection::of_window(prev) {
+                    Some(p) => {
+                        let text: Vec<String> = p.files.iter().map(|f| f.display().to_string()).collect();
+                        crate::textedit::copy(self.hwnd, &text.join("\r\n"));
+                        self.cmd_popup(format!("{} {}", text.len(), tr("caminho(s) copiado(s)")), text.first().cloned().unwrap_or_default());
+                    }
+                    None => self.cmd_popup(tr("Nenhum arquivo selecionado").into_owned(), tr("Selecione no Explorer antes de abrir a busca").into_owned()),
+                }
+            }
+            Cmd::Private(m) => {
+                if m == 0 {
+                    self.clip_private = None;
+                    self.cmd_popup(tr("Modo privado desligado").into_owned(), tr("O histórico de cópias volta a guardar").into_owned());
+                } else {
+                    self.clip_private = Some(Instant::now() + Duration::from_secs(m as u64 * 60));
+                    self.cmd_popup(tr("Modo privado").into_owned(), format!("{m} min · {}", tr("nada vai para o histórico")));
+                }
+            }
             Cmd::Qr(text) => {
                 if !crate::qrwin::show(self.hwnd, &text) {
                     self.cmd_popup(tr("Texto grande demais para um QR Code").into_owned(), String::new());
@@ -300,6 +324,43 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Programas de senha: nunca entram no histórico (além dos que você ignorar).
+pub(super) const ALWAYS_IGNORED: &[&str] = &["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe", "keeper.exe", "proton pass.exe", "nordpass.exe"];
+
+/// Nome do .exe (minúsculas) de quem pôs o texto na área de transferência agora.
+pub(super) fn clipboard_app() -> String {
+    unsafe {
+        let Ok(owner) = windows::Win32::System::DataExchange::GetClipboardOwner() else { return String::new() };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(owner, Some(&mut pid));
+        if pid == 0 {
+            return String::new();
+        }
+        crate::apps::process_exe(pid)
+            .map(|e| e.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase())
+            .unwrap_or_default()
+    }
+}
+
+impl App {
+    /// Programas cujas cópias não vão para o histórico.
+    pub(super) fn clip_ignored(&self) -> Vec<String> {
+        let mut v: Vec<String> = ALWAYS_IGNORED.iter().map(|s| s.to_string()).collect();
+        v.extend(self.settings.get("historico_ignorar").unwrap_or("").split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()));
+        v
+    }
+
+    pub(super) fn clip_ignore(&mut self, app: &str) {
+        let mut list: Vec<String> = self.settings.get("historico_ignorar").unwrap_or("").split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        if !list.iter().any(|x| x == app) {
+            list.push(app.to_string());
+            self.settings.set("historico_ignorar", &list.join(","));
+            self.save_settings();
+            log::info!("histórico: ignorando as cópias de {app}");
         }
     }
 }
