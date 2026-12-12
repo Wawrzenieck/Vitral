@@ -199,6 +199,13 @@ fn ocr_stream(engine: &OcrEngine, stream: &IRandomAccessStream) -> Result<String
     Ok(text)
 }
 
+/// Lê o texto de uma imagem (OCR do Windows), sem gravar nada.
+pub fn ocr_image(src: &Path) -> Result<String> {
+    let engine = ocr_engine()?;
+    let stream = wait(storage_file(src)?.OpenAsync(FileAccessMode::Read)?)?;
+    ocr_stream(&engine, &stream)
+}
+
 /// Imagem ou PDF → texto (.txt ao lado do original).
 pub(crate) fn ocr(src: &Path, progress: &(dyn Fn(f32) + Sync)) -> Result<PathBuf> {
     let engine = ocr_engine()?;

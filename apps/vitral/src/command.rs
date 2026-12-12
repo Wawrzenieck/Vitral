@@ -32,6 +32,12 @@ pub enum Cmd {
     CopyPaths,
     /// Modo privado do histórico de cópias por N minutos (0 = desliga).
     Private(u32),
+    /// Recorte da tela daqui a N segundos (0 = agora).
+    Snip(u32),
+    /// Lê o texto da imagem copiada (None = a mais recente).
+    Ocr(Option<std::path::PathBuf>),
+    /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
+    PinImage(Option<std::path::PathBuf>),
 }
 
 /// Resultado de um comando: algo para executar ou um texto pronto para copiar.
@@ -194,6 +200,17 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         }
     } else if is(first, CLOCK) {
         out.extend(clocks(&rest_text));
+    } else if OCR.contains(&low.as_str()) || is(first, &["ocr"]) {
+        out.push(run(Cmd::Ocr(None), tr("Copiar o texto do último print").into_owned(), "Usa o leitor de texto do Windows, sem internet"));
+    } else if PIN.contains(&low.as_str()) {
+        out.push(run(Cmd::PinImage(None), tr("Fixar o último print na tela").into_owned(), "Arraste; rodinha muda o tamanho; Esc fecha"));
+    } else if is(first, SNIP) && rest.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()) || ["s", "seg", "segundos", "sec"].contains(w)) {
+        let s = n.unwrap_or(0).min(60);
+        let title = if s == 0 { tr("Recortar a tela agora").into_owned() } else { format!("{} {s} s", tr("Recortar a tela daqui a")) };
+        out.push(run(Cmd::Snip(s), title, "Região, janela ou tela inteira; depois fica no histórico da busca"));
+        if s == 0 {
+            out.push(run(Cmd::Snip(3), format!("{} 3 s", tr("Recortar a tela daqui a")), "Dá tempo de abrir um menu"));
+        }
     } else if is(first, PATHS) && rest.is_empty() {
         out.push(run(Cmd::CopyPaths, tr("Copiar o caminho dos arquivos selecionados").into_owned(), "Selecione no Explorer antes de abrir a busca"));
     } else if is(first, PRIVATE) {
@@ -209,6 +226,10 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
     }
     out
 }
+
+const SNIP: &[&str] = &["print", "captura", "capturar", "recorte", "screenshot", "snip", "captura de tela"];
+const OCR: &[&str] = &["ocr", "ler texto", "texto do print", "texto da imagem", "extrair texto"];
+const PIN: &[&str] = &["fixar print", "fixar imagem", "fixar captura", "pin", "flutuar"];
 
 const PATHS: &[&str] = &["caminho", "caminhos", "path", "paths", "ruta", "chemin"];
 const PRIVATE: &[&str] = &["privado", "private", "privada", "prive"];
@@ -603,6 +624,9 @@ mod tests {
         assert_eq!(parse("uma linha", Some(" a\n  b \n")).into_iter().find_map(|o| if let Out::Paste { text, .. } = o { Some(text) } else { None }).unwrap(), "a b");
         assert_eq!(cmds("privado 30"), vec![Cmd::Private(30)]);
         assert_eq!(cmds("caminho"), vec![Cmd::CopyPaths]);
+        assert_eq!(cmds("print 5"), vec![Cmd::Snip(5)]);
+        assert_eq!(cmds("ocr"), vec![Cmd::Ocr(None)]);
+        assert_eq!(cmds("fixar print"), vec![Cmd::PinImage(None)]);
         assert!(parse("spotify", Some(clip)).is_empty());
     }
 

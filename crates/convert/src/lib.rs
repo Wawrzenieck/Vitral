@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 pub use office::Office;
 pub use media::{MediaBatch, run_media_batch};
 pub use text::{TextBatch, run_text_batch};
-pub use pdf::ocr_available;
+pub use pdf::{ocr_available, ocr_image};
 
 /// O que este PC tem além do básico (procurado uma vez, ao abrir a roda).
 #[derive(Clone, Debug)]

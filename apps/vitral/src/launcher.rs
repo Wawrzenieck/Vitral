@@ -688,7 +688,7 @@ impl Launcher {
             Some(Item::Clip(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+P fixa  ·  Ctrl+I ignora o app  ·  Ctrl+Del apaga",
             Some(Item::Prompt(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
             Some(Item::Shelf(_)) => "Enter abre  ·  arraste para fora  ·  Ctrl+Enter mostra na pasta  ·  Ctrl+Del tira",
-            Some(Item::Image(_)) => "Enter cola  ·  Ctrl+Enter só copia  ·  Ctrl+Del apaga",
+            Some(Item::Image(_)) => "Enter cola  ·  Ctrl+P fixa na tela  ·  Ctrl+T copia o texto  ·  Ctrl+Del apaga",
             Some(Item::File(_) | Item::Recent(..)) => "Enter abre  ·  Ctrl+Enter mostra na pasta  ·  Shift+Enter copia o caminho",
             _ => "Enter abre  ·  ↑ ↓ escolhe  ·  Esc fecha",
         }
@@ -1000,6 +1000,14 @@ impl Launcher {
                             let on = data.toggle_grid_pin(&id);
                             self.rebuild(data);
                             self.hint = Some(if on { "Fixado no topo da grade." } else { "Tirado dos fixados." }.into());
+                        }
+                    }
+                    VK_P | VK_T if ctrl && matches!(self.items.get(self.sel), Some((Item::Image(_), _))) => {
+                        if let Some((Item::Image(i), _)) = self.items.get(self.sel).cloned() {
+                            if let Some(img) = data.images.get(i) {
+                                let cmd = if vk == VK_P { crate::command::Cmd::PinImage(Some(img.path.clone())) } else { crate::command::Cmd::Ocr(Some(img.path.clone())) };
+                                return (Some(LRESULT(0)), true, After::Command(cmd, self.prev_fg));
+                            }
                         }
                     }
                     VK_P if ctrl => {

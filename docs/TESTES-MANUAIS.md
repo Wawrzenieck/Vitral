@@ -237,3 +237,26 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Ligue "Bateria ficar baixa → Ativar a economia de recursos" (mude o nível para um valor acima da bateria atual para testar). Fora da tomada, o vidro fica fixo e o papel de parede animado para; ao ligar o carregador, tudo volta.
 - [ ] "Nova automação" cria uma regra; "Apagar automação" remove; "Restaurar as receitas prontas" traz de volta as que faltam.
 - [ ] Desligue a chave "Vitral Flow": nenhuma automação dispara.
+
+## Vitral Command (Alt+Espaço)
+1. Digite `brilho 40`, `volume 25`, `timer 15`, `foco 50`, `tema escuro` e aperte Enter em cada um: a ação acontece e a ilha avisa.
+2. Digite `cor #C8A96B`: aparecem HEX, RGB e HSL; Enter copia.
+3. Com uma janela aberta, digite `monitor 2`: a janela vai para o outro monitor.
+4. Selecione um texto, abra a busca e digite `traduzir`: abre a tradução.
+5. `topo`, `transparencia 70`, `acordado 30`, `desligar em 60` (depois `cancelar desligamento`), `qr olá`, `hora tokyo`, `1920x1080 1280`.
+
+## Central de áudio
+1. Barra superior › Som: a lista "Entrada" mostra os microfones; clicar troca o padrão.
+2. Clique com o botão direito em "+ Guardar 1": guarda o som de agora. Mude volumes e clique no perfil: volta tudo.
+3. Mude um volume e clique em "Restaurar": volta como estava ao abrir o painel.
+4. Passe o mouse sobre a barra de volume de um app e gire a rodinha.
+
+## Área de transferência 2.0
+1. Copie alguns textos. Na busca, digite `#trabalho`, escolha uma cópia e aperte Ctrl+P: ela fica na coleção (aparece "· #trabalho").
+2. Digite `links`, `codigos`, `erros`, `fixados`: só aparece esse tipo.
+3. Copie "olá mundo" e digite `maiusculas`: Enter cola "OLÁ MUNDO" na janela de antes.
+4. Copie um texto com links, cores (#fff) e e-mails; digite `links`, `cores`, `emails`.
+5. Selecione arquivos no Explorer, abra a busca e digite `caminho`.
+6. Digite `privado 5`: copie algo e veja que não entra no histórico. `privado sair` volta ao normal.
+7. Numa cópia, aperte Ctrl+I: o app que copiou passa a ser ignorado (Configurações › Atalhos › Apps ignorados mostra quantos; clique limpa).
+8. Configurações › Atalhos › Apagar cópias antigas: escolha "Depois de 1 hora".

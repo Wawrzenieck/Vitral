@@ -288,6 +288,8 @@ pub struct App {
     cmd_convert_from: Option<HWND>,
     /// Histórico de cópias em modo privado até este instante.
     clip_private: Option<Instant>,
+    /// Resultado do OCR do print (thread de trabalho).
+    cmd_ocr: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Estado conhecido de Caps Lock e Num Lock.
     locks: Option<(bool, bool)>,
     /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
@@ -525,6 +527,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             cmd_layered: Vec::new(),
             cmd_convert_from: None,
             clip_private: None,
+            cmd_ocr: None,
             locks: None,
             battery_warned: Vec::new(),
             event_checked: None,
@@ -4495,7 +4498,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_CLOCK => a.dirty = true,
                     flowapp::TIMER_FLOW_TIME | flowapp::TIMER_FLOW_FX | flowapp::TIMER_FLOW_LAYOUT => a.flow_timer(wp.0),
-                    cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT => a.cmd_timer(wp.0),
+                    cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT | cmdapp::TIMER_CMD_SNIP | cmdapp::TIMER_CMD_OCR => a.cmd_timer(wp.0),
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
                     TIMER_GOOGLE => {
                         let _ = KillTimer(Some(hwnd), TIMER_GOOGLE);

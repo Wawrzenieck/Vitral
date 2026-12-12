@@ -19,6 +19,10 @@ pub(super) const TIMER_CMD_SLEEP: usize = 44;
 pub(super) const TIMER_CMD_AWAKE: usize = 45;
 /// Converter: espera o Explorer voltar para a frente.
 pub(super) const TIMER_CMD_CONVERT: usize = 46;
+/// Recorte da tela atrasado.
+pub(super) const TIMER_CMD_SNIP: usize = 47;
+/// Espera o OCR terminar (roda numa thread de trabalho).
+pub(super) const TIMER_CMD_OCR: usize = 48;
 
 fn clip_seq() -> u32 {
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
@@ -36,6 +40,14 @@ fn usable(h: HWND) -> bool {
 }
 
 impl App {
+    /// Abre o recorte do Windows; a imagem cai no histórico da busca.
+    fn start_snip(&mut self) {
+        if let Some(d) = &mut self.search {
+            d.snip_at = Some(Instant::now());
+        }
+        crate::apps::launch("ms-screenclip:");
+    }
+
     fn cmd_popup(&mut self, title: String, text: String) {
         self.flow_popup(title, text, None);
     }
@@ -199,6 +211,34 @@ impl App {
                     self.cmd_popup(tr("Modo privado").into_owned(), format!("{m} min · {}", tr("nada vai para o histórico")));
                 }
             }
+            Cmd::Snip(s) => {
+                if s == 0 {
+                    self.start_snip();
+                } else {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_CMD_SNIP, s * 1000, None);
+                    }
+                    self.cmd_popup(tr("Recorte da tela").into_owned(), format!("{} {s} s", tr("começa em")));
+                }
+            }
+            Cmd::Ocr(path) => match path.or_else(|| self.search.as_ref().and_then(|d| d.images.first()).map(|i| i.path.clone())) {
+                None => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
+                Some(p) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let r = vitral_convert::ocr_image(&p).map_err(|e| e.message.to_string());
+                        let _ = tx.send(r);
+                    });
+                    self.cmd_ocr = Some(rx);
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_CMD_OCR, 200, None);
+                    }
+                }
+            },
+            Cmd::PinImage(path) => match path.or_else(|| self.search.as_ref().and_then(|d| d.images.first()).map(|i| i.path.clone())) {
+                Some(p) if crate::pinwin::show(&p) => {}
+                _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
+            },
             Cmd::Qr(text) => {
                 if !crate::qrwin::show(self.hwnd, &text) {
                     self.cmd_popup(tr("Texto grande demais para um QR Code").into_owned(), String::new());
@@ -315,6 +355,36 @@ impl App {
             TIMER_CMD_AWAKE => {
                 self.cmd_awake = None;
                 self.apply_execution_state();
+            }
+            TIMER_CMD_SNIP => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_CMD_SNIP);
+                }
+                self.start_snip();
+            }
+            TIMER_CMD_OCR => {
+                let got = match &self.cmd_ocr {
+                    Some(rx) => match rx.try_recv() {
+                        Ok(r) => Some(r),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                        Err(_) => Some(Err(tr("O leitor de texto parou").into_owned())),
+                    },
+                    None => None,
+                };
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_CMD_OCR);
+                }
+                self.cmd_ocr = None;
+                match got {
+                    Some(Ok(text)) if !text.trim().is_empty() => {
+                        let text = text.trim().replace('\n', "\r\n");
+                        crate::textedit::copy(self.hwnd, &text);
+                        self.cmd_popup(tr("Texto do print copiado").into_owned(), format!("{} {}", text.chars().count(), tr("caracteres · Ctrl+V cola")));
+                    }
+                    Some(Ok(_)) => self.cmd_popup(tr("Não achei texto no print").into_owned(), String::new()),
+                    Some(Err(e)) => self.cmd_popup(tr("Não deu para ler o texto").into_owned(), tr(&e).into_owned()),
+                    None => {}
+                }
             }
             TIMER_CMD_CONVERT => {
                 let prev = self.cmd_convert_from.take().unwrap_or_default();

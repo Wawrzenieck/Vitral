@@ -1,0 +1,75 @@
+# Vitral 2 — mapa das novas funções (pedido de 12/12/2026)
+
+Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Windows (com alternativa)
+
+## 7. Central de áudio avançada
+| Função | Estado | Onde |
+|---|---|---|
+| Volume por app, silenciar um app | ✅ (já existia) | Barra superior › Som |
+| Troca rápida de saída (caixa/fone) | ✅ (já existia) | Som › Saída |
+| Troca rápida de entrada (microfone) | ✅ novo | Som › Entrada |
+| Perfis de áudio | ✅ novo (3 perfis) | Som › Perfis (botão direito guarda) |
+| Rodinha do mouse nos volumes | ✅ novo | Sobre qualquer barra de volume do painel |
+| Indicador de microfone em uso | ✅ (já existia) | Ilha |
+| Restaurar volumes anteriores | ✅ novo | Som › Restaurar |
+
+## 8. Captura de tela
+| Função | Estado |
+|---|---|
+| Região / janela / tela | 🟡 usa o Recorte do Windows (`recorte` na busca) |
+| Captura atrasada, gravação de tela e GIF | ⏳ |
+| OCR (copiar texto da imagem) | ⏳ (o motor de OCR do Windows já é usado no conversor de PDF) |
+| Setas, marcações, desfoque, esconder dados | ⏳ |
+| Histórico de capturas, arrastar para app, fixar flutuando | 🟡 prints copiados já entram no histórico da busca |
+
+## 9. Área de transferência 2.0
+| Função | Estado | Como usar na busca (Alt+Espaço) |
+|---|---|---|
+| Busca instantânea, favoritos | ✅ | digite; `fixados` mostra só os fixados |
+| Coleções | ✅ novo | `#trabalho` + Ctrl+P guarda a cópia na coleção; `#trabalho` lista |
+| Filtros por tipo | ✅ novo | `links`, `codigos`, `erros` |
+| Colar sem formatação | ✅ novo | `texto puro` |
+| Maiúsculas/minúsculas/iniciais | ✅ novo | `maiusculas`, `minusculas`, `titulo` |
+| Tirar espaços e quebras de linha | ✅ novo | `sem espacos`, `uma linha` |
+| Copiar caminho de arquivos | ✅ novo | `caminho` (com arquivos selecionados no Explorer) |
+| Extrair links, cores, e-mails | ✅ novo | `links`, `cores`, `emails` (do último texto copiado) |
+| Apagar depois de um tempo | ✅ novo | Configurações › Atalhos › Apagar cópias antigas |
+| Apps ignorados | ✅ novo | Ctrl+I numa cópia; programas de senha sempre ignorados |
+| Modo privado temporário | ✅ novo | `privado 30` (minutos) · `privado sair` |
+| Proteções "não guardar" | ✅ mantidas | |
+
+## 10. Organização da área de trabalho
+Grupos de vidro (fences), organizar por extensão, ocultar ícones com duplo clique, salvar layouts, restaurar após desconectar monitor, regras para arquivos novos, área temporária, grupos virtuais. **⏳ todos.**
+⚠️ Mexer na posição dos ícones do Explorer sem injetar DLL só é possível pela interface `IFolderView` da área de trabalho (pública). Vou usá-la; os grupos ficam em janelas nossas atrás dos ícones.
+
+## 11. Múltiplos monitores
+| Função | Estado |
+|---|---|
+| Mandar janela para outro monitor | ✅ (`monitor 2` na busca) |
+| Restaurar janelas ao reconectar | 🟡 o Flow já restaura layouts salvos |
+| Dock por monitor, ilha nos monitores escolhidos, ajustes por tela | ⏳ |
+| Brilho por monitor | ⏳ (DDC/CI para monitores externos) |
+| Papel de parede independente ou panorâmico, perfis por combinação de telas, seguir o cursor | ⏳ |
+
+## 12. Vitral Command
+✅ pronto: brilho, volume, mudo, timer, foco, tema, cor, monitor, traduzir, converter, topo, transparência, acordado, desligar/suspender em, QR, relógios mundiais, proporções e as ferramentas de texto do item 9. Projetos (ex.: "artcraft") abrem pela busca de projetos que já existia.
+
+## 13. Personalização visual com prévia ao vivo
+⏳ editor com refração, transparência, desfoque, borda, reflexos, granulação, sombras, cor adaptativa, velocidade/elasticidade das animações e os 8 temas novos (Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal, OLED Black).
+
+## 14. Celular
+🟡 já existe: arquivos nos dois sentidos, controle remoto, QR cifrado, desligado por padrão.
+⏳ texto nos dois sentidos, área de transferência com autorização, links para o navegador, touchpad, apresentação, mídia, fotos para pasta, progresso na ilha, lista de aparelhos.
+
+## 15. Central de saúde
+🟡 já existe: consumo total do Vitral nas configurações, modo de segurança, logs.
+⏳ RAM/CPU por módulo (marcando o que é estimativa), GPU, histórico, tempo de abertura, registro de falhas, módulos lentos, diagnóstico do vidro, reiniciar um módulo, restaurar configurações anteriores.
+
+## 3. Pequenos recursos
+| Função | Estado |
+|---|---|
+| Sempre no topo, transparência de janela, QR, desligar agendado, manter acordado, relógios mundiais, proporções | ✅ (Vitral Command) |
+| Conta-gotas global, régua de pixels, lupa flutuante | ⏳ |
+| Renomear em lote, achar duplicados, analisar armazenamento | ⏳ |
+| Expansor de texto | ⏳ ⚠️ precisa de gancho de teclado global (permitido, sem admin); vou deixá-lo desligado por padrão |
+| Notas flutuantes, calendário ampliado, modo leitura, pastas favoritas, histórico de arquivos, monitor de internet | ⏳ |
