@@ -29,6 +29,8 @@ pub struct Options {
     pub restart: u32,
     /// Aberto pelo Windows ao entrar na conta (`--inicio`).
     pub at_login: bool,
+    /// Arquivos para a roda de conversão (`--converter "arquivo"`, chamado pelo botão direito do Explorer).
+    pub convert: Vec<std::path::PathBuf>,
 }
 
 impl Options {
@@ -64,6 +66,12 @@ impl Options {
                 "--demo" => o.demo = next(&mut i),
                 "--idioma" => o.idioma = next(&mut i),
                 "--inicio" => o.at_login = true,
+                "--converter" => {
+                    while let Some(f) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
+                        o.convert.push(f.into());
+                        i += 1;
+                    }
+                }
                 "--reinicio" => o.restart = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(1),
                 "--projeto" => o.agent_project = next(&mut i),
                 "--sessao" => o.agent_session = next(&mut i),

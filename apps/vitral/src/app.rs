@@ -4,6 +4,7 @@
 //! sem reservar espaço na tela e sem roubar o foco. A região da janela
 //! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
 
+use std::path::PathBuf;
 use crate::autostart;
 use crate::watchdog;
 use std::collections::HashMap;
@@ -108,6 +109,7 @@ const TIMER_GOOGLE_SCAN: usize = 16;
 const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
+const HK_CONVERT: i32 = 8;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -579,6 +581,14 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if !tests {
             app.apply_window_keys();
             app.sync_rules_hook();
+            app.apply_converter();
+        }
+        // Aberto pelo botão direito do Explorer com o Vitral fechado: já mostra a roda.
+        if !app.opts.convert.is_empty() {
+            let files = std::mem::take(&mut app.opts.convert);
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            app.open_converter(files, at, false, true);
         }
         let _ = SetTimer(Some(hwnd), TIMER_FULLSCREEN, 2000, None);
         if let Some(s) = app.opts.quit_after {
@@ -654,6 +664,7 @@ enum Owner {
     Launcher,
     Switcher,
     Prefs,
+    Conv,
 }
 
 enum Action {
@@ -702,6 +713,9 @@ fn main_loop() -> i32 {
                     }
                     if crate::preferences::dirty() {
                         app.prefs_frame();
+                    }
+                    if crate::convwheel::dirty() {
+                        app.conv_frame();
                     }
                     if app.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= Instant::now())) {
                         app.switcher_frame();
@@ -835,7 +849,7 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1636,6 +1650,10 @@ impl App {
             r.push(rc);
         }
         owner.resize(r.len(), Owner::Prefs);
+        if let Some(rc) = crate::convwheel::screen_rect() {
+            r.push(rc);
+        }
+        owner.resize(r.len(), Owner::Conv);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -2119,6 +2137,69 @@ impl App {
         }
     }
 
+    fn conv_frame(&mut self) {
+        if let Some(g) = &self.gfx {
+            crate::convwheel::frame(&g.gpu, self.capture.as_ref(), self.quality);
+        }
+        if !crate::convwheel::is_open() {
+            self.sync_regions();
+        }
+    }
+
+    /// Abre a roda de conversão com estes arquivos em volta de `at`.
+    fn open_converter(&mut self, files: Vec<PathBuf>, at: POINT, shelf: bool, batch: bool) {
+        let Some(g) = &self.gfx else { return };
+        if let Err(e) = crate::convwheel::open(&g.gpu, self.hwnd, self.opts.prints, files, at, shelf, batch) {
+            log::warn!("conversor: não deu para abrir a roda ({e})");
+        }
+        self.sync_regions();
+    }
+
+    /// Ctrl+Alt+C: o que estiver selecionado no Explorer ou na área de trabalho.
+    fn convert_selection(&mut self) {
+        match crate::selection::foreground() {
+            Some(p) => self.open_converter(p.files, p.at, false, false),
+            None => {
+                let text = vitral_core::i18n::tr("Selecione arquivos no Explorer ou na área de trabalho").into_owned();
+                self.island.show_popup(Popup::Agent { name: "Conversor".into(), working: false, text }, Instant::now());
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Liga ou desliga o atalho e o item do botão direito do Explorer.
+    fn apply_converter(&mut self) {
+        let on = self.settings.get_bool("conversor", true);
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+            let _ = UnregisterHotKey(Some(self.hwnd), HK_CONVERT);
+            if on {
+                if let Err(e) = RegisterHotKey(Some(self.hwnd), HK_CONVERT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'C' as u32) {
+                    log::warn!("atalho Ctrl+Alt+C indisponível: {e}");
+                }
+            }
+        }
+        if on {
+            crate::ctxmenu::install();
+            crate::shelf::accept_drops(self.hwnd);
+        } else {
+            crate::ctxmenu::remove();
+            crate::convwheel::close();
+        }
+    }
+
+    /// Guarda arquivos na prateleira (aparece na busca) e avisa na ilha.
+    fn shelf_add(&mut self, files: Vec<PathBuf>) {
+        if let Some(d) = &mut self.search {
+            let n = files.len();
+            d.shelf.add(files);
+            let total = d.shelf.files.len();
+            let text = if n == 1 { format!("1 arquivo guardado ({total} no total)") } else { format!("{n} arquivos guardados ({total} no total)") };
+            self.island.show_popup(Popup::Agent { name: "Prateleira".into(), working: false, text }, Instant::now());
+            self.dirty = true;
+        }
+    }
+
     fn launcher_frame(&mut self) {
         let (Some(l), Some(g), Some(d)) = (&mut self.launcher, &self.gfx, &self.search) else { return };
         if let Err(e) = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d) {
@@ -2587,6 +2668,18 @@ impl App {
         match what {
             "aberta" => self.island.pinned = true,
             "configuracoes" => self.open_preferences(),
+            "conversor" | "conversor-ilha" | "conversor-pronto" | "conversor-erro" => {
+                // Uma imagem do Windows, no meio do monitor principal.
+                let img = std::env::var_os("VITRAL_DEMO_ARQUIVO").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows\Web\Screen\img100.jpg"));
+                use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+                let area = crate::sys::monitor_info(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }).rcWork;
+                let at = POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
+                self.open_converter(vec![img], at, what == "conversor-ilha", false);
+                crate::convwheel::demo(1);
+                if what == "conversor-pronto" || what == "conversor-erro" {
+                    crate::convwheel::demo_end(what == "conversor-pronto");
+                }
+            }
             "agentes" => {
                 let now = Instant::now();
                 use crate::agents::State;
@@ -2991,6 +3084,7 @@ impl App {
             (Action::Tray, state(flag("barra_bandeja", true))),
             (Action::SearchKey, find_key),
             (Action::AltTab, state(flag("alt_tab_vitral", true))),
+            (Action::Converter, state(flag("conversor", true))),
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
             (Action::Browser, "Abrir"),
@@ -3234,6 +3328,10 @@ impl App {
             AltTab | Tile => {
                 self.toggle_preference(if action == AltTab { "alt_tab_vitral" } else { "janelas_teclado" }, true);
                 self.apply_window_keys();
+            }
+            Converter => {
+                self.toggle_preference("conversor", true);
+                self.apply_converter();
             }
             GameOverlay => {
                 self.toggle_preference("faixa_fps", false);
@@ -3542,6 +3640,7 @@ impl App {
     fn finish(&mut self) -> i32 {
         crate::keyhook::stop();
         crate::preferences::close();
+        crate::convwheel::close();
         crate::browser::close();
         self.game_overlay.shutdown();
         crate::phone::window::close();
@@ -3744,10 +3843,14 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 l.dirty = true;
             }
             crate::preferences::invalidate();
+            crate::convwheel::invalidate();
             return LRESULT(0);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
             return crate::preferences::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::convwheel::hwnd() == Some(hwnd) {
+            return crate::convwheel::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if a.switcher.as_ref().is_some_and(|s| s.hwnd() == Some(hwnd)) {
             let Some(s) = a.switcher.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
@@ -3795,7 +3898,7 @@ fn parse_copydata(cds: &COPYDATASTRUCT) -> Option<Vec<String>> {
     }
     let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
     let s = String::from_utf8_lossy(bytes);
-    Some(s.split('\x1f').map(|p| p.chars().take(200).collect()).collect())
+    Some(s.split('\x1f').map(|p| p.chars().take(2000).collect()).collect())
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -3812,15 +3915,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             0x0233 /* WM_DROPFILES */ => {
-                // Arquivos soltos na ilha vão para a prateleira (aparece na busca).
+                // Arquivos soltos na ilha: roda de conversão (com "Guardar" na prateleira, se a busca
+                // estiver ligada); com o conversor desligado, vão direto para a prateleira.
                 let files = crate::shelf::dropped(wp.0);
-                if let Some(d) = &mut a.search {
-                    let n = files.len();
-                    d.shelf.add(files);
-                    let total = d.shelf.files.len();
-                    let text = if n == 1 { format!("1 arquivo guardado ({total} no total)") } else { format!("{n} arquivos guardados ({total} no total)") };
-                    a.island.show_popup(Popup::Agent { name: "Prateleira".into(), working: false, text }, Instant::now());
-                    a.dirty = true;
+                if !files.is_empty() && a.settings.get_bool("conversor", true) {
+                    let mut at = POINT::default();
+                    let _ = GetCursorPos(&mut at);
+                    let shelf = a.search.is_some();
+                    a.open_converter(files, at, shelf, false);
+                } else {
+                    a.shelf_add(files);
                 }
                 LRESULT(0)
             }
@@ -3944,6 +4048,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_MIC => a.toggle_mic(),
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),
+                    HK_CONVERT => a.convert_selection(),
                     HK_GAME_OVERLAY => a.toggle_game_overlay(),
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
@@ -4092,12 +4197,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_COPYDATA => {
                 let cds = &*(lp.0 as *const COPYDATASTRUCT);
                 if let Some(parts) = parse_copydata(cds) {
+                    if parts.first().map(|s| s.as_str()) == Some("converter") && parts.len() >= 2 {
+                        let files: Vec<PathBuf> = parts[1..].iter().filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+                        if a.settings.get_bool("conversor", true) {
+                            let mut at = POINT::default();
+                            let _ = GetCursorPos(&mut at);
+                            a.open_converter(files, at, false, true);
+                        }
+                        return LRESULT(1);
+                    }
                     if parts.first().map(|s| s.as_str()) == Some("agente") && parts.len() >= 3 {
                         let text = parts.get(3).map(|s| s.as_str()).unwrap_or("");
                         let project = parts.get(4).map_or("", String::as_str);
                         let session = parts.get(5).map_or("", String::as_str);
                         a.on_agent(&parts[1], &parts[2], text, project, session);
                         return LRESULT(1);
+                    }
+                }
+                LRESULT(0)
+            }
+            crate::convwheel::WM_APP_CONV => {
+                match wp.0 {
+                    crate::convwheel::SHELF if lp.0 != 0 => {
+                        let files = *Box::from_raw(lp.0 as *mut Vec<PathBuf>);
+                        a.shelf_add(files);
+                    }
+                    crate::convwheel::DONE if lp.0 != 0 => {
+                        let o = *Box::from_raw(lp.0 as *mut crate::convwheel::Outcome);
+                        if !crate::convwheel::finished(&o) {
+                            // A roda já fechou: avisa na ilha.
+                            let text = match &o.result {
+                                Ok(files) => {
+                                    let name = files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                    format!("{} {name}", vitral_core::i18n::tr("Pronto:"))
+                                }
+                                Err(m) => vitral_core::i18n::tr(m).into_owned(),
+                            };
+                            a.island.show_popup(Popup::Agent { name: "Conversor".into(), working: false, text }, Instant::now());
+                            a.dirty = true;
+                        }
+                    }
+                    _ => {
+                        if let Some(g) = &a.gfx {
+                            g.gpu.trim();
+                        }
+                        a.sync_regions();
                     }
                 }
                 LRESULT(0)
@@ -4203,6 +4347,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if hit(Owner::Prefs) {
                     crate::preferences::mark_bg_dirty();
+                }
+                if hit(Owner::Conv) {
+                    crate::convwheel::mark_bg_dirty();
                 }
                 if let (true, Some(s)) = (hit(Owner::Switcher), &mut a.switcher) {
                     if let Some(w) = s.win_mut() {

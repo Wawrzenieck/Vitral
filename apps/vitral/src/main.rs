@@ -11,6 +11,9 @@ mod agents;
 mod apps;
 mod autostart;
 mod browser;
+mod convwheel;
+mod ctxmenu;
+mod selection;
 mod dock;
 mod droptarget;
 mod minfx;
@@ -84,6 +87,22 @@ fn send_agent(name: &str, state: &str, text: &str, project: &str, session: &str)
     }
 }
 
+/// Entrega arquivos à roda de conversão do Vitral que já está aberto.
+fn send_convert(files: &[std::path::PathBuf]) -> bool {
+    unsafe {
+        let Ok(hwnd) = FindWindowW(app::CLASS_NAME, None) else { return false };
+        // Deixa o Vitral passar para a frente (quem tem a vez agora somos nós, abertos pelo Explorer).
+        let mut pid = 0u32;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        let list: Vec<String> = files.iter().map(|f| f.display().to_string().replace('\x1f', " ")).collect();
+        let payload = format!("converter\x1f{}", list.join("\x1f"));
+        let cds = COPYDATASTRUCT { dwData: COPYDATA_MAGIC, cbData: payload.len() as u32, lpData: payload.as_ptr() as *mut _ };
+        let mut result = 0usize;
+        SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result)).0 != 0
+    }
+}
+
 fn main() {
     let start = Instant::now();
     let opts = options::Options::parse(std::env::args().skip(1));
@@ -106,6 +125,11 @@ fn main() {
         let project = opts.agent_project.as_deref().or(detected.as_deref()).unwrap_or("");
         let ok = send_agent(name, state, text, project, opts.agent_session.as_deref().unwrap_or(""));
         std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    // Botão direito do Explorer: entrega os arquivos ao Vitral aberto (se não estiver, abre e mostra a roda).
+    if !opts.convert.is_empty() && send_convert(&opts.convert) {
+        std::process::exit(0);
     }
 
     let level = if std::env::var_os("VITRAL_DEBUG").is_some() { log::LevelFilter::Debug } else { log::LevelFilter::Info };

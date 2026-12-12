@@ -146,3 +146,15 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 - [ ] Restaurar (clique no ícone): a janela volta do ícone, sem nada voando no sentido contrário.
 - [ ] Durante a animação os ícones do dock não encolhem e crescem de novo.
 - [ ] Sair da tela cheia várias vezes seguidas: o Vitral não fecha sozinho.
+
+## Conversor de arquivos (roda)
+
+1. Na área de trabalho, clique uma vez numa foto e aperte **Ctrl+Alt+C**. A roda abre em volta do ícone.
+2. Passe o mouse nas fatias: o centro diz o formato e para que serve. Clique em **PNG**: aparece "Pronto" e o arquivo novo surge ao lado do original (nunca substitui nada; repete vira "nome (2)").
+3. Clique no centro ("Clique para mostrar"): a pasta abre com o arquivo selecionado.
+4. Numa pasta do Explorer, selecione 2 fotos e aperte Ctrl+Alt+C → escolha **PDF**: sai um PDF com uma página por foto.
+5. Botão direito num arquivo → **Converter com o Vitral** (no Windows 11: "Mostrar mais opções"). Com vários arquivos selecionados, todos entram na mesma roda.
+6. Arraste um arquivo até a ilha e solte: a roda abre embaixo dela; a fatia **Guardar** manda para a prateleira, como antes.
+7. Teclado: setas escolhem, Enter converte, 1–9 escolhem direto, Esc fecha. Clicar fora fecha.
+8. Um MP3/WAV → FLAC ou M4A; um ZIP → **Extrair** ou 7Z; uma pasta → ZIP.
+9. Configurações → Atalhos → **Conversor de arquivos** desligado: Ctrl+Alt+C não faz nada, o item some do botão direito e soltar na ilha volta a só guardar na prateleira.

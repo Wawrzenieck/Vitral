@@ -115,7 +115,6 @@ dependencies = [
 name = "vitral-convert"
 version = "0.0.1"
 dependencies = [
- "log",
  "windows 0.101.0",
  "windows-core 0.101.0",
 ]

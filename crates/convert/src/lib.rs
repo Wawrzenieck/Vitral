@@ -208,13 +208,20 @@ impl Action {
     pub fn hint(self) -> &'static str {
         match self {
             Action::Image(ImgFmt::Ico) => "Ícone em 4 tamanhos",
-            Action::Image(_) => "Imagem",
+            Action::Image(ImgFmt::Png) => "Sem perder qualidade",
+            Action::Image(ImgFmt::Jpg) => "Menor, bom para fotos",
+            Action::Image(ImgFmt::Bmp) => "Sem compressão",
+            Action::Image(ImgFmt::Tiff) => "Para impressão",
+            Action::Image(ImgFmt::Gif) => "Até 256 cores",
             Action::ImagesToPdf => "Junta tudo num PDF",
             Action::PdfPages(_) => "Uma imagem por página",
             Action::Ocr => "Lê o texto da imagem",
+            Action::Compress(Pack::SevenZip) | Action::Repack(Pack::SevenZip) => "Compacta mais que o ZIP",
             Action::Compress(_) | Action::Repack(_) => "Compactar",
             Action::Extract => "Extrair para uma pasta",
-            Action::Media(MediaFmt::Mp3 | MediaFmt::M4a | MediaFmt::Wav | MediaFmt::Flac) => "Áudio",
+            Action::Media(MediaFmt::Mp3) => "Áudio que toca em tudo",
+            Action::Media(MediaFmt::Flac) => "Áudio sem perder qualidade",
+            Action::Media(MediaFmt::M4a | MediaFmt::Wav) => "Áudio",
             Action::Media(_) => "Vídeo",
             Action::TextToRtf | Action::ToText | Action::Office(_) => "Documento",
         }
