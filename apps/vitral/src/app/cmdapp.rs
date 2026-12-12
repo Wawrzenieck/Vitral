@@ -239,6 +239,41 @@ impl App {
                 Some(p) if crate::pinwin::show(&p) => {}
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
+            Cmd::DeskOrganize => match crate::deskicons::organize() {
+                Ok((n, groups)) => {
+                    log::info!("área de trabalho: {n} ícone(s) organizados em {} grupo(s)", groups.len());
+                    let groups: Vec<crate::fences::Group> = groups.into_iter().map(|(rect, t)| crate::fences::Group { rect, title: t.to_string() }).collect();
+                    crate::fences::save(&groups);
+                    if self.settings.get_bool("grupos_vidro", true) {
+                        crate::fences::show(&groups, !crate::appearance::light());
+                    }
+                    self.cmd_popup(tr("Ícones organizados por tipo").into_owned(), format!("{n} · {}", tr("\"voltar ícones\" desfaz")));
+                }
+                Err(e) => self.cmd_popup(tr("Não deu para organizar").into_owned(), tr(e).into_owned()),
+            },
+            Cmd::DeskSave => {
+                let n = crate::deskicons::save_layout();
+                self.cmd_popup(tr("Arranjo dos ícones guardado").into_owned(), format!("{n} · {}", tr("para estes monitores")));
+            }
+            Cmd::DeskRestore => match crate::deskicons::restore_layout() {
+                Some(n) => {
+                    crate::fences::save(&[]);
+                    crate::fences::hide();
+                    self.cmd_popup(tr("Arranjo dos ícones de volta").into_owned(), format!("{n}"))
+                }
+                None => self.cmd_popup(tr("Nenhum arranjo guardado para estes monitores").into_owned(), tr("Digite \"guardar ícones\" primeiro").into_owned()),
+            },
+            Cmd::DeskIcons(show) => {
+                let show = show.unwrap_or(!crate::deskicons::icons_visible());
+                if show && self.settings.get_bool("grupos_vidro", true) {
+                    crate::fences::show(&crate::fences::load(), !crate::appearance::light());
+                } else if !show {
+                    crate::fences::hide();
+                }
+                if !crate::deskicons::set_icons_visible(show) {
+                    self.cmd_popup(tr("Não achei os ícones da área de trabalho.").into_owned(), String::new());
+                }
+            }
             Cmd::Qr(text) => {
                 if !crate::qrwin::show(self.hwnd, &text) {
                     self.cmd_popup(tr("Texto grande demais para um QR Code").into_owned(), String::new());

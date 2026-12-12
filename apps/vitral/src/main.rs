@@ -9,7 +9,11 @@ mod activity;
 mod command;
 mod flow;
 mod layouts;
+mod deskclick;
+mod deskicons;
+mod fences;
 mod health;
+mod msgprof;
 mod pinwin;
 mod qrwin;
 mod app;
@@ -175,6 +179,7 @@ fn main() {
     }
     shelf::clear_images();
     watchdog::start(opts.restart);
+    msgprof::start();
     let code = app::run(opts, start);
     shelf::clear_images();
     log::logger().flush();

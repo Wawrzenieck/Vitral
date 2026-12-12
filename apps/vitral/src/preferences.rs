@@ -105,6 +105,9 @@ pub enum Action {
     ClipIgnored,
     ClipImages,
     RestoreSettings,
+    DeskOrganize,
+    DeskDoubleClick,
+    DeskMonitors,
 }
 
 /// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
@@ -353,6 +356,9 @@ const PAGES: [Page; 11] = [
             Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
             Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria."),
             Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
+            Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
+            Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
+            Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta."),
         ],
     ),
     Page(

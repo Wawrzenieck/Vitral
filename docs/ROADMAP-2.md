@@ -42,7 +42,12 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Proteções "não guardar" | ✅ mantidas | |
 
 ## 10. Organização da área de trabalho
-Grupos de vidro (fences), organizar por extensão, ocultar ícones com duplo clique, salvar layouts, restaurar após desconectar monitor, regras para arquivos novos, área temporária, grupos virtuais. **⏳ todos.**
+- ✅ Organizar por tipo (pastas, atalhos, documentos, imagens, vídeos, músicas, compactados): busca "organizar área de trabalho" ou Configurações › Área de trabalho. Guarda o arranjo antes; "voltar ícones" desfaz.
+- ✅ Grupos de vidro: painel translúcido com título atrás de cada grupo, na camada do papel de parede (sem injetar nada no Explorer). Somem quando os ícones são escondidos.
+- ✅ Esconder/mostrar ícones: busca "esconder ícones" e clique duplo num espaço vazio (desligado por padrão; liga em Configurações).
+- ✅ Guardar arranjo: automático a cada 5 min, um por combinação de monitores; "guardar ícones" na busca.
+- ✅ Voltar ao reconectar monitor: 4 s depois da troca, devolve o arranjo daquela combinação.
+- ⏳ Regras para arquivos novos (ex.: todo .pdf novo vai para o grupo Documentos), área temporária (limpa sozinha), grupos virtuais (grupo de atalhos que não são arquivos da área de trabalho), arrastar para redimensionar/mover um grupo.
 ⚠️ Mexer na posição dos ícones do Explorer sem injetar DLL só é possível pela interface `IFolderView` da área de trabalho (pública). Vou usá-la; os grupos ficam em janelas nossas atrás dos ícones.
 
 ## 11. Múltiplos monitores

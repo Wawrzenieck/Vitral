@@ -270,3 +270,12 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 ## Central de saúde
 1. Configurações › Geral › Central de saúde: mostra RAM, CPU, histórico (depois de 5 min), aberturas e erros.
 2. Configurações › Geral › Configurações anteriores: no primeiro dia avisa que não há cópia diferente; a partir do segundo dia volta para a de ontem.
+
+## Organização da área de trabalho
+Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área de trabalho › Exibir › Mostrar ícones). Para testar, ligue-os ali.
+1. Na busca do Vitral, digite `organizar area de trabalho` e Enter. Os ícones vão para colunas por tipo, com um painel de vidro e título atrás de cada grupo.
+   - Se aparecer o aviso sobre "Organizar ícones automaticamente", desligue essa opção no menu Exibir e repita.
+2. Digite `voltar icones`: cada ícone volta para onde estava e os painéis somem.
+3. Digite `esconder icones` e depois `mostrar icones`.
+4. Configurações › Área de trabalho › "Clique duplo esconde os ícones": ligue, dê dois cliques num espaço vazio da área de trabalho (esconde) e de novo (mostra). Dois cliques em cima de um ícone continuam abrindo o arquivo.
+5. Com os ícones arrumados do seu jeito, digite `guardar icones`. Desconecte um monitor e conecte de novo: uns 4 s depois, os ícones voltam ao lugar.

@@ -20,6 +20,8 @@ use windows::Win32::System::Threading::{CreateEventW, GetSystemTimes, SetEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub use scene::Lines;
+/// Janela do Explorer atrás dos ícones (para desenhar como filha dela).
+pub use host::worker;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {

@@ -38,6 +38,13 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Área de trabalho: organizar os ícones por tipo.
+    DeskOrganize,
+    /// Guardar / voltar o arranjo dos ícones (desta combinação de monitores).
+    DeskSave,
+    DeskRestore,
+    /// Mostrar (true), esconder (false) ou alternar (None) os ícones.
+    DeskIcons(Option<bool>),
 }
 
 /// Resultado de um comando: algo para executar ou um texto pronto para copiar.
@@ -211,6 +218,8 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         if s == 0 {
             out.push(run(Cmd::Snip(3), format!("{} 3 s", tr("Recortar a tela daqui a")), "Dá tempo de abrir um menu"));
         }
+    } else if let Some(c) = desk(&low) {
+        out.extend(c);
     } else if is(first, PATHS) && rest.is_empty() {
         out.push(run(Cmd::CopyPaths, tr("Copiar o caminho dos arquivos selecionados").into_owned(), "Selecione no Explorer antes de abrir a busca"));
     } else if is(first, PRIVATE) {
@@ -230,6 +239,38 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
 const SNIP: &[&str] = &["print", "captura", "capturar", "recorte", "screenshot", "snip", "captura de tela"];
 const OCR: &[&str] = &["ocr", "ler texto", "texto do print", "texto da imagem", "extrair texto"];
 const PIN: &[&str] = &["fixar print", "fixar imagem", "fixar captura", "pin", "flutuar"];
+
+/// Comandos da área de trabalho ("organizar area de trabalho", "esconder icones"...).
+fn desk(low: &str) -> Option<Vec<Out>> {
+    let desk_word = ["area de trabalho", "desktop", "escritorio", "bureau", "icones", "icons", "iconos", "icones da area"].iter().any(|w| low.contains(w));
+    if !desk_word {
+        return None;
+    }
+    let has = |ws: &[&str]| ws.iter().any(|w| low.contains(w));
+    let mut v = Vec::new();
+    if has(&["organizar", "organize", "arrumar", "ordenar", "organiser", "tidy"]) {
+        v.push(run(Cmd::DeskOrganize, tr("Organizar os ícones por tipo").into_owned(), "Pastas, atalhos, documentos, imagens... cada um no seu grupo"));
+    }
+    if has(&["guardar", "salvar", "save", "sauver"]) {
+        v.push(run(Cmd::DeskSave, tr("Guardar o arranjo dos ícones").into_owned(), "Para estes monitores; volta sozinho quando eles se reconectarem"));
+    }
+    if has(&["voltar", "restaurar", "restore", "restaurer"]) {
+        v.push(run(Cmd::DeskRestore, tr("Voltar o arranjo guardado dos ícones").into_owned(), "Põe cada ícone onde estava"));
+    }
+    if has(&["esconder", "ocultar", "hide", "cacher"]) {
+        v.push(run(Cmd::DeskIcons(Some(false)), tr("Esconder os ícones da área de trabalho").into_owned(), "Os arquivos continuam lá"));
+    }
+    if has(&["mostrar", "show", "afficher", "exibir"]) {
+        v.push(run(Cmd::DeskIcons(Some(true)), tr("Mostrar os ícones da área de trabalho").into_owned(), ""));
+    }
+    if v.is_empty() {
+        v.push(run(Cmd::DeskOrganize, tr("Organizar os ícones por tipo").into_owned(), "Pastas, atalhos, documentos, imagens... cada um no seu grupo"));
+        v.push(run(Cmd::DeskIcons(None), tr("Esconder ou mostrar os ícones").into_owned(), "Os arquivos continuam lá"));
+        v.push(run(Cmd::DeskSave, tr("Guardar o arranjo dos ícones").into_owned(), "Para estes monitores; volta sozinho quando eles se reconectarem"));
+        v.push(run(Cmd::DeskRestore, tr("Voltar o arranjo guardado dos ícones").into_owned(), "Põe cada ícone onde estava"));
+    }
+    Some(v)
+}
 
 const PATHS: &[&str] = &["caminho", "caminhos", "path", "paths", "ruta", "chemin"];
 const PRIVATE: &[&str] = &["privado", "private", "privada", "prive"];
@@ -627,6 +668,9 @@ mod tests {
         assert_eq!(cmds("print 5"), vec![Cmd::Snip(5)]);
         assert_eq!(cmds("ocr"), vec![Cmd::Ocr(None)]);
         assert_eq!(cmds("fixar print"), vec![Cmd::PinImage(None)]);
+        assert_eq!(cmds("organizar area de trabalho"), vec![Cmd::DeskOrganize]);
+        assert_eq!(cmds("esconder ícones"), vec![Cmd::DeskIcons(Some(false))]);
+        assert_eq!(cmds("area de trabalho").len(), 4);
         assert!(parse("spotify", Some(clip)).is_empty());
     }
 

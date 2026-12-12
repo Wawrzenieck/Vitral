@@ -106,6 +106,8 @@ const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_HEALTH: usize = 49;
 /// Redesenho do vidro adiado (ver `CAPTURE_MIN_GAP`).
 const TIMER_CAPTURE_LATER: usize = 50;
+/// Depois de um monitor sair ou voltar: devolve o arranjo dos ícones.
+const TIMER_DESK_RESTORE: usize = 51;
 /// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
 const CAPTURE_MIN_GAP: Duration = Duration::from_millis(250);
 const TIMER_GAME_OVERLAY: usize = 12;
@@ -242,6 +244,8 @@ pub struct App {
     capture_deferred: bool,
     /// Desde quando o fundo está mudando sem parar.
     capture_burst: Instant,
+    /// Última vez que um monitor saiu ou voltou.
+    desk_display_change: Option<Instant>,
     /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
@@ -479,6 +483,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             capture_last: Instant::now(),
             capture_deferred: false,
             capture_burst: Instant::now(),
+            desk_display_change: None,
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -1259,6 +1264,9 @@ impl App {
             log::info!("primeiro quadro na tela em {ms} ms desde o início");
             let dir = vitral_core::paths::data_dir();
             crate::health::record_start(&dir, ms);
+            if self.settings.get_bool("grupos_vidro", true) && !self.safe_mode && crate::deskicons::icons_visible() {
+                crate::fences::show(&crate::fences::load(), !crate::appearance::light());
+            }
             let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             crate::health::daily_backup(&dir, &format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay));
             self.health_cpu.sample();
@@ -2165,6 +2173,11 @@ impl App {
             crate::keyhook::start(h);
         } else {
             crate::keyhook::stop();
+        }
+        if self.settings.get_bool("icones_clique_duplo", false) && !self.safe_mode {
+            crate::deskclick::start(h);
+        } else {
+            crate::deskclick::stop();
         }
         let want = self.settings.get_bool("janelas_teclado", true);
         if want == self.tile_keys {
@@ -3459,6 +3472,9 @@ impl App {
             (Action::Export, "Exportar"),
             (Action::Import, "Importar"),
             (Action::RestoreSettings, "Restaurar"),
+            (Action::DeskOrganize, "Organizar"),
+            (Action::DeskDoubleClick, state(flag("icones_clique_duplo", false))),
+            (Action::DeskMonitors, state(flag("icones_voltar_monitores", true))),
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
@@ -4012,6 +4028,15 @@ impl App {
                 self.settings.set("historico_apagar_horas", &next.to_string());
             }
             ClipIgnored => self.settings.set("historico_ignorar", ""),
+            DeskOrganize => {
+                self.run_command(crate::command::Cmd::DeskOrganize, HWND::default());
+                return;
+            }
+            DeskDoubleClick => {
+                self.toggle_preference("icones_clique_duplo", false);
+                self.apply_window_keys();
+            }
+            DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
             ClipImages => self.toggle_preference("historico_imagens", true),
             _ => return,
         }
@@ -4484,6 +4509,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_DISPLAYCHANGE => {
                 log::info!("configuração de monitores mudou");
+                // O Explorer rearruma os ícones quando um monitor sai ou volta: espera ele terminar
+                // e devolve o arranjo guardado para esta combinação de monitores.
+                a.desk_display_change = Some(Instant::now());
+                let _ = SetTimer(Some(hwnd), TIMER_DESK_RESTORE, 4000, None);
                 if let Some(d) = &a.desktop {
                     d.rebuild();
                 }
@@ -4673,6 +4702,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let ram = process_stats::memory().private_working_set as f32 / 1048576.0;
                         let cpu = a.health_cpu.sample() as f32;
                         a.health.push(ram, cpu);
+                        // Guarda o arranjo dos ícones (por combinação de monitores), menos logo depois
+                        // de um monitor sair ou voltar, quando o Explorer pode estar rearrumando.
+                        if a.settings.get_bool("icones_voltar_monitores", true) && a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                            crate::deskicons::save_layout();
+                        }
+                    }
+                    TIMER_DESK_RESTORE => {
+                        let _ = KillTimer(Some(hwnd), TIMER_DESK_RESTORE);
+                        if a.settings.get_bool("icones_voltar_monitores", true) && crate::deskicons::has_layout() {
+                            if let Some(n) = crate::deskicons::restore_layout() {
+                                log::info!("área de trabalho: {n} ícone(s) de volta ao arranjo destes monitores");
+                            }
+                        }
                     }
                     TIMER_CAPTURE_LATER => {
                         let _ = KillTimer(Some(hwnd), TIMER_CAPTURE_LATER);
@@ -4966,6 +5008,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             m if m == crate::launcher::WM_APP_SEARCH_DATA => {
                 if let (Some(l), Some(d)) = (&mut a.launcher, &a.search) {
                     l.rebuild_keep(d);
+                }
+                LRESULT(0)
+            }
+            m if m == crate::deskclick::WM_APP_DESK_DBLCLICK => {
+                let (x, y) = ((lp.0 as u64 & 0xffff_ffff) as u32 as i32, ((lp.0 as u64) >> 32) as u32 as i32);
+                // Só em espaço vazio: confere se não caiu em cima de um ícone.
+                let (cw, ch) = crate::deskicons::spacing();
+                let p = crate::deskicons::to_icon_space(RECT { left: x, top: y, right: x, bottom: y });
+                let on_icon = crate::deskicons::list().iter().any(|i| p.left >= i.pos.x && p.left < i.pos.x + cw && p.top >= i.pos.y && p.top < i.pos.y + ch);
+                if !on_icon || !crate::deskicons::icons_visible() {
+                    crate::deskicons::set_icons_visible(!crate::deskicons::icons_visible());
                 }
                 LRESULT(0)
             }
