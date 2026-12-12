@@ -9,7 +9,7 @@ use vitral_media::MediaInfo;
 use vitral_glass::ShapeRect;
 
 use crate::activity::TaskKind;
-use crate::island::{ActKey, CHIP_W, ConvProgress, Island, Kind, MAX_ROWS, Popup, ROW_H};
+use crate::island::{ActKey, CHIP_W, Island, Kind, MAX_ROWS, Popup, ROW_H};
 use crate::text::{self, Fonts, glyph};
 
 pub struct Ctx<'a> {
@@ -964,6 +964,7 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::island::ConvProgress;
 
     #[test]
     fn activity_views_show_progress_size_and_names() {
