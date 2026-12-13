@@ -106,6 +106,29 @@ const TIMER_TRAY_IMPORT: usize = 11;
 const TIMER_HEALTH: usize = 49;
 /// Redesenho do vidro adiado (ver `CAPTURE_MIN_GAP`).
 const TIMER_CAPTURE_LATER: usize = 50;
+/// Editor visual: (linha, chave, valores, nomes, padrão). Cada clique passa para o próximo valor.
+const TWEAK_ROWS: [(crate::preferences::Action, &str, &[f32], &[&str], f32); 9] = [
+    (crate::preferences::Action::TweakRefraction, "ajuste_refracao", &[0.0, 0.5, 1.0, 1.5, 2.0], &["Nenhum", "Pouco", "Normal", "Mais", "Máximo"], 1.0),
+    (crate::preferences::Action::TweakOpacity, "ajuste_opacidade", &[0.4, 0.7, 1.0, 1.4, 1.8], &["Bem transparente", "Transparente", "Normal", "Mais opaco", "Opaco"], 1.0),
+    (crate::preferences::Action::TweakEdge, "ajuste_borda", &[0.0, 0.5, 1.0, 1.5, 2.0], &["Nenhum", "Pouco", "Normal", "Mais", "Máximo"], 1.0),
+    (crate::preferences::Action::TweakShine, "ajuste_reflexos", &[0.0, 0.5, 1.0, 1.5, 2.0], &["Nenhum", "Pouco", "Normal", "Mais", "Máximo"], 1.0),
+    (crate::preferences::Action::TweakGrain, "ajuste_granulacao", &[0.0, 1.0, 2.0, 3.0], &["Nenhum", "Normal", "Mais", "Máximo"], 1.0),
+    (crate::preferences::Action::TweakShadow, "ajuste_sombras", &[0.0, 0.5, 1.0, 1.5, 2.0], &["Nenhum", "Pouco", "Normal", "Mais", "Máximo"], 1.0),
+    (crate::preferences::Action::TweakCorners, "ajuste_cantos", &[-6.0, -3.0, 0.0, 3.0, 6.0], &["Retos", "Pouco arredondados", "Normal", "Mais arredondados", "Bem arredondados"], 0.0),
+    (crate::preferences::Action::AnimSpeed, "anim_velocidade", &[0.6, 0.8, 1.0, 1.4, 2.0], &["Lenta", "Calma", "Normal", "Rápida", "Muito rápida"], 1.0),
+    (crate::preferences::Action::AnimBounce, "anim_amortecimento", &[1.6, 1.0, 0.75, 0.55], &["Sem pulo", "Normal", "Elástica", "Muito elástica"], 1.0),
+];
+
+/// Índice do valor guardado (o mais próximo) na lista.
+fn tweak_index(settings: &Settings, key: &str, steps: &[f32], def: f32) -> usize {
+    let v = settings.get(key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(def);
+    steps.iter().enumerate().min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs())).map_or(0, |(i, _)| i)
+}
+
+fn tweak_label(settings: &Settings, key: &str, steps: &[f32], labels: &[&'static str], def: f32) -> &'static str {
+    labels[tweak_index(settings, key, steps, def)]
+}
+
 /// Depois de um monitor sair ou voltar: devolve o arranjo dos ícones.
 const TIMER_DESK_RESTORE: usize = 51;
 /// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
@@ -3535,7 +3558,10 @@ impl App {
             (Action::ClipAge, clip_age.as_str()),
             (Action::ClipIgnored, clip_ignored.as_str()),
             (Action::ClipImages, state(flag("historico_imagens", true))),
-        ].into_iter().map(|(action, value)| (action, value.to_string())).collect();
+            (Action::TweakReset, "Voltar"),
+        ]
+        .into_iter()
+        .chain(TWEAK_ROWS.iter().map(|(act, key, steps, labels, def)| (*act, tweak_label(&self.settings, key, steps, labels, *def)))).map(|(action, value)| (action, value.to_string())).collect();
         let (flow, flow_editor) = self.flow_rows();
         Snapshot {
             values,
@@ -4089,6 +4115,23 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            TweakReset => {
+                for (_, key, _, _, def) in TWEAK_ROWS {
+                    self.settings.set(key, &def.to_string());
+                }
+                self.save_settings();
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+            }
+            TweakRefraction | TweakOpacity | TweakEdge | TweakShine | TweakGrain | TweakShadow | TweakCorners | AnimSpeed | AnimBounce => {
+                if let Some((_, key, steps, _, def)) = TWEAK_ROWS.iter().find(|r| r.0 == action) {
+                    let next = (tweak_index(&self.settings, key, steps, *def) + 1) % steps.len();
+                    self.settings.set(key, &steps[next].to_string());
+                    self.save_settings();
+                    crate::appearance::refresh_look(&self.settings);
+                    self.redraw_everything();
+                }
+            }
             ClipImages => self.toggle_preference("historico_imagens", true),
             _ => return,
         }

@@ -1,6 +1,18 @@
 //! Mola física simples para animações (posição, escala, opacidade).
 //! Integração semi-implícita, estável para passos de 1/240 a 1/30 s.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// Velocidade (1 = normal) e amortecimento (1 = normal; menos = mais elástico) de todas as molas.
+static SPEED: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static DAMPING: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+/// Ajuste global das animações (editor visual). Vale na hora, até para molas já em movimento.
+pub fn set_motion(speed: f32, damping: f32) {
+    SPEED.store(speed.clamp(0.25, 4.0).to_bits(), Relaxed);
+    DAMPING.store(damping.clamp(0.3, 3.0).to_bits(), Relaxed);
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub value: f32,
@@ -40,7 +52,10 @@ impl Spring {
     }
 
     pub fn step(&mut self, dt: f32) {
-        let force = self.stiffness * (self.target - self.value) - self.damping * self.velocity;
+        let (speed, damp) = (f32::from_bits(SPEED.load(Relaxed)), f32::from_bits(DAMPING.load(Relaxed)));
+        // Mais rápido = mais tempo de mola por quadro (limitado para continuar estável).
+        let dt = (dt * speed).min(1.0 / 30.0);
+        let force = self.stiffness * (self.target - self.value) - self.damping * damp * self.velocity;
         self.velocity += force * dt;
         self.value += self.velocity * dt;
         if self.is_settled() {

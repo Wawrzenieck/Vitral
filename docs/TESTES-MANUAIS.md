@@ -295,3 +295,8 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 ## Conta-gotas e lupa
 1. Busca: `conta-gotas` e Enter. Clique em qualquer cor da tela: aparece a cor (ex.: #4A8FFF) e ela fica copiada. O clique não aperta nada embaixo. Botão direito cancela.
 2. Busca: `lupa`: abre a Lupa do Windows (Windows + Esc fecha).
+
+## Editor visual
+1. Configurações › Editor visual. Clique em Refração, Transparência, Borda, Reflexos, Granulação, Sombras e Cantos: o dock, a barra e a ilha mudam na hora.
+2. Velocidade das animações e Elasticidade: abra a busca ou passe o mouse no dock para ver a diferença.
+3. "Voltar ao padrão" desfaz tudo.

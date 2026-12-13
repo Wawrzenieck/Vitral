@@ -108,6 +108,16 @@ pub enum Action {
     DeskOrganize,
     DeskDoubleClick,
     DeskMonitors,
+    TweakRefraction,
+    TweakOpacity,
+    TweakEdge,
+    TweakShine,
+    TweakGrain,
+    TweakShadow,
+    TweakCorners,
+    AnimSpeed,
+    AnimBounce,
+    TweakReset,
 }
 
 /// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
@@ -143,7 +153,7 @@ struct RowView {
 struct Row(Action, &'static str, &'static str);
 struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 11] = [
+const PAGES: [Page; 12] = [
     Page(
         "Aparência",
         "Vidro Líquido, contraste e movimento.",
@@ -359,6 +369,22 @@ const PAGES: [Page; 11] = [
             Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
             Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
             Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta."),
+        ],
+    ),
+    Page(
+        "Editor visual",
+        "Mude e veja na hora no dock, na barra e na ilha. Vale por cima de qualquer tema.",
+        &[
+            Row(Action::TweakRefraction, "Refração", "Quanto o vidro entorta o fundo nas bordas."),
+            Row(Action::TweakOpacity, "Transparência", "Quanto da cor do tema cobre o fundo."),
+            Row(Action::TweakEdge, "Borda", "O brilho fino em volta do vidro."),
+            Row(Action::TweakShine, "Reflexos", "As duas luzes e o reflexo que segue o mouse."),
+            Row(Action::TweakGrain, "Granulação", "Textura de grão, como vidro jateado."),
+            Row(Action::TweakShadow, "Sombras", "A sombra embaixo do dock, da barra e dos painéis."),
+            Row(Action::TweakCorners, "Cantos", "Mais retos ou mais arredondados."),
+            Row(Action::AnimSpeed, "Velocidade das animações", "Abrir, fechar, ampliar e deslizar."),
+            Row(Action::AnimBounce, "Elasticidade", "Quanto as animações passam do ponto e voltam."),
+            Row(Action::TweakReset, "Voltar ao padrão", "Desfaz todos os ajustes desta página."),
         ],
     ),
     Page(

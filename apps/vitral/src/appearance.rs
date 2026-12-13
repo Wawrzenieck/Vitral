@@ -135,6 +135,34 @@ pub fn ensure_theme_example() -> std::path::PathBuf {
 
 const THEME_EXAMPLE: &str = "# Tema do Vitral. Copie este arquivo, mude o nome e os valores.\r\n# Tudo é opcional; o que faltar fica igual ao tema base.\r\n\r\n# base: vidro_liquido, vidro, acrilico, suave ou preto\r\nbase = vidro_liquido\r\n# cor do vidro: #RRGGBB ou R G B\r\ncor = #3A1E2E\r\n# quanto da cor aparece (0 a 1)\r\nopacidade = 0.42\r\n# cantos: soma ao arredondado (pode ser negativo)\r\ncantos = 2\r\n# refração e brilho da borda: 1 = normal\r\nrefracao = 1.1\r\nbrilho = 1.2\r\n# granulado (0 a 0,3) e saturação do fundo (1 = normal)\r\ngranulado = 0.02\r\nsaturacao = 1.3\r\n# cor de destaque (botões, seleção)\r\ndestaque = #FF8A5B\r\n";
 
+/// Ajustes do editor visual, por cima de qualquer tema: (chave na configuração, padrão).
+/// Refração, opacidade, borda, reflexos, granulação e sombras multiplicam; cantos somam (px).
+pub const TWEAKS: [(&str, f32); 7] = [
+    ("ajuste_refracao", 1.0),
+    ("ajuste_opacidade", 1.0),
+    ("ajuste_borda", 1.0),
+    ("ajuste_reflexos", 1.0),
+    ("ajuste_granulacao", 1.0),
+    ("ajuste_sombras", 1.0),
+    ("ajuste_cantos", 0.0),
+];
+static TWEAK: Mutex<[f32; 7]> = Mutex::new([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
+
+fn apply_tweaks(p: &mut GlassParams) {
+    let Ok(t) = TWEAK.lock() else { return };
+    let [refr, opac, edge, shine, grain, shadow, corners] = *t;
+    p.refraction *= refr;
+    p.chroma *= refr;
+    p.tint[3] = (p.tint[3] * opac).clamp(0.0, 1.0);
+    p.rim_intensity *= edge;
+    p.light1.intensity *= shine;
+    p.light2.intensity *= shine;
+    p.cursor_intensity *= shine;
+    p.grain = (p.grain * grain + if grain > 1.0 { 0.02 * (grain - 1.0) } else { 0.0 }).clamp(0.0, 0.3);
+    p.shadow_opacity *= shadow;
+    p.corner_radius = (p.corner_radius + corners).max(0.0);
+}
+
 /// Temas prontos do Vitral (mesmo formato dos instalados). Salvos na configuração como `pronto:<chave>`.
 pub const PRESETS: [(&str, &str, &str); 8] = [
     ("cristal", "Crystal Clear", "base = vidro_liquido\ncor = #F4F8FF\nopacidade = 0.10\nrefracao = 1.4\nbrilho = 1.4\ngranulado = 0\nsaturacao = 1.15\ndestaque = #5AA9FF"),
@@ -328,6 +356,13 @@ pub fn refresh_look(settings: &Settings) {
     let base = custom.as_ref().and_then(|c| c.base).unwrap_or_else(|| Theme::from_key(settings.get("tema")));
     THEME.store(base as u8, Relaxed);
     let custom_accent = custom.as_ref().and_then(|c| c.accent);
+    if let Ok(mut t) = TWEAK.lock() {
+        for (i, (k, d)) in TWEAKS.iter().enumerate() {
+            t[i] = settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(*d);
+        }
+    }
+    let num = |k: &str| settings.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+    vitral_ui::spring::set_motion(num("anim_velocidade"), num("anim_amortecimento"));
     if let Ok(mut c) = CUSTOM.lock() {
         *c = custom;
     }
@@ -430,6 +465,7 @@ pub fn rendered(mut p: GlassParams) -> GlassParams {
             t.apply(&mut p);
         }
     }
+    apply_tweaks(&mut p);
     if light() {
         p.tint = [1.0, 1.0, 1.0, if theme() == Theme::Black { 0.92 } else { p.tint[3].max(0.10) + 0.42 }];
         p.static_tint = [0.92, 0.93, 0.95];

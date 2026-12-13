@@ -66,7 +66,9 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 
 ## 13. Personalização visual com prévia ao vivo
 - ✅ Os 8 temas novos (Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal, OLED Black): menu da ilha › Tema, Configurações › Tema, ou a busca (`tema midnight`).
-- ⏳ Editor com prévia ao vivo: refração, transparência, desfoque, borda, reflexos, granulação, sombras, cor adaptativa, velocidade/elasticidade das animações (hoje dá para ajustar quase tudo isso num arquivo de tema na pasta de temas).
+- ✅ Editor visual (Configurações › Editor visual): refração, transparência, borda, reflexos, granulação, sombras, cantos, velocidade e elasticidade das animações. Muda na hora no dock, barra e ilha (a prévia é o próprio Vitral); "Voltar ao padrão" desfaz.
+- Desfoque: segue o nível em Configurações › Aparência › Qualidade do vidro. Cor adaptativa: Cor de destaque › "Do papel de parede" (já existia).
+- 📝 Vários docks ao mesmo tempo (um por monitor): não feito. O dock já aparece em qualquer monitor ao encostar o mouse na borda de baixo (0 MB a mais). Docks simultâneos custariam ~3–5 MB cada e mexeriam em ~40 pontos do código; fica como proposta, para o Thiago decidir.
 
 ## 14. Celular
 🟡 já existe: arquivos nos dois sentidos, controle remoto, QR cifrado, desligado por padrão.
