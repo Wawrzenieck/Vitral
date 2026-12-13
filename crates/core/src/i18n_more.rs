@@ -1150,4 +1150,11 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Apagar este grupo", "Supprimer ce groupe", "Elimina questo gruppo", "Удалить эту группу", "このグループを削除"),
     ("Apagar este grupo? Os arquivos não são apagados, só o painel.", "Supprimer ce groupe ? Les fichiers ne sont pas supprimés, seulement le panneau.", "Eliminare questo gruppo? I file non vengono eliminati, solo il pannello.", "Удалить эту группу? Файлы не удаляются, только панель.", "このグループを削除しますか？ファイルは削除されず、パネルだけが消えます。"),
     ("Editar", "Modifier", "Modifica", "Изменить", "編集"),
+    ("Capturar a tela", "Capturer l'écran", "Cattura lo schermo", "Снимок экрана", "画面をキャプチャ"),
+    ("Arraste para escolher a área · clique numa janela captura só ela · T = tela inteira · Esc cancela", "Faites glisser pour choisir la zone · cliquez une fenêtre pour la capturer seule · T = écran entier · Échap annule", "Trascina per scegliere l'area · clic su una finestra cattura solo quella · T = schermo intero · Esc annulla", "Выделите область · щелчок по окну — только оно · T — весь экран · Esc — отмена", "ドラッグで範囲 · ウィンドウをクリックでそのウィンドウ · T = 画面全体 · Esc でキャンセル"),
+    ("Captura", "Capture", "Schermata", "Снимок", "スクリーンショット"),
+    ("Capturar e anotar", "Capturer et annoter", "Cattura e annota", "Снимок с пометками", "キャプチャして注釈"),
+    ("Área, janela (um clique) ou tela inteira (T); abre com setas, desfoque e tarja", "Zone, fenêtre (un clic) ou écran entier (T) ; s'ouvre avec flèches, flou et masquage", "Area, finestra (un clic) o schermo intero (T); si apre con frecce, sfocatura e oscuramento", "Область, окно (щелчок) или весь экран (T); открывается со стрелками, размытием и закрашиванием", "範囲、ウィンドウ（クリック）、画面全体 (T)。矢印・ぼかし・黒塗り付きで開きます"),
+    ("Janelas no lugar ao reconectar monitores", "Fenêtres remises en place à la reconnexion des écrans", "Finestre al loro posto quando si ricollegano i monitor", "Окна на свои места при подключении мониторов", "モニター再接続時にウィンドウを元の位置へ"),
+    ("Quando um monitor volta, cada janela volta para onde estava nele.", "Quand un écran revient, chaque fenêtre retourne là où elle était.", "Quando un monitor torna, ogni finestra torna dov'era.", "Когда монитор возвращается, каждое окно возвращается на своё место.", "モニターが戻ると、各ウィンドウが元の位置に戻ります。"),
 ];

@@ -43,6 +43,8 @@ pub enum Cmd {
     /// Gravar a tela (verdadeiro = GIF, falso = vídeo MP4).
     Record(bool),
     RecordStop,
+    /// Captura própria: área, janela ou tela; abre no editor de anotações.
+    Shot,
     /// Editor de anotações para a imagem (ou o último print).
     Annotate(Option<std::path::PathBuf>),
     /// Manda um texto (ou link) para o celular conectado.
@@ -294,6 +296,7 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         let title = if s == 0 { tr("Recortar a tela agora").into_owned() } else { format!("{} {s} s", tr("Recortar a tela daqui a")) };
         out.push(run(Cmd::Snip(s), title, "Região, janela ou tela inteira; depois fica no histórico da busca"));
         if s == 0 {
+            out.push(run(Cmd::Shot, tr("Capturar e anotar").into_owned(), "Área, janela (um clique) ou tela inteira (T); abre com setas, desfoque e tarja"));
             out.push(run(Cmd::Snip(3), format!("{} 3 s", tr("Recortar a tela daqui a")), "Dá tempo de abrir um menu"));
         }
     } else if ["conta-gotas", "conta gotas", "contagotas", "pipeta", "eyedropper", "color picker", "pegar cor", "cor da tela", "cuentagotas", "pipette", "contagocce"].iter().any(|w| low.starts_with(w)) {

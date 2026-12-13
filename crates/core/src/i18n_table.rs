@@ -1171,4 +1171,11 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Apagar este grupo", "Delete this group", "Eliminar este grupo", "删除此分组"),
     ("Apagar este grupo? Os arquivos não são apagados, só o painel.", "Delete this group? The files are not deleted, only the panel.", "¿Eliminar este grupo? Los archivos no se eliminan, solo el panel.", "删除此分组？文件不会被删除，只删除面板。"),
     ("Editar", "Edit", "Editar", "编辑"),
+    ("Capturar a tela", "Capture the screen", "Capturar la pantalla", "截取屏幕"),
+    ("Arraste para escolher a área · clique numa janela captura só ela · T = tela inteira · Esc cancela", "Drag to choose the area · click a window to capture just it · T = whole screen · Esc cancels", "Arrastra para elegir el área · clic en una ventana captura solo esa · T = pantalla completa · Esc cancela", "拖动选择区域 · 单击窗口只截取该窗口 · T = 整个屏幕 · Esc 取消"),
+    ("Captura", "Screenshot", "Captura", "截图"),
+    ("Capturar e anotar", "Capture and annotate", "Capturar y anotar", "截图并标注"),
+    ("Área, janela (um clique) ou tela inteira (T); abre com setas, desfoque e tarja", "Area, window (one click) or whole screen (T); opens with arrows, blur and redaction", "Área, ventana (un clic) o pantalla completa (T); abre con flechas, desenfoque y tachado", "区域、窗口（单击）或整个屏幕 (T)；打开后可加箭头、模糊和遮挡"),
+    ("Janelas no lugar ao reconectar monitores", "Windows back in place when monitors reconnect", "Ventanas en su lugar al reconectar monitores", "重新连接显示器时窗口回到原位"),
+    ("Quando um monitor volta, cada janela volta para onde estava nele.", "When a monitor comes back, each window returns to where it was on it.", "Cuando un monitor vuelve, cada ventana vuelve a donde estaba en él.", "显示器重新连接后，每个窗口都会回到原来的位置。"),
 ];

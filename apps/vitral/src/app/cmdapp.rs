@@ -300,6 +300,9 @@ impl App {
                     self.cmd_popup(tr("Já tem uma gravação").into_owned(), tr("Digite \"parar gravação\" na busca ou clique em Parar").into_owned());
                 }
             }
+            Cmd::Shot => {
+                crate::recorder::start(self.hwnd, crate::recorder::Kind::Shot);
+            }
             Cmd::RecordStop => {
                 if !crate::recorder::stop() {
                     self.cmd_popup(tr("Nenhuma gravação em andamento").into_owned(), String::new());

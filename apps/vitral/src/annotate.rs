@@ -177,6 +177,15 @@ pub fn open(path: &Path) -> bool {
     true
 }
 
+/// Abre e já copia (para a captura recém-tirada ir direto para a área de transferência).
+pub fn open_and_copy(path: &Path) {
+    if open(path) {
+        if let Some(h) = ED.with(|e| e.borrow().as_ref().map(|e| e.hwnd)) {
+            press(h, Btn::Copy);
+        }
+    }
+}
+
 fn thickness(w: i32, h: i32) -> i32 {
     (w.max(h) / 350).max(3)
 }

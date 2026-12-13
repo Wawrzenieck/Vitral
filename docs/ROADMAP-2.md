@@ -16,7 +16,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 ## 8. Captura de tela
 | Função | Estado |
 |---|---|
-| Região / janela / tela | 🟡 usa o Recorte do Windows (`recorte` na busca) |
+| Região / janela / tela | ✅ `print` › "Capturar e anotar": arraste a área, clique numa janela ou T para a tela inteira; copia e abre no editor. O Recorte do Windows continua como opção |
 | Captura atrasada | ✅ `print 5` na busca |
 | Gravação de tela e GIF | ✅ `gravar tela` (MP4) ou `gif` na busca: escolhe a área, botão Parar, vai para Vídeos › Vitral |
 | OCR (copiar texto da imagem) | ✅ `ocr` na busca ou Ctrl+T numa imagem copiada |
@@ -57,7 +57,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Função | Estado |
 |---|---|
 | Mandar janela para outro monitor | ✅ (`monitor 2` na busca) |
-| Restaurar janelas ao reconectar | 🟡 o Flow já restaura layouts salvos |
+| Restaurar janelas ao reconectar | ✅ automático (Configurações › Área de trabalho › Janelas no lugar): cada janela volta para onde estava quando o monitor volta; o Flow continua com os layouts salvos |
 | Ilha no monitor escolhido ou **seguindo o mouse** (menu da ilha › Monitor) | ✅ |
 | Lembrar ilha e dock por combinação de monitores (volta sozinho ao reconectar) | ✅ |
 | Um dock em cada monitor ao mesmo tempo | 📝 proposta (ver abaixo) |

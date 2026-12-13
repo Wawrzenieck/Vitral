@@ -3619,6 +3619,7 @@ impl App {
             (Action::DeskDoubleClick, state(flag("icones_clique_duplo", false))),
             (Action::DeskMonitors, state(flag("icones_voltar_monitores", true))),
             (Action::DeskRules, state(flag("regras_novos_arquivos", false))),
+            (Action::WinMonitors, state(flag("janelas_voltar_monitores", true))),
             (Action::DeskTemp, "Abrir".into()),
             (Action::DeskEditGroups, "Editar".into()),
             (Action::DeskVirtual, "Criar".into()),
@@ -4257,6 +4258,7 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            WinMonitors => self.toggle_preference("janelas_voltar_monitores", true),
             DeskRules => {
                 self.desk_rules_toggle();
                 return;
@@ -4983,8 +4985,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.health.push(ram, cpu);
                         // Guarda o arranjo dos ícones (por combinação de monitores), menos logo depois
                         // de um monitor sair ou voltar, quando o Explorer pode estar rearrumando.
-                        if a.settings.get_bool("icones_voltar_monitores", true) && a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                        let calm = a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120));
+                        if a.settings.get_bool("icones_voltar_monitores", true) && calm {
                             crate::deskicons::save_layout();
+                        }
+                        if a.settings.get_bool("janelas_voltar_monitores", true) && calm {
+                            crate::winplaces::snapshot(&crate::deskicons::monitors_key());
                         }
                         let days = a.settings.get("temporaria_dias").and_then(|d| d.parse().ok()).unwrap_or(7u64);
                         crate::deskgroups::maybe_clean(&a.settings.get("pasta_temporaria").unwrap_or_default(), days);
@@ -4999,6 +5005,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     TIMER_DESK_RESTORE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DESK_RESTORE);
                         a.apply_screen_profile();
+                        if a.settings.get_bool("janelas_voltar_monitores", true) {
+                            let n = crate::winplaces::restore(&crate::deskicons::monitors_key());
+                            if n > 0 {
+                                log::info!("monitores: {n} janela(s) de volta ao lugar");
+                            }
+                        }
                         if a.settings.get_bool("icones_voltar_monitores", true) && crate::deskicons::has_layout() {
                             if let Some(n) = crate::deskicons::restore_layout() {
                                 log::info!("área de trabalho: {n} ícone(s) de volta ao arranjo destes monitores");

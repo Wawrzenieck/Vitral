@@ -23,6 +23,8 @@ pub const WM_APP_REC_DONE: u32 = WM_APP + 64;
 pub enum Kind {
     Mp4,
     Gif,
+    /// Captura de tela (área, janela ou tela inteira) que abre no editor de anotações.
+    Shot,
 }
 
 const KEY: COLORREF = COLORREF(0x00FF00FF);
@@ -160,8 +162,18 @@ fn paint_select(hwnd: HWND) {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let m = crate::sys::monitor_info(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)).rcMonitor;
-        let what = vitral_core::i18n::tr(if kind == Kind::Gif { "Gravar GIF" } else { "Gravar vídeo" });
-        let hint = format!("{what}\n{}", vitral_core::i18n::tr("Arraste para escolher a área · um clique grava a tela toda · Esc cancela"));
+        let hint = match kind {
+            Kind::Shot => format!(
+                "{}\n{}",
+                vitral_core::i18n::tr("Capturar a tela"),
+                vitral_core::i18n::tr("Arraste para escolher a área · clique numa janela captura só ela · T = tela inteira · Esc cancela")
+            ),
+            _ => format!(
+                "{}\n{}",
+                vitral_core::i18n::tr(if kind == Kind::Gif { "Gravar GIF" } else { "Gravar vídeo" }),
+                vitral_core::i18n::tr("Arraste para escolher a área · um clique grava a tela toda · Esc cancela")
+            ),
+        };
         let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
         let font = CreateFontW(-(20 * dpi / 96), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
         let oldf = SelectObject(mem, font.into());
@@ -225,15 +237,36 @@ unsafe extern "system" fn sel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 r.top += s.origin.y;
                 r.bottom += s.origin.y;
                 if r.right - r.left < 16 || r.bottom - r.top < 16 {
-                    // Clique sem arrastar: a tela inteira onde clicou.
                     let at = POINT { x: p.x + s.origin.x, y: p.y + s.origin.y };
-                    r = crate::sys::monitor_info(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)).rcMonitor;
+                    // Clique sem arrastar: na captura, a janela embaixo; na gravação, a tela toda.
+                    r = match (s.kind, window_at(hwnd, at)) {
+                        (Kind::Shot, Some(w)) => w,
+                        _ => crate::sys::monitor_info(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)).rcMonitor,
+                    };
                 }
-                begin(r, s.kind);
+                if s.kind == Kind::Shot {
+                    shot(r);
+                } else {
+                    begin(r, s.kind);
+                }
                 LRESULT(0)
             }
             WM_KEYDOWN if wp.0 == 0x1B => {
                 cancel_select();
+                LRESULT(0)
+            }
+            // T ou Enter: a tela inteira onde está o ponteiro.
+            WM_KEYDOWN if wp.0 == 0x54 || wp.0 == 0x0D => {
+                let Some(s) = SEL.with(|s| s.borrow_mut().take()) else { return LRESULT(0) };
+                let _ = DestroyWindow(hwnd);
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let r = crate::sys::monitor_info(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)).rcMonitor;
+                if s.kind == Kind::Shot {
+                    shot(r);
+                } else {
+                    begin(r, s.kind);
+                }
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
@@ -272,6 +305,78 @@ fn videos_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join("Vitral")
+}
+
+/// A janela visível logo abaixo da tela escura, no ponto (sem a sombra invisível do Windows).
+fn window_at(overlay: HWND, p: POINT) -> Option<RECT> {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    unsafe {
+        let mut h = GetWindow(overlay, GW_HWNDNEXT).ok();
+        while let Some(w) = h.filter(|w| !w.is_invalid()) {
+            h = GetWindow(w, GW_HWNDNEXT).ok();
+            if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() {
+                continue;
+            }
+            let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TRANSPARENT.0 != 0 {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+            if cloaked != 0 {
+                continue;
+            }
+            let mut r = RECT::default();
+            if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+                let _ = GetWindowRect(w, &mut r);
+            }
+            if p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom && r.right - r.left > 20 && r.bottom - r.top > 20 {
+                // Não passa da tela onde está.
+                let m = crate::sys::monitor_info(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)).rcMonitor;
+                return Some(RECT { left: r.left.max(m.left), top: r.top.max(m.top), right: r.right.min(m.right), bottom: r.bottom.min(m.bottom) });
+            }
+        }
+        None
+    }
+}
+
+/// Tira a foto da área, guarda em PNG, copia e abre no editor de anotações.
+fn shot(r: RECT) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w < 4 || h < 4 {
+        return;
+    }
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(dib) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, dib.into());
+            let _ = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT);
+            let _ = GdiFlush();
+            let n = px.len();
+            px.copy_from_slice(std::slice::from_raw_parts(bits as *const u8, n));
+            SelectObject(mem, old);
+            let _ = DeleteObject(dib.into());
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+    }
+    for a in px.chunks_exact_mut(4) {
+        a[3] = 255;
+    }
+    let dir = std::env::temp_dir().join("Vitral").join("capturas");
+    let _ = std::fs::create_dir_all(&dir);
+    let out = dir.join(format!("{} {}.png", vitral_core::i18n::tr("Captura"), stamp()));
+    if vitral_convert::save_png(&out, w as u32, h as u32, px).is_ok() {
+        log::info!("captura {w}×{h}");
+        crate::annotate::open_and_copy(&out);
+    }
 }
 
 /// Liga a borda, o botão e a thread de captura.
@@ -372,6 +477,7 @@ fn capture_loop(x: i32, y: i32, w: i32, h: i32, kind: Kind, out: &std::path::Pat
         match kind {
             Kind::Mp4 => mp4 = Some(vitral_convert::Mp4Writer::create(out, w as u32, h as u32, fps).map_err(|e| e.message.to_string())?),
             Kind::Gif => gif = Some(vitral_convert::GifWriter::create(out, w as u32, h as u32, 800).map_err(|e| e.message.to_string())?),
+            Kind::Shot => return Err("captura não grava".into()),
         }
         unsafe {
             let screen = GetDC(None);
@@ -533,6 +639,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, COLORREF(0x00FFFFFF));
                 let label = if kind == Kind::Gif { "GIF" } else { "" };
+                let _ = Kind::Shot;
                 let text = format!("{}:{:02} {label}   ■ {}", secs / 60, secs % 60, vitral_core::i18n::tr("Parar"));
                 let mut wide: Vec<u16> = text.encode_utf16().collect();
                 let mut tr = RECT { left: 30 * dpi / 96, top: 0, right: rc.right - 8, bottom: rc.bottom };

@@ -339,3 +339,7 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 2. `regras` (liga). Salve um PDF qualquer na área de trabalho: em ~2 s ele vai para o grupo Documentos. Crie um "Novo documento de texto" e demore para digitar o nome: ele só mexe depois que você terminar.
 3. `área temporária`: abre a pasta "Temporário (Vitral)" na área de trabalho.
 4. `grupo virtual Trabalho`: aparece um painel. Arraste 2 programas do Menu Iniciar ou do Explorer para dentro. Clique abre. Windows + D: o painel continua. Botão direito › Apagar este grupo.
+6. Busca `print` › "Capturar e anotar": clique numa janela (sai só ela, sem sombra), depois de novo arrastando uma área, depois apertando T (tela toda). Abre o editor e já fica copiado.
+
+## Monitores: janelas no lugar
+1. Com o Vitral aberto há 5 min ou mais, deixe janelas no monitor de 1280×720. Desconecte esse monitor e conecte de novo: em ~4 s as janelas voltam para ele.
