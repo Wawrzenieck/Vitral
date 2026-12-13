@@ -959,4 +959,9 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("O Windows não aceitou o modo panorâmico.", "Windows n'a pas accepté le mode panoramique.", "Windows non ha accettato la modalità panoramica.", "Windows не принял панорамный режим.", "Windows がパノラマモードを受け付けませんでした。"),
     ("Tema do Vitral:", "Thème Vitral :", "Tema di Vitral:", "Тема Vitral:", "Vitral のテーマ："),
     ("Dock, barra, ilha e painéis", "Dock, barre, île et panneaux", "Dock, barra, isola e pannelli", "Док, панель, остров и окна", "ドック、バー、アイランド、パネル"),
+    ("Conta-gotas", "Pipette", "Contagocce", "Пипетка", "スポイト"),
+    ("Clique em qualquer lugar da tela para copiar a cor (botão direito cancela)", "Cliquez n'importe où pour copier la couleur (clic droit annule)", "Fai clic in un punto dello schermo per copiare il colore (clic destro annulla)", "Щёлкните в любом месте экрана, чтобы скопировать цвет (правый щелчок — отмена)", "画面のどこかをクリックして色をコピー（右クリックで取消）"),
+    ("Lupa", "Loupe", "Lente di ingrandimento", "Экранная лупа", "拡大鏡"),
+    ("A Lupa do Windows (Windows + Esc fecha)", "La Loupe de Windows (Windows + Échap la ferme)", "La Lente di ingrandimento di Windows (Windows + Esc la chiude)", "Лупа Windows (Windows + Esc закрывает)", "Windows の拡大鏡（Windows + Esc で閉じる）"),
+    ("Cor copiada:", "Couleur copiée :", "Colore copiato:", "Цвет скопирован:", "コピーした色："),
 ];

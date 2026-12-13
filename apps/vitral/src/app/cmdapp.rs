@@ -48,7 +48,7 @@ impl App {
         crate::apps::launch("ms-screenclip:");
     }
 
-    fn cmd_popup(&mut self, title: String, text: String) {
+    pub(super) fn cmd_popup(&mut self, title: String, text: String) {
         self.flow_popup(title, text, None);
     }
 
@@ -257,7 +257,10 @@ impl App {
                 Some(p) if crate::pinwin::show(&p) => {}
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
-            Cmd::VitralTheme(key) => {
+            Cmd::Eyedropper => crate::eyedropper::start(self.hwnd),
+            Cmd::Magnifier => {
+                crate::apps::launch("magnify.exe");
+            }            Cmd::VitralTheme(key) => {
                 log::info!("tema: {key}");
                 self.settings.set("tema", &key);
                 self.save_settings();

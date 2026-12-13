@@ -5067,7 +5067,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
-            m if m == crate::deskclick::WM_APP_DESK_DBLCLICK => {
+            m if m == crate::eyedropper::WM_APP_EYEDROPPER => {
+                if lp.0 >= 0 {
+                    let (hex, rgb) = crate::eyedropper::describe(lp.0 as u32);
+                    crate::textedit::copy(hwnd, &hex);
+                    a.cmd_popup(format!("{} {hex}", vitral_core::i18n::tr("Cor copiada:")), rgb);
+                }
+                LRESULT(0)
+            }            m if m == crate::deskclick::WM_APP_DESK_DBLCLICK => {
                 let (x, y) = ((lp.0 as u64 & 0xffff_ffff) as u32 as i32, ((lp.0 as u64) >> 32) as u32 as i32);
                 // Só em espaço vazio: confere se não caiu em cima de um ícone.
                 let (cw, ch) = crate::deskicons::spacing();

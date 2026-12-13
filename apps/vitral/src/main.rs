@@ -11,6 +11,7 @@ mod flow;
 mod layouts;
 mod deskclick;
 mod deskicons;
+mod eyedropper;
 mod fences;
 mod health;
 mod wallpapers;

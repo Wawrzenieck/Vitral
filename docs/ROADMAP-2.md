@@ -80,7 +80,8 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Função | Estado |
 |---|---|
 | Sempre no topo, transparência de janela, QR, desligar agendado, manter acordado, relógios mundiais, proporções | ✅ (Vitral Command) |
-| Conta-gotas global, régua de pixels, lupa flutuante | ⏳ |
+| Conta-gotas global (`conta-gotas` na busca) e lupa (`lupa`, a do Windows) | ✅ |
+| Régua de pixels | ⏳ |
 | Renomear em lote, achar duplicados, analisar armazenamento | ⏳ |
 | Expansor de texto | ⏳ ⚠️ precisa de gancho de teclado global (permitido, sem admin); vou deixá-lo desligado por padrão |
 | Notas flutuantes, calendário ampliado, modo leitura, pastas favoritas, histórico de arquivos, monitor de internet | ⏳ |

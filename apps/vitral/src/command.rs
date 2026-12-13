@@ -40,6 +40,10 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Conta-gotas: o próximo clique na tela copia a cor.
+    Eyedropper,
+    /// Lupa do Windows.
+    Magnifier,
     /// Tema do Vitral (chave salva em `tema`, ex.: "pronto:oled" ou "vidro").
     VitralTheme(String),
     /// Papel de parede só no monitor N (abre a escolha da imagem).
@@ -247,6 +251,10 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         if s == 0 {
             out.push(run(Cmd::Snip(3), format!("{} 3 s", tr("Recortar a tela daqui a")), "Dá tempo de abrir um menu"));
         }
+    } else if ["conta-gotas", "conta gotas", "contagotas", "pipeta", "eyedropper", "color picker", "pegar cor", "cor da tela", "cuentagotas", "pipette", "contagocce"].iter().any(|w| low.starts_with(w)) {
+        out.push(run(Cmd::Eyedropper, tr("Conta-gotas").into_owned(), "Clique em qualquer lugar da tela para copiar a cor (botão direito cancela)"));
+    } else if ["lupa", "magnifier", "ampliar tela", "loupe", "lente", "zoom na tela"].iter().any(|w| low.starts_with(w)) {
+        out.push(run(Cmd::Magnifier, tr("Lupa").into_owned(), "A Lupa do Windows (Windows + Esc fecha)"));
     } else if let Some(c) = wall(&low) {
         out.extend(c);
     } else if let Some(c) = desk(&low) {
@@ -685,6 +693,8 @@ mod tests {
         assert_eq!(cmds("tema escuro"), vec![Cmd::Theme { light: false }]);
         assert_eq!(cmds("tema midnight"), vec![Cmd::VitralTheme("pronto:meia_noite".into())]);
         assert_eq!(cmds("tema oled"), vec![Cmd::VitralTheme("pronto:oled".into())]);
+        assert_eq!(cmds("conta-gotas"), vec![Cmd::Eyedropper]);
+        assert_eq!(cmds("lupa"), vec![Cmd::Magnifier]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
         assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);

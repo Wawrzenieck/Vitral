@@ -291,3 +291,7 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 1. Botão direito na ilha › Tema: aparecem Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal e OLED Black. Clique em cada um e veja dock, barra e ilha mudarem na hora.
 2. Na busca: `tema oled` e Enter.
 3. Configurações › Tema: o botão passa pelos temas novos também.
+
+## Conta-gotas e lupa
+1. Busca: `conta-gotas` e Enter. Clique em qualquer cor da tela: aparece a cor (ex.: #4A8FFF) e ela fica copiada. O clique não aperta nada embaixo. Botão direito cancela.
+2. Busca: `lupa`: abre a Lupa do Windows (Windows + Esc fecha).

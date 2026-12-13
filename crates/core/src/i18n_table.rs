@@ -980,4 +980,9 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("O Windows não aceitou o modo panorâmico.", "Windows did not accept panoramic mode.", "Windows no aceptó el modo panorámico.", "Windows 不接受全景模式。"),
     ("Tema do Vitral:", "Vitral theme:", "Tema de Vitral:", "Vitral 主题："),
     ("Dock, barra, ilha e painéis", "Dock, bar, island and panels", "Dock, barra, isla y paneles", "程序坞、菜单栏、灵动岛和面板"),
+    ("Conta-gotas", "Eyedropper", "Cuentagotas", "取色器"),
+    ("Clique em qualquer lugar da tela para copiar a cor (botão direito cancela)", "Click anywhere on screen to copy the color (right-click cancels)", "Haz clic en cualquier parte de la pantalla para copiar el color (clic derecho cancela)", "点击屏幕任意位置复制颜色（右键取消）"),
+    ("Lupa", "Magnifier", "Lupa", "放大镜"),
+    ("A Lupa do Windows (Windows + Esc fecha)", "Windows Magnifier (Windows + Esc closes it)", "La Lupa de Windows (Windows + Esc la cierra)", "Windows 放大镜（Windows + Esc 关闭）"),
+    ("Cor copiada:", "Color copied:", "Color copiado:", "已复制颜色："),
 ];
