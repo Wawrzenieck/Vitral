@@ -378,6 +378,7 @@ ficam com o próprio Windows; a ilha "seguindo o mouse" usa o timer de 2 s que j
 | + área de trabalho (4 min) | 23,9 MB | 25,5 MB | 0,058% | `medicoes/vitral-2026-12-12_18-13-15.csv` |
 | + múltiplos monitores (4 min) | 24,2 MB | 26,3 MB | 0,284% | `medicoes/vitral-2026-12-12_21-03-20.csv` |
 | + temas, conta-gotas, editor visual, ferramentas de arquivos, notas, régua, leitura, expansor, calendário ampliado (3 min) | 23,9 MB | 27,5 MB | 0,042% | `medicoes/vitral-2026-12-12_21-46-04.csv` |
+| + captura própria, janelas no lugar ao reconectar monitores, Configurações reorganizadas (busca, prévia, Desfazer, etiquetas de consumo) (4 min) | 24,6 MB | 25,9 MB | 0,037% | `medicoes/vitral-2026-12-12_23-01-55.csv` |
 
 Dentro das metas do núcleo (40 MB, < 0,5%). A diferença de CPU entre as medições é o uso do PC durante a coleta (tela mudando atrás do vidro).
 As ferramentas novas (notas, régua, modo leitura, expansor de texto, monitor de internet) só existem quando usadas ou ligadas: parado, 0 MB e nenhuma thread a mais.
