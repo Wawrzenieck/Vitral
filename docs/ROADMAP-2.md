@@ -57,7 +57,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Restaurar janelas ao reconectar | 🟡 o Flow já restaura layouts salvos |
 | Ilha no monitor escolhido ou **seguindo o mouse** (menu da ilha › Monitor) | ✅ |
 | Lembrar ilha e dock por combinação de monitores (volta sozinho ao reconectar) | ✅ |
-| Um dock em cada monitor ao mesmo tempo | ⏳ (cada dock a mais gasta ~3–5 MB: vai ser opcional) |
+| Um dock em cada monitor ao mesmo tempo | 📝 proposta (ver abaixo) |
 | Brilho por monitor | ✅ busca `brilho 2 70` (DDC/CI nos externos, tela do notebook direto) |
 | Papel de parede por monitor ou panorâmico | ✅ busca `papel de parede monitor 2` / `papel de parede panoramico` (pelo próprio Windows: 0 MB) |
 
@@ -71,8 +71,10 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 - 📝 Vários docks ao mesmo tempo (um por monitor): não feito. O dock já aparece em qualquer monitor ao encostar o mouse na borda de baixo (0 MB a mais). Docks simultâneos custariam ~3–5 MB cada e mexeriam em ~40 pontos do código; fica como proposta, para o Thiago decidir.
 
 ## 14. Celular
-🟡 já existe: arquivos nos dois sentidos, controle remoto, QR cifrado, desligado por padrão.
-⏳ texto nos dois sentidos, área de transferência com autorização, links para o navegador, touchpad, apresentação, mídia, fotos para pasta, progresso na ilha, lista de aparelhos.
+✅ pronto: arquivos nos dois sentidos, QR cifrado, desligado por padrão; touchpad, teclado, mídia e apresentação (já existiam);
+texto nos dois sentidos (no PC: `celular seu texto`; no celular: aba Texto), área de transferência do PC só com permissão (o PC pergunta; vale 10 min por aparelho),
+links do celular abertos no navegador do PC, fotos e vídeos vão para Imagens › Vitral (celular), progresso de arquivos grandes na ilha, lista de aparelhos na janela do QR Code.
+⚠️ A página do celular ainda está só em português (o resto do Vitral tem 8 idiomas).
 
 ## 15. Central de saúde
 ✅ pronto (Configurações › Geral › Central de saúde): RAM e CPU, estimativas por parte (marcadas como estimativa), GPU do vidro, histórico de 24 h com aviso de memória subindo, tempos de abertura, erros do registro, captura do vidro, modo de segurança, voltar às configurações de um dia anterior (7 cópias automáticas).

@@ -259,6 +259,13 @@ impl App {
             },
             Cmd::Open(p) => crate::apps::launch(&p.to_string_lossy()),
             Cmd::Sticky(text) => crate::stickies::create(&text),
+            Cmd::PhoneSend(text) => match &self.phone {
+                Some(p) => {
+                    p.send_text(&text);
+                    self.cmd_popup(tr("Enviado ao celular").into_owned(), tr("Aparece na aba Texto da página do celular").into_owned());
+                }
+                None => self.cmd_popup(tr("O celular está desligado").into_owned(), tr("Ligue em Configurações › Celular").into_owned()),
+            },
             Cmd::Ruler => crate::ruler::toggle(),
             Cmd::Reading => {
                 if usable(prev) {

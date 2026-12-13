@@ -130,6 +130,7 @@ pub mod glyph {
     pub const WIFI: &str = "\u{E701}";
     pub const ETHERNET: &str = "\u{E839}";
     pub const CELL: &str = "\u{EC05}";
+    pub const PHONE: &str = "\u{E8EA}";
     pub const BLUETOOTH: &str = "\u{E702}";
     pub const VOL0: &str = "\u{E992}";
     pub const VOL1: &str = "\u{E993}";

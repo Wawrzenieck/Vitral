@@ -418,6 +418,7 @@ fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, e: &Extra) 
                 TaskKind::Copy => (glyph::COPY, crate::appearance::accent()),
                 TaskKind::Install => (glyph::INSTALL, (0.75, 0.62, 1.0)),
                 TaskKind::Download => (glyph::DOWNLOAD, DOWNLOAD_COLOR),
+                TaskKind::Phone => (glyph::PHONE, (0.45, 0.85, 0.6)),
             };
             let frac = (t.permille > 0).then(|| t.permille as f32 / 1000.0);
             let (value, short) = match (t.permille > 0, t.detail.is_empty()) {

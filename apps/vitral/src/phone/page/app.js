@@ -56,9 +56,19 @@
     });
   }
 
+  // Nome curto do aparelho, para a lista do PC.
+  function devName() {
+    var ua = navigator.userAgent, m = ua.match(/Android [\d.]+; ([^;)]+)/);
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua)) return 'iPad';
+    if (m && m[1].trim() !== 'K') return 'Android · ' + m[1].replace(/ Build.*/, '').trim();
+    if (/Android/.test(ua)) return 'Android';
+    return 'Celular';
+  }
+
   function hello() {
     var t0 = Date.now();
-    api({ op: 'hello' }).then(function (r) {
+    api({ op: 'hello', dev: devName() }).then(function (r) {
       offset = r.json.time - Math.round((t0 + Date.now()) / 2);
       $('title').textContent = r.json.name || 'Vitral';
     }).catch(function () { setTimeout(hello, 3000); });
@@ -221,7 +231,9 @@
     }).catch(function () {});
   };
   $('from-pc').onclick = function () {
+    $('cmsg').textContent = 'Esperando a permissão no computador…';
     api({ op: 'getclip' }).then(function (r) {
+      if (r.json.denied) { $('cmsg').textContent = 'O computador não permitiu.'; return; }
       var t = $('clip');
       t.value = r.json.s || '';
       t.focus(); t.select();
@@ -230,6 +242,47 @@
       $('cmsg').textContent = r.json.s ? (copied ? 'Texto do PC copiado também no celular.' : 'Texto do PC acima (toque e segure para copiar).') : 'A área de transferência do PC não tem texto.';
     }).catch(function () {});
   };
+
+  // Abrir link no navegador do PC.
+  $('open-link').onclick = function () {
+    var u = $('link').value.trim();
+    if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+    if (!u) return;
+    api({ op: 'link', u: u }).then(function (r) {
+      $('lmsg').textContent = r.json.ok ? 'Aberto no computador.' : 'Esse endereço não parece um link.';
+      if (r.json.ok) $('link').value = '';
+    }).catch(function () {});
+  };
+
+  // Textos que o PC mandou (confere a cada 3 s enquanto a página está aberta).
+  function addInbox(s) {
+    var box = $('inbox');
+    if (box.firstChild && box.firstChild.className === 'msg') box.textContent = '';
+    var row = document.createElement('div'); row.className = 'file';
+    var name = document.createElement('div'); name.className = 'name'; name.textContent = s;
+    var b = document.createElement('button');
+    if (/^https?:\/\/\S+$/i.test(s)) {
+      b.textContent = 'Abrir';
+      b.onclick = function () { window.open(s, '_blank'); };
+    } else {
+      b.textContent = 'Copiar';
+      b.onclick = function () {
+        var t = $('clip'); t.value = s; t.select();
+        try { document.execCommand('copy'); b.textContent = 'Copiado'; } catch (e) {}
+      };
+    }
+    row.appendChild(name); row.appendChild(b);
+    box.insertBefore(row, box.firstChild);
+  }
+  function poll() {
+    if (document.hidden) return;
+    api({ op: 'inbox' }).then(function (r) {
+      var items = r.json.items || [];
+      if (items.length && navigator.vibrate) navigator.vibrate(30);
+      items.forEach(addInbox);
+    }).catch(function () {});
+  }
+  setInterval(poll, 3000);
 
   document.addEventListener('visibilitychange', function () { if (!document.hidden) hello(); });
 })();

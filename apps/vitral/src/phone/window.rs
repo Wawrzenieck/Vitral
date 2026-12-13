@@ -27,6 +27,17 @@ struct State {
 
 thread_local! {
     static OPEN: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Aparelhos que já conversaram com o PC (mostrados embaixo do QR Code).
+    static DEVICES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn set_devices(list: Vec<String>) {
+    DEVICES.with(|d| *d.borrow_mut() = list);
+    if let Some(h) = OPEN.with(|o| o.borrow().as_ref().map(|s| s.hwnd)) {
+        unsafe {
+            let _ = InvalidateRect(Some(h), None, true);
+        }
+    }
 }
 
 pub fn close() {
@@ -168,10 +179,17 @@ fn paint(s: &State, hdc: HDC) {
 
             SelectObject(hdc, s.font.into());
             SetTextColor(hdc, COLORREF(0x00_b2_a3_9a));
-            let text = format!(
-                "1. Deixe o celular no mesmo Wi-Fi deste computador.\n2. Abra a câmera e toque no link que aparecer.\n3. Salve a página nos favoritos (ou na tela inicial).\n\n{}",
+            let devices = DEVICES.with(|d| d.borrow().join(", "));
+            let mut text = format!(
+                "{}\n{}\n{}\n\n{}",
+                vitral_core::i18n::tr("1. Deixe o celular no mesmo Wi-Fi deste computador."),
+                vitral_core::i18n::tr("2. Abra a câmera e toque no link que aparecer."),
+                vitral_core::i18n::tr("3. Salve a página nos favoritos (ou na tela inicial)."),
                 s.address
             );
+            if !devices.is_empty() {
+                text.push_str(&format!("\n{} {devices}", vitral_core::i18n::tr("Aparelhos conectados:")));
+            }
             let mut buf: Vec<u16> = text.encode_utf16().collect();
             let mut r = RECT { left: px(20.0), top: y0 + total + px(14.0), right: rc.right - px(20.0), bottom: rc.bottom - px(72.0) };
             DrawTextW(hdc, &mut buf, &mut r, DT_LEFT | DT_WORDBREAK);

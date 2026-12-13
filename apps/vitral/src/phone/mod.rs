@@ -21,7 +21,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,15 +39,21 @@ const MAX_BODY: usize = CHUNK + 64 * 1024;
 const PAGE: &str = concat!(include_str!("page/head.html"), include_str!("page/crypto.js"), include_str!("page/app.js"), include_str!("page/tail.html"));
 
 pub enum Event {
-    /// Primeiro pedido de um aparelho desde que o módulo ligou.
-    Connected(IpAddr),
+    /// Aparelho que apareceu (endereço e nome, como "Android · Pixel 7").
+    Connected(IpAddr, String),
     /// Arquivo que terminou de chegar do celular.
     Received(PathBuf),
+    /// Arquivo chegando: (número do envio, nome, 0..=1000).
+    Progress(u64, String, u16),
+    /// Link que o celular mandou abrir no navegador do PC.
+    Link(String),
 }
 
 pub struct Phone {
     pub port: u16,
     pub url: String,
+    /// Textos do PC esperando o celular buscar.
+    outbox: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     events: Receiver<Event>,
@@ -102,8 +108,10 @@ impl Phone {
         let (tx, events) = channel();
         let owner = owner.0 as isize;
         let flag = stop.clone();
+        let outbox = Arc::new(Mutex::new(Vec::new()));
+        let out2 = outbox.clone();
         let thread = std::thread::Builder::new().name("celular".into()).stack_size(256 * 1024).spawn(move || {
-            let mut server = Server { keys: Keys::new(&secret), seen: HashMap::new(), known: Vec::new(), uploads: HashMap::new(), tx, owner };
+            let mut server = Server { keys: Keys::new(&secret), seen: HashMap::new(), known: Vec::new(), uploads: HashMap::new(), tx, owner, outbox: out2, clip_ok: HashMap::new() };
             for stream in listener.incoming() {
                 if flag.load(Ordering::Relaxed) {
                     break;
@@ -121,7 +129,15 @@ impl Phone {
             log::info!("celular: servidor parado");
         })?;
         log::info!("celular: esperando na porta {port}");
-        Ok(Self { port, url, stop, thread: Some(thread), events })
+        Ok(Self { port, url, outbox, stop, thread: Some(thread), events })
+    }
+
+    /// Guarda um texto para o celular buscar (a página confere a cada 3 s enquanto aberta).
+    pub fn send_text(&self, s: &str) {
+        let mut o = self.outbox.lock().unwrap();
+        if o.len() < 50 {
+            o.push(s.chars().take(20_000).collect());
+        }
     }
 
     /// Endereço sem a chave, para mostrar na tela.
@@ -159,6 +175,9 @@ struct Upload {
     path: PathBuf,
     written: u64,
     total: u64,
+    /// Número do envio (para a ilha) e o último progresso avisado.
+    task: u64,
+    shown: u16,
 }
 
 struct Server {
@@ -169,6 +188,9 @@ struct Server {
     uploads: HashMap<String, Upload>,
     tx: Sender<Event>,
     owner: isize,
+    outbox: Arc<Mutex<Vec<String>>>,
+    /// Até quando cada aparelho pode pegar a área de transferência do PC sem perguntar.
+    clip_ok: HashMap<IpAddr, Instant>,
 }
 
 fn now_ms() -> u64 {
@@ -256,8 +278,9 @@ impl Server {
         }
         if !self.known.contains(&ip) {
             self.known.push(ip);
+            let dev: String = req.get("dev").and_then(Value::str).unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect();
             log::info!("celular: aparelho {ip} conectado");
-            self.notify(Event::Connected(ip));
+            self.notify(Event::Connected(ip, dev));
         }
         let num = |k: &str| req.get(k).and_then(Value::num).unwrap_or(0.0);
         let text = |k: &str| req.get(k).and_then(Value::str).unwrap_or("").to_string();
@@ -285,7 +308,27 @@ impl Server {
                 ok()
             }
             "setclip" => pack(&format!("{{\"ok\":{}}}", remote::set_clipboard(&text("s"))), &[]),
-            "getclip" => pack(&format!("{{\"ok\":true,\"s\":{}}}", esc(&remote::clipboard().unwrap_or_default())), &[]),
+            "getclip" => {
+                if self.allow_clipboard(ip) {
+                    pack(&format!("{{\"ok\":true,\"s\":{}}}", esc(&remote::clipboard().unwrap_or_default())), &[])
+                } else {
+                    pack("{\"ok\":false,\"denied\":true}", &[])
+                }
+            }
+            "link" => {
+                let url = text("u");
+                let url = url.trim();
+                let ok = (url.starts_with("https://") || url.starts_with("http://")) && url.len() < 4096 && !url.contains(char::is_whitespace);
+                if ok {
+                    self.notify(Event::Link(url.to_string()));
+                }
+                pack(&format!("{{\"ok\":{ok}}}"), &[])
+            }
+            "inbox" => {
+                let items: Vec<String> = std::mem::take(&mut *self.outbox.lock().unwrap());
+                let list: Vec<String> = items.iter().map(|s| esc(s)).collect();
+                pack(&format!("{{\"ok\":true,\"items\":[{}]}}", list.join(",")), &[])
+            }
             "files" => pack(&files_json(), &[]),
             "get" => {
                 let i = num("i") as usize;
@@ -298,6 +341,26 @@ impl Server {
         })
     }
 
+    /// O celular quer o texto copiado no PC: pergunta na tela (a resposta vale 10 minutos).
+    fn allow_clipboard(&mut self, ip: IpAddr) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW};
+        let now = Instant::now();
+        if self.clip_ok.get(&ip).is_some_and(|t| *t > now) {
+            return true;
+        }
+        let text = crate::text::trf("O celular ({}) quer pegar o texto copiado neste computador. Permitir por 10 minutos?", &ip.to_string());
+        let title = vitral_core::i18n::tr("Vitral — celular");
+        let answer = unsafe {
+            MessageBoxW(None, &windows::core::HSTRING::from(text), &windows::core::HSTRING::from(title.as_ref()), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND)
+        };
+        let ok = answer == IDYES;
+        log::info!("celular: pedido da área de transferência {}", if ok { "permitido" } else { "recusado" });
+        if ok {
+            self.clip_ok.insert(ip, now + Duration::from_secs(600));
+        }
+        ok
+    }
+
     /// Recebe um pedaço de arquivo do celular, em ordem.
     fn put(&mut self, req: &Value, bytes: &[u8]) -> bool {
         let id = req.get("id").and_then(Value::str).unwrap_or("").to_string();
@@ -308,12 +371,13 @@ impl Server {
             return false;
         }
         if off == 0.0 {
-            let Some(path) = unique_path(&received_dir(), name) else { return false };
+            let Some(path) = unique_path(&received_dir_for(name), name) else { return false };
             if std::fs::File::create(&path).is_err() {
                 return false;
             }
             self.uploads.retain(|_, u| u.written < u.total);
-            self.uploads.insert(id.clone(), Upload { path, written: 0, total: total as u64 });
+            let task = now_ms();
+            self.uploads.insert(id.clone(), Upload { path, written: 0, total: total as u64, task, shown: 0 });
         }
         let Some(u) = self.uploads.get_mut(&id) else { return false };
         if u.written != off as u64 || u.written + bytes.len() as u64 > u.total {
@@ -324,6 +388,19 @@ impl Server {
             return false;
         }
         u.written += bytes.len() as u64;
+        // Progresso na ilha para arquivos grandes (de 5% em 5%).
+        let mut progress = None;
+        if u.total > 4 * CHUNK as u64 && u.written < u.total {
+            let permille = (u.written * 1000 / u.total.max(1)) as u16;
+            if permille >= u.shown + 50 {
+                u.shown = permille;
+                progress = Some((u.task, u.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), permille));
+            }
+        }
+        if let Some((task, name, permille)) = progress {
+            self.notify(Event::Progress(task, name, permille));
+        }
+        let Some(u) = self.uploads.get_mut(&id) else { return false };
         if u.written == u.total {
             let path = u.path.clone();
             self.uploads.remove(&id);
@@ -441,6 +518,27 @@ pub fn received_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join("Vitral (celular)");
     let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Fotos e vídeos vão para Imagens › Vitral (celular); o resto para Downloads.
+pub fn received_dir_for(name: &str) -> PathBuf {
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let media = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "dng", "mp4", "mov", "3gp", "m4v"].contains(&ext.as_str());
+    if !media {
+        return received_dir();
+    }
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    let base = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.ok().and_then(|p| unsafe {
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        s
+    });
+    let Some(base) = base else { return received_dir() };
+    let dir = PathBuf::from(base).join("Vitral (celular)");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return received_dir();
+    }
     dir
 }
 

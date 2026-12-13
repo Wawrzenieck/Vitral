@@ -318,6 +318,11 @@ pub struct App {
     last_audio_device: Option<(String, Instant)>,
     /// Atividades na ilha (cópias, instaladores, downloads, bateria de periféricos) ligadas.
     island_activities: bool,
+    /// Atividades do vigia e envios do celular (a ilha mostra as duas listas juntas).
+    scan_tasks: Vec<crate::activity::Task>,
+    phone_tasks: Vec<crate::activity::Task>,
+    /// Aparelhos que conversaram com o PC desde que o celular ligou.
+    phone_devices: Vec<(std::net::IpAddr, String)>,
     /// Vitral Flow: regras, liga/desliga geral, efeitos valendo e a regra aberta no editor.
     flow: crate::flow::Flow,
     flow_on: bool,
@@ -568,6 +573,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             rule_pending: Vec::new(),
             last_audio_device: None,
             island_activities: false,
+            scan_tasks: Vec::new(),
+            phone_tasks: Vec::new(),
+            phone_devices: Vec::new(),
             flow: crate::flow::Flow::load(),
             flow_on: false,
             flow_fx: Default::default(),
@@ -1595,9 +1603,36 @@ impl App {
         let events = self.phone.as_ref().map(|p| p.take_events()).unwrap_or_default();
         for e in events {
             let text = match e {
-                crate::phone::Event::Connected(ip) => crate::text::trf("Conectado ({})", &ip.to_string()),
+                crate::phone::Event::Connected(ip, dev) => {
+                    self.phone_devices.retain(|(i, _)| *i != ip);
+                    self.phone_devices.push((ip, dev.clone()));
+                    self.phone_devices.truncate(8);
+                    crate::phone::window::set_devices(self.phone_devices.iter().map(|(i, d)| if d.is_empty() { i.to_string() } else { format!("{d} ({i})") }).collect());
+                    let label = if dev.is_empty() { ip.to_string() } else { dev };
+                    crate::text::trf("Conectado ({})", &label)
+                }
+                crate::phone::Event::Progress(id, name, permille) => {
+                    let was_empty = self.island.tasks.is_empty();
+                    self.phone_tasks.retain(|t| t.id != id);
+                    self.phone_tasks.push(crate::activity::Task { kind: crate::activity::TaskKind::Phone, id, label: name, detail: String::new(), permille });
+                    self.island.tasks = self.scan_tasks.iter().chain(self.phone_tasks.iter()).cloned().collect();
+                    if was_empty {
+                        self.raise();
+                    }
+                    self.dirty = true;
+                    continue;
+                }
+                crate::phone::Event::Link(url) => {
+                    crate::apps::launch(&url);
+                    let short: String = url.split("://").nth(1).unwrap_or(&url).chars().take(48).collect();
+                    crate::text::trf("Link aberto: {}", &short)
+                }
                 crate::phone::Event::Received(path) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if self.phone_tasks.iter().any(|t| t.label == name) {
+                        self.phone_tasks.retain(|t| t.label != name);
+                        self.island.tasks = self.scan_tasks.iter().chain(self.phone_tasks.iter()).cloned().collect();
+                    }
                     if let Some(d) = &mut self.search {
                         d.shelf.add(vec![path]);
                     } else {
@@ -2558,7 +2593,8 @@ impl App {
         if was_empty && !tasks.is_empty() {
             log::info!("ilha: {} atividade(s) em andamento", tasks.len());
         }
-        self.island.tasks = tasks;
+        self.scan_tasks = tasks;
+        self.island.tasks = self.scan_tasks.iter().chain(self.phone_tasks.iter()).cloned().collect();
         if was_empty && !self.island.tasks.is_empty() {
             self.raise();
         }

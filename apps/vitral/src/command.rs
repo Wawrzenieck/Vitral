@@ -40,6 +40,8 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Manda um texto (ou link) para o celular conectado.
+    PhoneSend(String),
     /// Nota flutuante nova (com o texto, se tiver).
     Sticky(String),
     /// Régua de pixels na tela.
@@ -336,6 +338,17 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Duplicates, tr("Achar arquivos duplicados").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
     } else if starts(&["espaco", "armazenamento", "o que ocupa espaco", "storage", "disk space", "espacio", "espace disque", "spazio"]) {
         v.push(run(Cmd::Storage, tr("Ver o que ocupa espaço").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
+    } else if starts(&["enviar ao celular", "mandar pro celular", "mandar para o celular", "celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono"]) && !raw_rest.is_empty() {
+        let text = ["enviar ao celular", "mandar pro celular", "mandar para o celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono", "celular"]
+            .iter()
+            .find(|w| low.starts_with(*w))
+            .map(|w| raw_rest_after(raw_rest, w))
+            .unwrap_or_default();
+        if !text.is_empty() {
+            v.push(run(Cmd::PhoneSend(text.clone()), format!("{}: {}", tr("Mandar ao celular"), text.chars().take(40).collect::<String>()), "Aparece na aba Texto da página do celular"));
+        } else {
+            return None;
+        }
     } else if starts(&["nota flutuante", "post-it", "postit", "lembrete na tela", "sticky", "sticky note", "nota adhesiva", "note adhesive", "nota adesiva"]) {
         let text = ["nota flutuante", "post-it", "postit", "lembrete na tela", "sticky note", "sticky", "nota adhesiva", "note adhesive", "nota adesiva"]
             .iter()
@@ -788,6 +801,8 @@ mod tests {
         assert_eq!(cmds("nota flutuante Comprar pão"), vec![Cmd::Sticky("Comprar pão".into())]);
         assert_eq!(cmds("post-it"), vec![Cmd::Sticky(String::new())]);
         assert_eq!(cmds("régua"), vec![Cmd::Ruler]);
+        assert_eq!(cmds("celular https://exemplo.com"), vec![Cmd::PhoneSend("https://exemplo.com".into())]);
+        assert_eq!(cmds("enviar ao celular Oi, tudo bem?"), vec![Cmd::PhoneSend("Oi, tudo bem?".into())]);
         assert_eq!(cmds("modo leitura"), vec![Cmd::Reading]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);

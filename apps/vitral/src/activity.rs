@@ -55,6 +55,8 @@ pub enum TaskKind {
     Copy,
     Install,
     Download,
+    /// Arquivo chegando do celular.
+    Phone,
 }
 
 #[derive(Clone, Debug, PartialEq)]

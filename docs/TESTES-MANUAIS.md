@@ -314,3 +314,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Busca: `modo leitura`. Tudo em volta da janela da frente escurece; troque de janela e o escuro acompanha. De novo desliga.
 4. Configurações › Geral › Expansor de texto: ligue. No Bloco de Notas digite `;obg` e `;data`. "Editar abreviações" abre a lista.
 5. Clique no relógio da barra e na seta do topo do calendário: ele fica largo, com os próximos 14 dias. A seta de novo volta ao normal.
+
+## Celular (extras)
+1. Ligue o celular (Configurações › Celular) e abra a página pelo QR Code. Na janela do QR aparece "Aparelhos conectados" com o nome do celular.
+2. No PC, busca: `celular Oi do PC`. Em até 3 s aparece na aba Texto do celular, com botão Copiar. Com um link, o botão é Abrir.
+3. No celular, aba Texto › "Abrir no navegador do PC" com um endereço: abre no PC e a ilha avisa.
+4. "Pegar do PC": o PC pergunta se pode. Sim vale 10 minutos; Não, o celular mostra que não foi permitido.
+5. Mande uma foto: vai para Imagens › Vitral (celular). Um vídeo grande mostra o progresso na ilha.

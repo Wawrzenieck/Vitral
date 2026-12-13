@@ -83,7 +83,7 @@ nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
   <div class="card"><h2>Enviar para o computador</h2>
     <input type="file" id="pick" multiple style="display:none">
     <button class="accent" style="width:100%" id="send-files">Escolher fotos ou arquivos</button>
-    <div class="bar" id="ubar"><i></i></div><div class="msg" id="umsg">Ficam na pasta Downloads › Vitral (celular).</div>
+    <div class="bar" id="ubar"><i></i></div><div class="msg" id="umsg">Fotos e vídeos vão para Imagens › Vitral (celular); o resto para Downloads › Vitral (celular).</div>
   </div>
 </section>
 <section id="t-text">
@@ -91,6 +91,14 @@ nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
     <textarea id="clip" placeholder="Escreva ou cole um texto"></textarea>
     <div class="row two" style="margin-top:10px"><button class="accent" id="to-pc">Copiar no PC</button><button id="from-pc">Pegar do PC</button></div>
     <div class="msg" id="cmsg"></div>
+  </div>
+  <div class="card"><h2>Abrir um link no PC</h2>
+    <input type="url" id="link" placeholder="https://…" autocomplete="off">
+    <button class="accent" style="width:100%;margin-top:10px" id="open-link">Abrir no navegador do PC</button>
+    <div class="msg" id="lmsg"></div>
+  </div>
+  <div class="card"><h2>Do computador</h2>
+    <div id="inbox"><div class="msg">No PC, digite na busca: celular seu texto</div></div>
   </div>
 </section>
 </main>
