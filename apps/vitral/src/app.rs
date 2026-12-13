@@ -1385,12 +1385,13 @@ impl App {
         if let Some(d) = &mut self.dock {
             d.set_fullscreen(fs, game);
         }
+        if let Some(b) = &mut self.topbar {
+            // Sempre igual à ilha (não faz nada se já estiver certo).
+            b.set_fullscreen(fs);
+        }
         if fs != self.hidden_fullscreen {
             log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
             self.hidden_fullscreen = fs;
-            if let Some(b) = &mut self.topbar {
-                b.set_fullscreen(fs);
-            }
             self.set_visible_state();
         }
         let want = (fs && self.settings.get_bool("modo_jogo", true)) || self.flow_fx.game;

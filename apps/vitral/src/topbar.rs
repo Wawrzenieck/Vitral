@@ -1811,7 +1811,10 @@ impl TopBar {
             m if m == WM_APP_BAR_APPBAR => {
                 match wp.0 as u32 {
                     ABN_POSCHANGED => self.update_appbar(),
-                    ABN_FULLSCREENAPP => self.set_fullscreen(lp.0 != 0),
+                    // O aviso do Windows de "tela cheia acabou" às vezes nunca chega (e camadas
+                    // transparentes de tela inteira também disparam o de "começou"): quem decide
+                    // é a checagem do app, a mesma da ilha.
+                    ABN_FULLSCREENAPP => {}
                     _ => {}
                 }
                 Some(LRESULT(0))
