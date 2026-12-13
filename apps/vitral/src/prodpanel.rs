@@ -616,6 +616,54 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
     y
 }
 
+/// Calendário ampliado: os próximos 14 dias, à direita do mês (coluna de `x` com largura `w`).
+pub fn draw_upcoming(c: &Ctx, x: f32, w: f32, today: i64, prod: Option<&Prod>) {
+    let pad = 14.0;
+    c.white(0.12);
+    c.fill_round(sr(c, rect(x, pad, 1.0, 540.0)), 0.0);
+    let x = x + pad;
+    let w = w - pad * 2.0;
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, "Próximos 14 dias", sr(c, rect(x, pad, w, 28.0)));
+    let mut y = pad + 40.0;
+    let events: Vec<Occurrence> = prod.map(|p| p.events(today * 1440, (today + 14) * 1440)).unwrap_or_default();
+    if events.is_empty() {
+        c.white(0.45);
+        text::draw(c.d2d, &c.fonts.body, c.brush, "Nada marcado.", sr(c, rect(x, y, w, 24.0)));
+        return;
+    }
+    let mut last_day = i64::MIN;
+    for o in &events {
+        let day = o.start.div_euclid(1440).max(today);
+        if day != last_day {
+            if y > 520.0 {
+                break;
+            }
+            last_day = day;
+            c.white(0.55);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &day_title(day, today), sr(c, rect(x, y, w, 18.0)));
+            y += 20.0;
+        }
+        if y > 530.0 {
+            break;
+        }
+        let col = if o.all_day { GREEN } else { crate::appearance::accent() };
+        c.color(col.0, col.1, col.2, 1.0);
+        c.fill_round(sr(c, rect(x + 2.0, y + 5.0, 3.0, 14.0)), c.s(1.5));
+        c.white(0.75);
+        let when = if o.all_day {
+            "Dia todo".to_string()
+        } else {
+            let (_, _, _, h, m) = time::from_min(o.start);
+            format!("{h:02}:{m:02}")
+        };
+        text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x + 12.0, y, 58.0, 24.0)));
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &o.title, sr(c, rect(x + 72.0, y, w - 72.0, 24.0)));
+        y += 24.0;
+    }
+}
+
 // ---------- clima ----------
 
 fn day_name(day: i64, today: i64) -> String {

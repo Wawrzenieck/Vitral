@@ -40,6 +40,14 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Nota flutuante nova (com o texto, se tiver).
+    Sticky(String),
+    /// Régua de pixels na tela.
+    Ruler,
+    /// Modo leitura: escurece em volta da janela da frente.
+    Reading,
+    /// Abre a lista de abreviações do expansor de texto.
+    Expansions,
     /// Abre um arquivo ou pasta.
     Open(std::path::PathBuf),
     /// Liga/desliga a pasta aberta no Explorer nos favoritos.
@@ -188,7 +196,7 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         if (1..=240).contains(&m) {
             out.push(run(Cmd::Focus(m), format!("{} {m} min", tr("Sessão de foco")), "Pomodoro com esse tempo de foco"));
         }
-    } else if is(first, THEME) {
+    } else if is(first, THEME) && !low.starts_with("modo leitura") && !low.starts_with("modo lectura") {
         let dark = ["escuro", "dark", "oscuro", "sombre", "scuro"];
         let light = ["claro", "light", "clair", "chiaro"];
         if rest.iter().any(|w| dark.contains(w)) {
@@ -328,12 +336,31 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Duplicates, tr("Achar arquivos duplicados").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
     } else if starts(&["espaco", "armazenamento", "o que ocupa espaco", "storage", "disk space", "espacio", "espace disque", "spazio"]) {
         v.push(run(Cmd::Storage, tr("Ver o que ocupa espaço").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
+    } else if starts(&["nota flutuante", "post-it", "postit", "lembrete na tela", "sticky", "sticky note", "nota adhesiva", "note adhesive", "nota adesiva"]) {
+        let text = ["nota flutuante", "post-it", "postit", "lembrete na tela", "sticky note", "sticky", "nota adhesiva", "note adhesive", "nota adesiva"]
+            .iter()
+            .find(|w| low.starts_with(*w))
+            .map(|w| raw_rest_after(raw_rest, w))
+            .unwrap_or_default();
+        v.push(run(Cmd::Sticky(text), tr("Nova nota flutuante").into_owned(), "Fica por cima das janelas e salva sozinha"));
+    } else if starts(&["regua", "regua de pixels", "ruler", "pixel ruler", "regla", "regle", "righello"]) {
+        v.push(run(Cmd::Ruler, tr("Régua de pixels").into_owned(), "Arraste; R gira; setas movem 1 px; Esc fecha"));
+    } else if starts(&["modo leitura", "leitura", "reading mode", "modo lectura", "mode lecture", "modalita lettura"]) {
+        v.push(run(Cmd::Reading, tr("Modo leitura").into_owned(), "Escurece em volta da janela da frente (de novo desliga)"));
+    } else if starts(&["expansoes", "abreviacoes", "expansor", "text expander", "abreviaturas", "abreviations"]) {
+        v.push(run(Cmd::Expansions, tr("Editar abreviações").into_owned(), "Liga o expansor em Configurações › Geral"));
     } else if starts(&["internet", "conexao", "monitor de internet", "connection", "conexion", "connexion", "connessione"]) {
         v.push(run(Cmd::NetStatus, tr("Como está a internet").into_owned(), "Sem gastar dados: pergunta ao Windows"));
     } else {
         return None;
     }
     Some(v)
+}
+
+/// O texto original depois das palavras do comando ("nota flutuante comprar pão" → "comprar pão").
+fn raw_rest_after(raw_rest: &str, words: &str) -> String {
+    let skip = words.split_whitespace().count().saturating_sub(1);
+    raw_rest.split_whitespace().skip(skip).collect::<Vec<_>>().join(" ")
 }
 
 /// "papel de parede panoramico", "papel de parede monitor 2".
@@ -758,6 +785,10 @@ mod tests {
         assert_eq!(cmds("o que ocupa espaço"), vec![Cmd::Storage]);
         assert_eq!(cmds("internet"), vec![Cmd::NetStatus]);
         assert_eq!(cmds("favoritar"), vec![Cmd::FavToggle]);
+        assert_eq!(cmds("nota flutuante Comprar pão"), vec![Cmd::Sticky("Comprar pão".into())]);
+        assert_eq!(cmds("post-it"), vec![Cmd::Sticky(String::new())]);
+        assert_eq!(cmds("régua"), vec![Cmd::Ruler]);
+        assert_eq!(cmds("modo leitura"), vec![Cmd::Reading]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
         assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);

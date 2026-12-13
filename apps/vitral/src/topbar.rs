@@ -144,6 +144,8 @@ pub(crate) enum PHit {
     PowerSettings,
     PrevMonth,
     NextMonth,
+    /// Calendário ampliado (mês + próximos 14 dias) ou normal.
+    CalWide,
     Today,
     Day(i64),
     AgendaSetup,
@@ -319,6 +321,10 @@ pub struct TopBar {
     /// Brilho da tela do notebook (o Windows avisa quando muda).
     pub brightness: Option<u32>,
     stats_on: bool,
+    /// Calendário ampliado, e onde ele abre (o relógio).
+    cal_wide: bool,
+    cal_anchor: D2D_RECT_F,
+    reopen_cal: bool,
     /// Uso das IAs (Codex, Claude, Gemini): lido num thread à parte a cada minuto.
     ai_on: bool,
     ai: Arc<Mutex<Vec<vitral_productivity::aiusage::Usage>>>,
@@ -462,6 +468,9 @@ impl TopBar {
             volume: None,
             brightness: None,
             stats_on: settings.get_bool("barra_cpu_memoria", false),
+            cal_wide: settings.get_bool("calendario_amplo", false),
+            cal_anchor: D2D_RECT_F::default(),
+            reopen_cal: false,
             ai_on: settings.get_bool("uso_ias", true),
             ai: Arc::new(Mutex::new(Vec::new())),
             ai_apps: Arc::new(Mutex::new(None)),
@@ -977,6 +986,9 @@ impl TopBar {
     }
 
     pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, mut tray: Option<&mut Tray>, prod: Option<&Prod>) -> windows_core::Result<()> {
+        if std::mem::take(&mut self.reopen_cal) {
+            let _ = self.open_panel(gpu, PanelKind::Calendar, self.cal_anchor);
+        }
         let now = Instant::now();
         if self.ai_on {
             self.ensure_ai_icons(gpu);
@@ -1542,7 +1554,7 @@ impl TopBar {
             PanelKind::Power => (330.0, 190.0),
             PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
-            PanelKind::Calendar => (320.0, 570.0),
+            PanelKind::Calendar => (if self.cal_wide { 680.0 } else { 320.0 }, 570.0),
             PanelKind::Focus => (360.0, 476.0),
             PanelKind::Weather => (340.0, 380.0),
         };
@@ -1671,9 +1683,22 @@ impl TopBar {
             PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys, &ai_icons),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
-                let y = draw_calendar(c, pw, &mut hits, hover, *month, *day, prod);
+                // Ampliado: o mês e o dia à esquerda, os próximos 14 dias à direita.
+                let lw = if pw > 400.0 { 320.0 } else { pw };
+                let y = draw_calendar(c, lw, &mut hits, hover, *month, *day, prod);
+                let wide_btn = rect(lw - 14.0 - 92.0, 14.0, 28.0, 28.0);
+                if hover == Some(PHit::CalWide) {
+                    c.white(0.15);
+                    c.fill_round(sr(c, wide_btn), c.s(8.0));
+                }
+                c.white(0.85);
+                text::draw(c.d2d, &c.fonts.icon, c.brush, if pw > 400.0 { glyph::LEFT } else { glyph::RIGHT }, sr(c, wide_btn));
+                hits.push((PHit::CalWide, wide_btn));
                 let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit, weather_only: false };
-                prodpanel::draw_cal_extra(c, &dw, pw, y, &mut hits, hover, &v, edits);
+                prodpanel::draw_cal_extra(c, &dw, lw, y, &mut hits, hover, &v, edits);
+                if pw > 400.0 {
+                    prodpanel::draw_upcoming(c, lw, pw - lw, today, prod);
+                }
             }
             PanelKind::Weather if *setup => {
                 let v = CalView { prod, day: today, setup: true, weather_on, focus_edit: *focus_edit, weather_only: true };
@@ -1806,6 +1831,7 @@ impl TopBar {
             }
         }
         Hit::Clock => {
+            self.cal_anchor = r;
             if let Some(g) = gpu {
                 let _ = self.open_panel(g, PanelKind::Calendar, r);
             }
@@ -2452,6 +2478,7 @@ impl TopBar {
                     return (done, req);
                 }
                 let mut close = false;
+                let mut reopen_cal = false;
                 let h = hit(p, pt.0, pt.1).map(|(h, _)| h);
                 match h {
                     Some(PHit::Bluetooth) => {
@@ -2661,6 +2688,13 @@ impl TopBar {
                         open_uri("ms-settings:batterysaver");
                         close = true;
                     }
+                    Some(PHit::CalWide) => {
+                        self.cal_wide = !self.cal_wide;
+                        settings.set_bool("calendario_amplo", self.cal_wide);
+                        let _ = settings.save();
+                        close = true;
+                        reopen_cal = true;
+                    }
                     Some(PHit::PrevMonth) => p.month -= 1,
                     Some(PHit::NextMonth) => p.month += 1,
                     Some(PHit::Today) => {
@@ -2729,6 +2763,8 @@ impl TopBar {
                     drop(self.panel.take());
         crate::app::schedule_trim();
                     self.dirty = true;
+                    // Reabre no próximo quadro (aqui não temos a placa de vídeo).
+                    self.reopen_cal = reopen_cal;
                 } else if let Some(p) = self.panel.as_mut() {
                     p.dirty = true;
                 }
@@ -3702,7 +3738,7 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
     let pad = 14.0;
     // Cabeçalho.
     let title = vitral_core::i18n::month_year(m as u32, y);
-    let r = rect(pad, pad, pw - pad * 2.0 - 64.0, 28.0);
+    let r = rect(pad, pad, pw - pad * 2.0 - 98.0, 28.0);
     c.white(0.95);
     text::draw(c.d2d, &c.fonts.title, c.brush, &title, sr(c, r));
     hits.push((PHit::Today, r));

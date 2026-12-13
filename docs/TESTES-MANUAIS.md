@@ -307,3 +307,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. `espaço`: relatório do que mais ocupa espaço na pasta.
 4. `favoritar` com a pasta aberta; depois `fav` lista as favoritas. `recentes` lista os últimos arquivos abertos.
 5. `internet` mostra a conexão. Em Configurações › Central de saúde/Diagnóstico, ligue "Avisar quando a internet cair" e desligue o Wi-Fi do celular-roteador para ver o aviso (opcional).
+
+## Pequenas ferramentas
+1. Busca: `nota flutuante Comprar pão`. A nota aparece por cima; escreva, arraste pela faixa de cima, mude o tamanho pela borda. Feche e abra o Vitral: ela volta. O ✕ apaga (fica em `%APPDATA%\Vitral\notas_flutuantes\apagadas`).
+2. Busca: `régua`. Arraste, aperte R para girar, rodinha muda o tamanho, passe o mouse para ver os pixels. Esc fecha.
+3. Busca: `modo leitura`. Tudo em volta da janela da frente escurece; troque de janela e o escuro acompanha. De novo desliga.
+4. Configurações › Geral › Expansor de texto: ligue. No Bloco de Notas digite `;obg` e `;data`. "Editar abreviações" abre a lista.
+5. Clique no relógio da barra e na seta do topo do calendário: ele fica largo, com os próximos 14 dias. A seta de novo volta ao normal.

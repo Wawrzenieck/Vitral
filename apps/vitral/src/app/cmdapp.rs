@@ -258,6 +258,22 @@ impl App {
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
             Cmd::Open(p) => crate::apps::launch(&p.to_string_lossy()),
+            Cmd::Sticky(text) => crate::stickies::create(&text),
+            Cmd::Ruler => crate::ruler::toggle(),
+            Cmd::Reading => {
+                if usable(prev) {
+                    unsafe {
+                        let _ = SetForegroundWindow(prev);
+                    }
+                }
+                let alpha = self.settings.get("leitura_escuro").and_then(|v| v.parse().ok()).unwrap_or(170u8);
+                let on = crate::reading::toggle(alpha);
+                self.cmd_popup(if on { tr("Modo leitura ligado") } else { tr("Modo leitura desligado") }.into_owned(), tr("\"modo leitura\" de novo desliga").into_owned());
+            }
+            Cmd::Expansions => {
+                crate::expander::load();
+                crate::apps::launch(&format!("notepad.exe \"{}\"", crate::expander::file().display()));
+            }
             Cmd::FavToggle => match crate::selection::folder_of(prev) {
                 Some(dir) => {
                     let on = crate::filetools::toggle_favorite(&dir);

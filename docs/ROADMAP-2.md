@@ -83,11 +83,11 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 |---|---|
 | Sempre no topo, transparência de janela, QR, desligar agendado, manter acordado, relógios mundiais, proporções | ✅ (Vitral Command) |
 | Conta-gotas global (`conta-gotas` na busca) e lupa (`lupa`, a do Windows) | ✅ |
-| Régua de pixels | ⏳ |
+| Régua de pixels (`régua`: arraste, R gira, setas 1 px, rodinha muda o tamanho) | ✅ |
 | Renomear em lote (`renomear Férias #`, desfaz com `renomear desfazer`), achar duplicados (`duplicados`), o que ocupa espaço (`espaço`) | ✅ |
-| Expansor de texto | ⏳ ⚠️ precisa de gancho de teclado global (permitido, sem admin); vou deixá-lo desligado por padrão |
+| Expansor de texto (Configurações › Geral; abreviações em `expansoes.txt`, `{data}` e `{hora}`) | ✅ desligado por padrão; só lê o teclado enquanto ligado, guarda só as últimas 40 letras na memória |
 | Pastas favoritas (`favoritar` / `fav`), histórico de arquivos (`recentes`), monitor de internet (`internet`; aviso automático em Configurações, desligado por padrão) | ✅ |
-| Notas flutuantes, calendário ampliado, modo leitura | ⏳ |
+| Notas flutuantes (`nota flutuante texto` ou `post-it`), calendário ampliado (seta no topo do calendário: mês + próximos 14 dias), modo leitura (`modo leitura`) | ✅ |
 
 ## Por último (pedido de 12/12): reorganizar as configurações
 Fazer depois de todas as funções acima. ⏳

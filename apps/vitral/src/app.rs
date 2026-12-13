@@ -1292,6 +1292,9 @@ impl App {
             if self.settings.get_bool("grupos_vidro", true) && !self.safe_mode && crate::deskicons::icons_visible() {
                 crate::fences::show(&crate::fences::load(), !crate::appearance::light());
             }
+            if !self.safe_mode {
+                crate::stickies::restore();
+            }
             let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             crate::health::daily_backup(&dir, &format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay));
             self.health_cpu.sample();
@@ -2198,6 +2201,11 @@ impl App {
             crate::keyhook::start(h);
         } else {
             crate::keyhook::stop();
+        }
+        if self.settings.get_bool("expansor_texto", false) && !self.safe_mode {
+            crate::expander::start();
+        } else {
+            crate::expander::stop();
         }
         if self.settings.get_bool("monitor_internet", false) {
             crate::netmon::start(h);
@@ -3565,6 +3573,8 @@ impl App {
             (Action::ClipImages, state(flag("historico_imagens", true))),
             (Action::TweakReset, "Voltar"),
             (Action::NetMonitor, state(flag("monitor_internet", false))),
+            (Action::TextExpander, state(flag("expansor_texto", false))),
+            (Action::TextExpanderEdit, "Abrir"),
         ]
         .into_iter()
         .chain(TWEAK_ROWS.iter().map(|(act, key, steps, labels, def)| (*act, tweak_label(&self.settings, key, steps, labels, *def)))).map(|(action, value)| (action, value.to_string())).collect();
@@ -4121,6 +4131,14 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            TextExpander => {
+                self.toggle_preference("expansor_texto", false);
+                self.apply_window_keys();
+            }
+            TextExpanderEdit => {
+                crate::expander::load();
+                crate::apps::launch(&format!("notepad.exe \"{}\"", crate::expander::file().display()));
+            }
             NetMonitor => {
                 self.toggle_preference("monitor_internet", false);
                 self.apply_window_keys();
@@ -4324,6 +4342,7 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
     if let Some(a) = app() {
         a.check_fullscreen();
         a.flow_windows_moved(Instant::now());
+        crate::reading::follow(unsafe { GetForegroundWindow() });
         watchdog::busy(watchdog::Ui::Foreground);
         a.raise();
         if let Some(d) = &mut a.dock {
@@ -5216,6 +5235,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     watchdog::idle();
                     a.pending_taskbar_hide = false;
                     log::info!("o Windows está encerrando a sessão");
+                    crate::stickies::close_all();
                     if a.taskbar_hidden {
                         a.unhook_tray();
                         vitral_shell::taskbar::restore();
@@ -5230,6 +5250,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_DESTROY => {
                 watchdog::detach_window();
                 watchdog::idle();
+                crate::stickies::close_all();
+                crate::reading::stop();
+                crate::expander::stop();
                 PostQuitMessage(0);
                 LRESULT(0)
             }
