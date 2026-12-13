@@ -2199,6 +2199,11 @@ impl App {
         } else {
             crate::keyhook::stop();
         }
+        if self.settings.get_bool("monitor_internet", false) {
+            crate::netmon::start(h);
+        } else {
+            crate::netmon::stop();
+        }
         if self.settings.get_bool("icones_clique_duplo", false) && !self.safe_mode {
             crate::deskclick::start(h);
         } else {
@@ -3559,6 +3564,7 @@ impl App {
             (Action::ClipIgnored, clip_ignored.as_str()),
             (Action::ClipImages, state(flag("historico_imagens", true))),
             (Action::TweakReset, "Voltar"),
+            (Action::NetMonitor, state(flag("monitor_internet", false))),
         ]
         .into_iter()
         .chain(TWEAK_ROWS.iter().map(|(act, key, steps, labels, def)| (*act, tweak_label(&self.settings, key, steps, labels, *def)))).map(|(action, value)| (action, value.to_string())).collect();
@@ -4115,6 +4121,10 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            NetMonitor => {
+                self.toggle_preference("monitor_internet", false);
+                self.apply_window_keys();
+            }
             TweakReset => {
                 for (_, key, _, _, def) in TWEAK_ROWS {
                     self.settings.set(key, &def.to_string());
@@ -5108,6 +5118,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let (Some(l), Some(d)) = (&mut a.launcher, &a.search) {
                     l.rebuild_keep(d);
                 }
+                LRESULT(0)
+            }
+            m if m == crate::filetools::WM_APP_TOOL_DONE => {
+                for (title, text, report) in crate::filetools::take_done() {
+                    a.cmd_popup(title, text);
+                    if let Some(r) = report {
+                        crate::apps::launch(&r.to_string_lossy());
+                    }
+                }
+                LRESULT(0)
+            }
+            m if m == crate::netmon::WM_APP_NET => {
+                let text = vitral_core::i18n::tr(crate::netmon::describe(wp.0 as i32)).into_owned();
+                let extra = if lp.0 == 1 { vitral_core::i18n::tr("Conexão tarifada (dados móveis)").into_owned() } else { String::new() };
+                log::info!("internet: {text}");
+                a.cmd_popup(text, extra);
                 LRESULT(0)
             }
             m if m == crate::eyedropper::WM_APP_EYEDROPPER => {

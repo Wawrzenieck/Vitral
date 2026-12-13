@@ -84,9 +84,10 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Sempre no topo, transparência de janela, QR, desligar agendado, manter acordado, relógios mundiais, proporções | ✅ (Vitral Command) |
 | Conta-gotas global (`conta-gotas` na busca) e lupa (`lupa`, a do Windows) | ✅ |
 | Régua de pixels | ⏳ |
-| Renomear em lote, achar duplicados, analisar armazenamento | ⏳ |
+| Renomear em lote (`renomear Férias #`, desfaz com `renomear desfazer`), achar duplicados (`duplicados`), o que ocupa espaço (`espaço`) | ✅ |
 | Expansor de texto | ⏳ ⚠️ precisa de gancho de teclado global (permitido, sem admin); vou deixá-lo desligado por padrão |
-| Notas flutuantes, calendário ampliado, modo leitura, pastas favoritas, histórico de arquivos, monitor de internet | ⏳ |
+| Pastas favoritas (`favoritar` / `fav`), histórico de arquivos (`recentes`), monitor de internet (`internet`; aviso automático em Configurações, desligado por padrão) | ✅ |
+| Notas flutuantes, calendário ampliado, modo leitura | ⏳ |
 
 ## Por último (pedido de 12/12): reorganizar as configurações
 Fazer depois de todas as funções acima. ⏳

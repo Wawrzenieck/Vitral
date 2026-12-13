@@ -40,6 +40,18 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Abre um arquivo ou pasta.
+    Open(std::path::PathBuf),
+    /// Liga/desliga a pasta aberta no Explorer nos favoritos.
+    FavToggle,
+    /// Renomeia os arquivos selecionados no Explorer (`#` vira o número).
+    Rename(String),
+    RenameUndo,
+    /// Acha arquivos duplicados / mostra o que ocupa espaço (pasta do Explorer ou a pessoal).
+    Duplicates,
+    Storage,
+    /// Estado da internet agora.
+    NetStatus,
     /// Conta-gotas: o próximo clique na tela copia a cor.
     Eyedropper,
     /// Lupa do Windows.
@@ -255,6 +267,8 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         out.push(run(Cmd::Eyedropper, tr("Conta-gotas").into_owned(), "Clique em qualquer lugar da tela para copiar a cor (botão direito cancela)"));
     } else if ["lupa", "magnifier", "ampliar tela", "loupe", "lente", "zoom na tela"].iter().any(|w| low.starts_with(w)) {
         out.push(run(Cmd::Magnifier, tr("Lupa").into_owned(), "A Lupa do Windows (Windows + Esc fecha)"));
+    } else if let Some(c) = files(&low, first, raw_rest) {
+        out.extend(c);
     } else if let Some(c) = wall(&low) {
         out.extend(c);
     } else if let Some(c) = desk(&low) {
@@ -278,6 +292,49 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
 const SNIP: &[&str] = &["print", "captura", "capturar", "recorte", "screenshot", "snip", "captura de tela"];
 const OCR: &[&str] = &["ocr", "ler texto", "texto do print", "texto da imagem", "extrair texto"];
 const PIN: &[&str] = &["fixar print", "fixar imagem", "fixar captura", "pin", "flutuar"];
+
+/// Pastas favoritas, recentes, renomear, duplicados, espaço e internet.
+fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
+    let starts = |ws: &[&str]| ws.iter().any(|w| low == *w || low.starts_with(&format!("{w} ")));
+    let mut v = Vec::new();
+    if starts(&["favoritar", "favorite", "favorito", "favoritar pasta"]) {
+        v.push(run(Cmd::FavToggle, tr("Favoritar a pasta aberta no Explorer").into_owned(), "De novo tira dos favoritos"));
+    } else if starts(&["fav", "favoritas", "favoritos", "pastas favoritas", "favorites", "favoris", "preferiti"]) {
+        let want = low.split_once(' ').map(|(_, r)| r).unwrap_or("");
+        let want = want.trim_start_matches("favoritas").trim();
+        for p in crate::filetools::favorites() {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+            if want.is_empty() || plain(&name).contains(want) {
+                v.push(run(Cmd::Open(p.clone()), name, &p.display().to_string()));
+            }
+        }
+        if v.is_empty() {
+            v.push(run(Cmd::FavToggle, tr("Favoritar a pasta aberta no Explorer").into_owned(), "Nenhuma pasta favorita ainda"));
+        }
+    } else if starts(&["recentes", "arquivos recentes", "historico de arquivos", "recent", "recent files", "recientes", "recents", "recenti"]) {
+        for p in crate::filetools::recent(12) {
+            let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            v.push(run(Cmd::Open(p), name, "Aberto recentemente"));
+        }
+    } else if is(first, &["renomear", "rename", "renombrar", "renommer", "rinomina"]) && !raw_rest.is_empty() {
+        if ["desfazer", "undo", "deshacer", "annuler", "annulla"].contains(&plain(raw_rest).as_str()) {
+            v.push(run(Cmd::RenameUndo, tr("Desfazer o último renomear").into_owned(), "Os arquivos voltam aos nomes de antes"));
+        } else {
+            v.push(run(Cmd::Rename(raw_rest.to_string()), format!("{} \"{raw_rest}\"", tr("Renomear os selecionados para")), "# vira 1, 2, 3… (sem #, o número vai no fim); a extensão fica"));
+        }
+    } else if starts(&["desfazer renomear", "undo rename"]) {
+        v.push(run(Cmd::RenameUndo, tr("Desfazer o último renomear").into_owned(), "Os arquivos voltam aos nomes de antes"));
+    } else if starts(&["duplicados", "arquivos duplicados", "duplicates", "duplicate files", "duplicadas", "doublons", "duplicati"]) {
+        v.push(run(Cmd::Duplicates, tr("Achar arquivos duplicados").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
+    } else if starts(&["espaco", "armazenamento", "o que ocupa espaco", "storage", "disk space", "espacio", "espace disque", "spazio"]) {
+        v.push(run(Cmd::Storage, tr("Ver o que ocupa espaço").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
+    } else if starts(&["internet", "conexao", "monitor de internet", "connection", "conexion", "connexion", "connessione"]) {
+        v.push(run(Cmd::NetStatus, tr("Como está a internet").into_owned(), "Sem gastar dados: pergunta ao Windows"));
+    } else {
+        return None;
+    }
+    Some(v)
+}
 
 /// "papel de parede panoramico", "papel de parede monitor 2".
 fn wall(low: &str) -> Option<Vec<Out>> {
@@ -695,6 +752,12 @@ mod tests {
         assert_eq!(cmds("tema oled"), vec![Cmd::VitralTheme("pronto:oled".into())]);
         assert_eq!(cmds("conta-gotas"), vec![Cmd::Eyedropper]);
         assert_eq!(cmds("lupa"), vec![Cmd::Magnifier]);
+        assert_eq!(cmds("renomear Férias #"), vec![Cmd::Rename("Férias #".into())]);
+        assert_eq!(cmds("renomear desfazer"), vec![Cmd::RenameUndo]);
+        assert_eq!(cmds("duplicados"), vec![Cmd::Duplicates]);
+        assert_eq!(cmds("o que ocupa espaço"), vec![Cmd::Storage]);
+        assert_eq!(cmds("internet"), vec![Cmd::NetStatus]);
+        assert_eq!(cmds("favoritar"), vec![Cmd::FavToggle]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
         assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);

@@ -300,3 +300,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 1. Configurações › Editor visual. Clique em Refração, Transparência, Borda, Reflexos, Granulação, Sombras e Cantos: o dock, a barra e a ilha mudam na hora.
 2. Velocidade das animações e Elasticidade: abra a busca ou passe o mouse no dock para ver a diferença.
 3. "Voltar ao padrão" desfaz tudo.
+
+## Ferramentas de arquivos
+1. Abra uma pasta de teste no Explorer, selecione 3 arquivos, abra a busca (Alt+Espaço) e digite `renomear Teste #`: viram Teste 1, Teste 2, Teste 3. Depois `renomear desfazer`.
+2. Com a pasta aberta, digite `duplicados`: um aviso aparece e, no fim, abre um relatório no Bloco de Notas.
+3. `espaço`: relatório do que mais ocupa espaço na pasta.
+4. `favoritar` com a pasta aberta; depois `fav` lista as favoritas. `recentes` lista os últimos arquivos abertos.
+5. `internet` mostra a conexão. Em Configurações › Central de saúde/Diagnóstico, ligue "Avisar quando a internet cair" e desligue o Wi-Fi do celular-roteador para ver o aviso (opcional).

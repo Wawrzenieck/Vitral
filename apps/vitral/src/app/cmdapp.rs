@@ -257,6 +257,46 @@ impl App {
                 Some(p) if crate::pinwin::show(&p) => {}
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
+            Cmd::Open(p) => crate::apps::launch(&p.to_string_lossy()),
+            Cmd::FavToggle => match crate::selection::folder_of(prev) {
+                Some(dir) => {
+                    let on = crate::filetools::toggle_favorite(&dir);
+                    let title = if on { tr("Pasta favoritada") } else { tr("Pasta tirada dos favoritos") };
+                    self.cmd_popup(title.into_owned(), format!("{} · {}", dir.display(), tr("digite \"fav\" na busca")));
+                }
+                None => self.cmd_popup(tr("Abra a pasta no Explorer antes").into_owned(), tr("Depois abra a busca e digite \"favoritar\"").into_owned()),
+            },
+            Cmd::Rename(pattern) => match crate::selection::of_window(prev) {
+                Some(p) => match crate::filetools::rename(&p.files, &pattern) {
+                    Ok(n) => self.cmd_popup(format!("{n} {}", tr("arquivo(s) renomeado(s)")), tr("\"renomear desfazer\" volta os nomes").into_owned()),
+                    Err(e) => self.cmd_popup(tr("Não deu para renomear").into_owned(), tr(e).into_owned()),
+                },
+                None => self.cmd_popup(tr("Selecione os arquivos no Explorer antes").into_owned(), String::new()),
+            },
+            Cmd::RenameUndo => {
+                let n = crate::filetools::undo_rename();
+                self.cmd_popup(format!("{n} {}", tr("arquivo(s) com o nome de volta")), String::new());
+            }
+            Cmd::Duplicates | Cmd::Storage => {
+                // A pasta selecionada, a aberta no Explorer, ou a pasta pessoal.
+                let dir = crate::selection::of_window(prev)
+                    .and_then(|p| p.files.into_iter().find(|f| f.is_dir()))
+                    .or_else(|| crate::selection::folder_of(prev))
+                    .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from));
+                if let Some(dir) = dir {
+                    self.cmd_popup(tr("Procurando… aviso quando terminar").into_owned(), dir.display().to_string());
+                    if matches!(cmd, Cmd::Duplicates) {
+                        crate::filetools::start_duplicates(self.hwnd, dir);
+                    } else {
+                        crate::filetools::start_storage(self.hwnd, dir);
+                    }
+                }
+            }
+            Cmd::NetStatus => {
+                let (level, metered) = crate::netmon::status();
+                let extra = if metered { tr("Conexão tarifada (dados móveis)").into_owned() } else { String::new() };
+                self.cmd_popup(tr(crate::netmon::describe(level)).into_owned(), extra);
+            }
             Cmd::Eyedropper => crate::eyedropper::start(self.hwnd),
             Cmd::Magnifier => {
                 crate::apps::launch("magnify.exe");

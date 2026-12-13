@@ -146,3 +146,32 @@ pub fn of_window(fg: HWND) -> Option<Picked> {
     }
     None
 }
+
+/// Pasta aberta no Explorer desta janela (a aba visível). `None` se não for o Explorer.
+pub fn folder_of(fg: HWND) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::IShellItem;
+    if fg.0.is_null() || !matches!(class_of(fg).as_str(), "CabinetWClass" | "ExploreWClass") {
+        return None;
+    }
+    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()? };
+    let n = unsafe { windows.Count().ok()? };
+    for i in 0..n {
+        let Ok(disp) = (unsafe { windows.Item(&VARIANT::from(i)) }) else { continue };
+        let Ok(app) = disp.cast::<IWebBrowserApp>() else { continue };
+        if unsafe { app.HWND() }.ok().map(|h| h.0 as isize) != Some(fg.0 as isize) {
+            continue;
+        }
+        let Some((fv, view)) = browser_of(&disp).and_then(|b| view_of(&b)) else { continue };
+        if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(view) }.as_bool() {
+            continue;
+        }
+        unsafe {
+            let item: IShellItem = fv.GetFolder().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = name.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(name.0 as *const _));
+            return path;
+        }
+    }
+    None
+}
