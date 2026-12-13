@@ -173,6 +173,8 @@ pub(crate) enum PHit {
     RemAdd,
     RemDel(u64),
     RemRow(u64),
+    /// Alterna a repetição (não repete → todo dia → dias úteis → toda semana).
+    RemRepeat(u64),
     DevOpen(u16),
     DevCopy(u16),
     DevStop(u32),
@@ -2960,13 +2962,19 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                     Request::None
                 }
                 prodpanel::F_REMINDER => {
-                    let t = p.edits[i].text.clone();
+                    let (t, repeat) = vitral_productivity::store::parse_repeat(&p.edits[i].text);
                     match vitral_productivity::store::parse_when(&t, prod::now_min()) {
                         Some((text, at)) if !text.trim().is_empty() => {
-                            pr.store.add_reminder(&text, at);
+                            pr.store.add_repeating(&text, at, repeat);
                             pr.dirty_store = true;
                             p.edits[i].take();
-                            p.hint = Some(crate::text::trf("Combinado: aviso {}.", &vitral_core::i18n::tr(&vitral_productivity::time::describe(at, prod::now_min()))));
+                            let at = pr.store.reminders.iter().rev().find(|r| r.text == text.trim()).map(|r| r.at).unwrap_or(at);
+                            let when = vitral_core::i18n::tr(&vitral_productivity::time::describe(at, prod::now_min())).into_owned();
+                            p.hint = Some(if repeat == vitral_productivity::store::Repeat::Never {
+                                crate::text::trf("Combinado: aviso {}.", &when)
+                            } else {
+                                crate::text::trf("Combinado: aviso {} e depois {}.", &when).replacen("{}", &vitral_core::i18n::tr(repeat.label()).to_lowercase(), 1)
+                            });
                             Request::Reminders
                         }
                         Some(_) => {
@@ -3066,6 +3074,13 @@ fn panel_action(p: &mut Panel, h: PHit, pr: &mut Prod, settings: &mut Settings) 
         PHit::RemDel(id) => {
             pr.store.reminders.retain(|r| r.id != id);
             pr.dirty_store = true;
+            Request::Reminders
+        }
+        PHit::RemRepeat(id) => {
+            if let Some(cur) = pr.store.reminders.iter().find(|r| r.id == id).map(|r| r.repeat) {
+                pr.store.set_repeat(id, cur.cycle(), prod::now_min());
+                pr.dirty_store = true;
+            }
             Request::Reminders
         }
         _ => Request::None,

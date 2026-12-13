@@ -33,10 +33,92 @@ pub enum Mode {
     Video(PathBuf),
 }
 
+/// Cada widget que pode aparecer na área de trabalho (de cima para baixo, nesta ordem).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Clock,
+    Date,
+    Weather,
+    World,
+    Reminder,
+    Tasks,
+    Timer,
+    Batteries,
+    System,
+    Music,
+    Photo,
+}
+
+impl Item {
+    pub const ALL: [Item; 11] = [
+        Item::Clock,
+        Item::Date,
+        Item::Weather,
+        Item::World,
+        Item::Reminder,
+        Item::Tasks,
+        Item::Timer,
+        Item::Batteries,
+        Item::System,
+        Item::Music,
+        Item::Photo,
+    ];
+
+    /// Chave nas configurações e se vem ligado.
+    pub fn setting(self) -> (&'static str, bool) {
+        match self {
+            Item::Clock => ("widget_relogio", true),
+            Item::Date => ("widget_data", true),
+            Item::Weather => ("widget_clima", true),
+            Item::World => ("widget_mundial", false),
+            Item::Reminder => ("widget_lembrete", true),
+            Item::Tasks => ("widget_tarefas", false),
+            Item::Timer => ("widget_temporizador", true),
+            Item::Batteries => ("widget_baterias", false),
+            Item::System => ("widget_sistema", true),
+            Item::Music => ("widget_musica", true),
+            Item::Photo => ("widget_foto", false),
+        }
+    }
+}
+
+/// Altura (DIP) da camada dos widgets para essa escolha.
+pub fn layer_height(items: &[Item], cities: usize) -> f32 {
+    let has = |i: Item| items.contains(&i);
+    let mut h = 16.0;
+    if has(Item::Clock) {
+        h += 92.0;
+    }
+    if has(Item::Date) {
+        h += 44.0;
+    }
+    let rows: usize = items
+        .iter()
+        .map(|i| match i {
+            Item::World => cities,
+            Item::Weather | Item::Reminder | Item::Tasks | Item::Timer | Item::Batteries | Item::System | Item::Music => 1,
+            _ => 0,
+        })
+        .sum();
+    if rows > 0 {
+        h += 14.0 + 26.0 * rows as f32 + 12.0;
+    }
+    if has(Item::Photo) {
+        h += scene::PHOTO_H + 12.0;
+    }
+    h
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub mode: Mode,
     pub widgets: bool,
+    /// Quais widgets mostrar.
+    pub items: Vec<Item>,
+    /// Relógio mundial: (nome da cidade, fuso do Windows).
+    pub cities: Vec<(String, String)>,
+    /// Pasta das fotos do widget de foto.
+    pub photos: Option<PathBuf>,
     /// Widgets sobre um cartão de vidro translúcido (desligado: só o texto com sombra).
     pub card: bool,
     /// Fora da tomada, o vídeo e a Aurora param (a imagem fica parada).
@@ -55,6 +137,11 @@ impl Config {
 pub struct Info {
     pub weather: Option<String>,
     pub music: Option<String>,
+    /// Próximo lembrete ("Lembrete 15:30 · Ligar").
+    pub reminder: Option<String>,
+    pub tasks: Option<String>,
+    pub timer: Option<String>,
+    pub batteries: Option<String>,
 }
 
 #[derive(Default)]
@@ -178,6 +265,56 @@ impl Stats {
     }
 }
 
+/// Hora de uma cidade ("Tóquio  03:05 +1"), pelo fuso do Windows.
+fn world_line(name: &str, tz_key: &str) -> Option<String> {
+    use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx};
+    unsafe {
+        for i in 0..400 {
+            let mut z = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            if EnumDynamicTimeZoneInformation(i, &mut z) != 0 {
+                return None;
+            }
+            let key = String::from_utf16_lossy(&z.TimeZoneKeyName);
+            if key.trim_end_matches('\0') != tz_key {
+                continue;
+            }
+            let utc = windows::Win32::System::SystemInformation::GetSystemTime();
+            let mut t = Default::default();
+            SystemTimeToTzSpecificLocalTimeEx(Some(&z), &utc, &mut t).ok()?;
+            let local = GetLocalTime();
+            let day = (t.wYear, t.wMonth, t.wDay).cmp(&(local.wYear, local.wMonth, local.wDay)) as i32;
+            let mark = match day {
+                1 => " +1",
+                -1 => " −1",
+                _ => "",
+            };
+            return Some(format!("{}  {:02}:{:02}{mark}", vitral_core::i18n::tr(name), t.wHour, t.wMinute));
+        }
+        None
+    }
+}
+
+/// Uma foto qualquer da pasta (diferente da atual, se houver outra).
+fn pick_photo(dir: &std::path::Path, current: Option<&std::path::Path>) -> Option<PathBuf> {
+    let list: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "heic" | "webp"))
+        })
+        .take(5000)
+        .collect();
+    if list.is_empty() {
+        return None;
+    }
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as usize ^ d.as_secs() as usize).unwrap_or(0);
+    let mut i = seed.wrapping_mul(2654435761) % list.len();
+    if list.len() > 1 && current == Some(list[i].as_path()) {
+        i = (i + 1) % list.len();
+    }
+    Some(list[i].clone())
+}
+
 /// Economia de bateria ligada, ou (se pedido) o notebook está fora da tomada.
 fn battery_saver(pause_on_battery: bool) -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -251,14 +388,14 @@ mod tests {
 
     #[test]
     fn buffers_never_bigger_than_needed() {
-        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, card: true, pause_on_battery: true };
+        let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, items: Vec::new(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
         // Vídeo 1920×1080 numa tela 2560×1080: usa 1920×810 do vídeo.
         assert_eq!(buffer_size(&video, true, (2560, 1080), Some((1920, 1080))), (1920, 810));
         // Tela 1080×1920 em pé: usa 608×1080 do vídeo.
         assert_eq!(buffer_size(&video, false, (1080, 1920), Some((1920, 1080))), (608, 1080));
         // Vídeo maior que a tela: a tela manda.
         assert_eq!(buffer_size(&video, false, (1920, 1080), Some((3840, 2160))), (1920, 1080));
-        let aurora = Config { mode: Mode::Aurora, widgets: true, card: true, pause_on_battery: true };
+        let aurora = Config { mode: Mode::Aurora, widgets: true, items: Item::ALL.to_vec(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
         assert_eq!(buffer_size(&aurora, true, (2560, 1080), None), (1280, 540));
         assert_eq!(buffer_size(&aurora, false, (1920, 1080), None), (960, 540));
     }
@@ -278,7 +415,12 @@ fn run(shared: Arc<Shared>) {
     };
     let event = HANDLE(shared.event as *mut _);
     let start = Instant::now();
-    let mut config = Config { mode: Mode::Windows, widgets: false, card: true, pause_on_battery: true };
+    let mut config = Config { mode: Mode::Windows, widgets: false, items: Vec::new(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
+    // Foto do widget: qual está na tela e quando trocar.
+    let mut photo: Option<PathBuf> = None;
+    let mut next_photo = Instant::now();
+    // Relógio mundial: refeito só quando o minuto muda.
+    let mut world: (String, Vec<String>) = (String::new(), Vec::new());
     let mut info = Info::default();
     let mut screens: Vec<scene::Screen> = Vec::new();
     let mut parent: Option<HWND> = None;
@@ -315,9 +457,16 @@ fn run(shared: Arc<Shared>) {
         if let Some(c) = inbox.config {
             let video_changed = c.mode != config.mode;
             // A Aurora usa meia resolução onde não há widgets: mudar o modo refaz as janelas.
-            need_build |= c.mode != config.mode || c.widgets != config.widgets;
-            if c.card != config.card {
+            need_build |= c.mode != config.mode
+                || c.widgets != config.widgets
+                || layer_height(&c.items, c.cities.len()) != layer_height(&config.items, config.cities.len());
+            if c.card != config.card || c.items != config.items || c.cities != config.cities {
                 screens.iter_mut().for_each(|s| s.widgets_dirty = true);
+            }
+            world.0.clear();
+            if c.photos != config.photos || !c.items.contains(&Item::Photo) {
+                photo = None;
+                next_photo = now;
             }
             config = c;
             if video_changed {
@@ -359,7 +508,8 @@ fn run(shared: Arc<Shared>) {
                     for (rect, primary, hmon) in mons {
                         let full = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                         let buffer = buffer_size(&config, primary, full, video_size);
-                        match scene::Screen::new(&gfx, p, rect, primary, hmon, buffer, config.widgets && primary) {
+                        let layer = (config.widgets && primary).then(|| layer_height(&config.items, config.cities.len()));
+                        match scene::Screen::new(&gfx, p, rect, primary, hmon, buffer, layer) {
                             Ok(s) => screens.push(s),
                             Err(e) => log::warn!("papel de parede: monitor sem janela ({e})"),
                         }
@@ -397,11 +547,41 @@ fn run(shared: Arc<Shared>) {
         // Textos dos widgets.
         if config.widgets {
             let (time, date, _) = now_lines();
-            if now.duration_since(last_stats) >= Duration::from_secs(5) {
+            let has = |i: Item| config.items.contains(&i);
+            if has(Item::System) && now.duration_since(last_stats) >= Duration::from_secs(5) {
                 last_stats = now;
                 lines.system = stats.line().or(lines.system.take());
             }
-            let fresh = Lines { time, date, weather: info.weather.clone(), system: lines.system.clone(), music: info.music.clone() };
+            if has(Item::Photo) && now >= next_photo {
+                next_photo = now + Duration::from_secs(15 * 60);
+                photo = config.photos.as_deref().and_then(|d| pick_photo(d, photo.as_deref()));
+            }
+            let mut rows: Vec<String> = Vec::new();
+            for item in &config.items {
+                match item {
+                    Item::Weather => rows.extend(info.weather.clone()),
+                    Item::World => {
+                        if world.0 != time {
+                            world = (time.clone(), config.cities.iter().filter_map(|(name, tz)| world_line(name, tz)).collect());
+                        }
+                        rows.extend(world.1.iter().cloned());
+                    }
+                    Item::Reminder => rows.extend(info.reminder.clone()),
+                    Item::Tasks => rows.extend(info.tasks.clone()),
+                    Item::Timer => rows.extend(info.timer.clone()),
+                    Item::Batteries => rows.extend(info.batteries.clone()),
+                    Item::System => rows.extend(lines.system.clone()),
+                    Item::Music => rows.extend(info.music.clone()),
+                    Item::Clock | Item::Date | Item::Photo => {}
+                }
+            }
+            let fresh = Lines {
+                time: if has(Item::Clock) { time } else { String::new() },
+                date: if has(Item::Date) { date } else { String::new() },
+                system: lines.system.clone(),
+                rows,
+                photo: if has(Item::Photo) { photo.clone() } else { None },
+            };
             if fresh != lines {
                 lines = fresh;
                 screens.iter_mut().filter(|s| s.primary).for_each(|s| s.widgets_dirty = true);

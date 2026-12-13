@@ -400,6 +400,13 @@ fn act_view(island: &Island, key: ActKey, media: Option<&MediaView>, e: &Extra) 
             let label = tr(&format!("Cronômetro {}", island.stopwatch_number(id))).into_owned();
             ActView { glyph: glyph::STOPWATCH, col: STOPWATCH_COLOR, label, value: t.clone(), short: t, frac: None }
         }
+        ActKey::Call => {
+            let (start, app) = island.call.as_ref()?;
+            let t = fmt_time(now.saturating_duration_since(*start));
+            let label = if app.is_empty() { tr("Chamada").into_owned() } else { format!("{} · {app}", tr("Chamada")) };
+            let col = if island.mic_muted { (1.0, 0.42, 0.38) } else { (0.40, 0.86, 0.55) };
+            ActView { glyph: glyph::PHONE, col, label, value: t.clone(), short: t, frac: None }
+        }
         ActKey::Event => {
             let (title, when) = island.event.as_ref()?;
             ActView { glyph: glyph::CALENDAR, col: EVENT_COLOR, label: title.clone(), value: when.clone(), short: when.clone(), frac: None }
@@ -782,6 +789,15 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
 }
 
 
+/// Botões "Adiar 10 min" e "Feito" do lembrete.
+pub fn reminder_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
+    let s = |v: f32| v * scale;
+    let (bw0, bw1, bh, gap) = (s(96.0), s(64.0), s(28.0), s(6.0));
+    let right = shape.x + shape.w - s(16.0);
+    let y = shape.y + (shape.h - bh) * 0.5;
+    [rect(right - bw1 - gap - bw0, y, bw0, bh), rect(right - bw1, y, bw1, bh)]
+}
+
 /// Botões "Converter" e "Organizar" do aviso de imagem baixada.
 pub fn offer_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
     let s = |v: f32| v * scale;
@@ -889,13 +905,20 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
                 text::draw(c.d2d, &c.fonts.body, c.brush, name, rect(tx + tw, y0, right - tx - tw, h));
             }
         }
-        Popup::Reminder { text: msg } => {
+        Popup::Reminder { text: msg, .. } => {
             c.color(1.0, 0.78, 0.35, 1.0);
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));
             let tx = x0 + icon_w + c.s(10.0);
-            let right = shape.x + shape.w - pad;
+            let [snooze, done] = reminder_buttons(shape, c.scale);
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            let tw = snooze.left - tx - c.s(6.0);
+            c.white(0.6);
+            text::draw(c.d2d, &c.fonts.body, c.brush, "Lembrete", rect(tx, top, tw, line));
             c.white(0.95);
-            text::draw(c.d2d, &c.fonts.title, c.brush, msg, rect(tx, y0, right - tx, h));
+            text::draw(c.d2d, &c.fonts.title, c.brush, msg, rect(tx, top + line, tw, line));
+            pill_button(c, snooze, "Adiar 10 min");
+            pill_button(c, done, "Feito");
         }
         Popup::Notice { app, title, body } => {
             c.color(0.55, 0.78, 1.0, 0.95);

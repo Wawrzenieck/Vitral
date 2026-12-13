@@ -20,6 +20,80 @@ pub struct Note {
     pub text: String,
 }
 
+/// Com que frequência o lembrete volta.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Never,
+    Daily,
+    /// Segunda a sexta.
+    Weekdays,
+    Weekly,
+}
+
+impl Repeat {
+    pub const ALL: [Repeat; 4] = [Repeat::Never, Repeat::Daily, Repeat::Weekdays, Repeat::Weekly];
+
+    fn code(self) -> &'static str {
+        match self {
+            Repeat::Never => "",
+            Repeat::Daily => "d",
+            Repeat::Weekdays => "u",
+            Repeat::Weekly => "s",
+        }
+    }
+
+    fn from_code(c: &str) -> Self {
+        match c {
+            "d" => Repeat::Daily,
+            "u" => Repeat::Weekdays,
+            "s" => Repeat::Weekly,
+            _ => Repeat::Never,
+        }
+    }
+
+    /// Nome para mostrar (em português; a tela traduz).
+    pub fn label(self) -> &'static str {
+        match self {
+            Repeat::Never => "Não repete",
+            Repeat::Daily => "Todo dia",
+            Repeat::Weekdays => "Dias úteis",
+            Repeat::Weekly => "Toda semana",
+        }
+    }
+
+    /// A próxima opção (para o botão que alterna).
+    pub fn cycle(self) -> Self {
+        let i = Self::ALL.iter().position(|r| *r == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Próxima vez depois de `now` (minutos locais), mantendo a hora do dia de `at`.
+    pub fn next_after(self, at: i64, now: i64) -> i64 {
+        let step = match self {
+            Repeat::Never => return at,
+            Repeat::Daily | Repeat::Weekdays => 1440,
+            Repeat::Weekly => 7 * 1440,
+        };
+        let mut t = at;
+        if t <= now {
+            t += ((now - t) / step + 1) * step;
+        }
+        if self == Repeat::Weekdays {
+            while !is_weekday(t.div_euclid(1440)) {
+                t += 1440;
+            }
+        }
+        t
+    }
+}
+
+/// Dias desde 1970 caem de segunda a sexta? (1/1/1970 foi quinta-feira.)
+pub fn is_weekday(day: i64) -> bool {
+    let wd = (day + 4).rem_euclid(7); // 0 = domingo
+    (1..=5).contains(&wd)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reminder {
     pub id: u64,
@@ -27,6 +101,7 @@ pub struct Reminder {
     /// Minutos locais desde 1970.
     pub at: i64,
     pub done: bool,
+    pub repeat: Repeat,
 }
 
 #[derive(Default)]
@@ -80,7 +155,8 @@ impl Store {
                 Some("N") if f.len() >= 3 => s.notes.push(Note { id, text: unesc(f[2]) }),
                 Some("R") if f.len() >= 5 => {
                     if let Ok(at) = f[2].parse() {
-                        s.reminders.push(Reminder { id, at, done: f[3] == "1", text: unesc(f[4]) });
+                        let repeat = Repeat::from_code(f.get(5).copied().unwrap_or(""));
+                        s.reminders.push(Reminder { id, at, done: f[3] == "1", text: unesc(f[4]), repeat });
                     }
                 }
                 _ => {}
@@ -100,7 +176,7 @@ impl Store {
             out.push_str(&format!("N\t{}\t{}\n", n.id, esc(&n.text)));
         }
         for r in &self.reminders {
-            out.push_str(&format!("R\t{}\t{}\t{}\t{}\n", r.id, r.at, r.done as u8, esc(&r.text)));
+            out.push_str(&format!("R\t{}\t{}\t{}\t{}\t{}\n", r.id, r.at, r.done as u8, esc(&r.text), r.repeat.code()));
         }
         out
     }
@@ -136,19 +212,51 @@ impl Store {
     }
 
     pub fn add_reminder(&mut self, text: &str, at: i64) {
+        self.add_repeating(text, at, Repeat::Never);
+    }
+
+    pub fn add_repeating(&mut self, text: &str, at: i64, repeat: Repeat) {
         let id = self.id();
-        self.reminders.push(Reminder { id, text: text.trim().to_string(), at, done: false });
+        let at = if repeat == Repeat::Weekdays { repeat.next_after(at, at - 1) } else { at };
+        self.reminders.push(Reminder { id, text: text.trim().to_string(), at, done: false, repeat });
         self.reminders.sort_by_key(|r| (r.done, r.at));
     }
 
-    /// Lembretes vencidos ainda não avisados (marca como avisados).
+    /// Troca a repetição de um lembrete (um já avisado volta a valer, na próxima vez).
+    pub fn set_repeat(&mut self, id: u64, repeat: Repeat, now: i64) {
+        if let Some(r) = self.reminders.iter_mut().find(|r| r.id == id) {
+            r.repeat = repeat;
+            if repeat != Repeat::Never && (r.done || r.at <= now) {
+                r.at = repeat.next_after(r.at, now);
+                r.done = false;
+            } else if repeat == Repeat::Weekdays {
+                r.at = repeat.next_after(r.at, r.at - 1);
+            }
+        }
+        self.reminders.sort_by_key(|r| (r.done, r.at));
+    }
+
+    /// Avisa de novo daqui a `minutes` (um lembrete avulso com o mesmo texto).
+    pub fn snooze(&mut self, text: &str, now: i64, minutes: i64) {
+        self.add_reminder(text, now + minutes);
+    }
+
+    /// Lembretes vencidos ainda não avisados. Os avulsos ficam marcados como avisados;
+    /// os que repetem passam para a próxima vez.
     pub fn due(&mut self, now: i64) -> Vec<Reminder> {
         let mut out = Vec::new();
         for r in &mut self.reminders {
             if !r.done && r.at <= now {
-                r.done = true;
                 out.push(r.clone());
+                if r.repeat == Repeat::Never {
+                    r.done = true;
+                } else {
+                    r.at = r.repeat.next_after(r.at, now);
+                }
             }
+        }
+        if !out.is_empty() {
+            self.reminders.sort_by_key(|r| (r.done, r.at));
         }
         out
     }
@@ -157,6 +265,50 @@ impl Store {
     pub fn next_due(&self) -> Option<i64> {
         self.reminders.iter().filter(|r| !r.done).map(|r| r.at).min()
     }
+}
+
+/// Tira do texto um pedido de repetição ("todo dia", "dias úteis", "toda semana", também em inglês e espanhol).
+pub fn parse_repeat(input: &str) -> (String, Repeat) {
+    const PHRASES: [(&str, Repeat); 22] = [
+        ("de segunda a sexta", Repeat::Weekdays),
+        ("every weekday", Repeat::Weekdays),
+        ("dias úteis", Repeat::Weekdays),
+        ("dias uteis", Repeat::Weekdays),
+        ("días hábiles", Repeat::Weekdays),
+        ("weekdays", Repeat::Weekdays),
+        ("todos os dias", Repeat::Daily),
+        ("todos los días", Repeat::Daily),
+        ("todos los dias", Repeat::Daily),
+        ("todo dia", Repeat::Daily),
+        ("todo día", Repeat::Daily),
+        ("diariamente", Repeat::Daily),
+        ("every day", Repeat::Daily),
+        ("daily", Repeat::Daily),
+        ("todas as semanas", Repeat::Weekly),
+        ("toda semana", Repeat::Weekly),
+        ("cada semana", Repeat::Weekly),
+        ("todas las semanas", Repeat::Weekly),
+        ("semanalmente", Repeat::Weekly),
+        ("every week", Repeat::Weekly),
+        ("weekly", Repeat::Weekly),
+        ("toda a semana", Repeat::Weekly),
+    ];
+    let low = input.to_lowercase();
+    for (p, r) in PHRASES {
+        // Só palavras inteiras.
+        let mut from = 0;
+        while let Some(i) = low[from..].find(p).map(|i| i + from) {
+            let end = i + p.len();
+            let before_ok = low[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let after_ok = low[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+            if before_ok && after_ok && input.is_char_boundary(i) && input.is_char_boundary(end) && low.len() == input.len() {
+                let rest = format!("{} {}", &input[..i], &input[end..]);
+                return (rest.split_whitespace().collect::<Vec<_>>().join(" "), r);
+            }
+            from = end;
+        }
+    }
+    (input.to_string(), Repeat::Never)
 }
 
 /// Lê quando avisar no fim do texto: "Ligar pro João 15:30", "Pagar conta amanhã 9h",
@@ -265,6 +417,55 @@ mod tests {
         assert_eq!(t.notes, s.notes);
         assert_eq!(t.reminders, s.reminders);
         assert!(t.next_id >= 3);
+        // Arquivo antigo (sem a coluna da repetição) continua valendo.
+        let old = Store::parse("R\t7\t100\t0\tLigar\n");
+        assert_eq!(old.reminders[0].repeat, Repeat::Never);
+        let mut r = Store::default();
+        r.add_repeating("Remédio", 100, Repeat::Daily);
+        assert_eq!(Store::parse(&r.serialize()).reminders, r.reminders);
+    }
+
+    #[test]
+    fn repeating() {
+        // Quarta, 9/12/2026, 08:00.
+        let wed = to_min(2026, 12, 9, 8, 0);
+        let mut s = Store::default();
+        s.add_repeating("Remédio", wed, Repeat::Daily);
+        assert_eq!(s.due(wed).len(), 1);
+        assert!(!s.reminders[0].done);
+        assert_eq!(s.reminders[0].at, wed + 1440);
+        // Computador desligado por 3 dias: avisa uma vez e segue para a próxima.
+        assert_eq!(s.due(wed + 3 * 1440 + 5).len(), 1);
+        assert_eq!(s.reminders[0].at, wed + 4 * 1440);
+        // Dias úteis: sexta 08:00 → segunda 08:00.
+        let fri = to_min(2026, 12, 11, 8, 0);
+        assert_eq!(Repeat::Weekdays.next_after(fri, fri), to_min(2026, 12, 14, 8, 0));
+        // Criado para um sábado: começa na segunda.
+        let mut w = Store::default();
+        w.add_repeating("Ponto", to_min(2026, 12, 12, 9, 0), Repeat::Weekdays);
+        assert_eq!(w.reminders[0].at, to_min(2026, 12, 14, 9, 0));
+        assert_eq!(Repeat::Weekly.next_after(wed, wed), wed + 7 * 1440);
+        // Adiar cria um avulso.
+        s.snooze("Remédio", wed, 10);
+        assert_eq!(s.reminders.iter().filter(|r| r.repeat == Repeat::Never).count(), 1);
+        // Ligar a repetição num lembrete já avisado faz ele voltar.
+        let mut d = Store::default();
+        d.add_reminder("Água", wed);
+        d.due(wed);
+        d.set_repeat(d.reminders[0].id, Repeat::Daily, wed + 30);
+        assert!(!d.reminders[0].done);
+        assert_eq!(d.reminders[0].at, wed + 1440);
+    }
+
+    #[test]
+    fn repeat_words() {
+        assert_eq!(parse_repeat("Remédio todo dia 8h"), ("Remédio 8h".into(), Repeat::Daily));
+        assert_eq!(parse_repeat("Bater ponto dias úteis 9:00"), ("Bater ponto 9:00".into(), Repeat::Weekdays));
+        assert_eq!(parse_repeat("Lixo toda semana 20h"), ("Lixo 20h".into(), Repeat::Weekly));
+        assert_eq!(parse_repeat("Water plants every day 7:30"), ("Water plants 7:30".into(), Repeat::Daily));
+        assert_eq!(parse_repeat("Ligar pro João 15:30"), ("Ligar pro João 15:30".into(), Repeat::Never));
+        // Não pega pedaço de palavra.
+        assert_eq!(parse_repeat("Ver weeklyreport 9h").1, Repeat::Never);
     }
 
     #[test]

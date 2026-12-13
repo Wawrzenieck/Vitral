@@ -204,11 +204,14 @@ pub struct Screen {
     /// Os widgets precisam ser redesenhados (a camada deles é separada do fundo).
     pub widgets_dirty: bool,
     image: Option<ID2D1Bitmap1>,
+    /// Foto do widget de foto (caminho e imagem já no tamanho do cartão).
+    photo: Option<(std::path::PathBuf, ID2D1Bitmap1)>,
     bytes: usize,
 }
 
 impl Screen {
-    pub fn new(gfx: &Gfx, parent: HWND, rect: RECT, primary: bool, hmon: HMONITOR, buffer: (u32, u32), widgets: bool) -> windows_core::Result<Self> {
+    /// `widgets`: altura (DIP) da camada dos widgets, se este monitor mostra widgets.
+    pub fn new(gfx: &Gfx, parent: HWND, rect: RECT, primary: bool, hmon: HMONITOR, buffer: (u32, u32), widgets: Option<f32>) -> windows_core::Result<Self> {
         register();
         let mut pt = [POINT { x: rect.left, y: rect.top }];
         unsafe {
@@ -251,9 +254,10 @@ impl Screen {
             let m = Matrix3x2 { m11: sw as f32 / w as f32, m12: 0.0, m21: 0.0, m22: sh as f32 / h as f32, m31: 0.0, m32: 0.0 };
             bg.SetTransform2(&m)?;
             root.AddVisual(&bg, false, None)?;
-            let layer = if widgets {
+            let layer = if let Some(height) = widgets {
                 // Canto direito, a partir de 11% da altura (o mesmo lugar dos widgets).
-                let (lw, lh) = (((360.0 + 48.0 + 16.0) * dpi).ceil(), (270.0 * dpi).ceil());
+                let lw = ((360.0 + 48.0 + 16.0) * dpi).ceil();
+                let lh = (height * dpi).ceil().min(sh as f32 - (sh as f32 * 0.11 - 8.0 * dpi).max(0.0)).max(1.0);
                 let (x, y) = ((sw as f32 - lw).max(0.0).floor(), (sh as f32 * 0.11 - 8.0 * dpi).max(0.0).floor());
                 let (lswap, ltarget) = gfx.chain(lw as u32, lh as u32, true)?;
                 let v = gfx.dcomp.CreateVisual()?;
@@ -281,7 +285,7 @@ impl Screen {
         let layer_bytes = layer.as_ref().map_or(0, |l| unsafe { l.swap.GetDesc1() }.map_or(0, |d| chain_bytes(d.Width, d.Height)));
         let bytes = chain_bytes(w, h) + layer_bytes;
         BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-        Ok(Self { hwnd, rect, primary, dpi, swap, rtv, target, _comp: comp, layer, w, h, dirty: true, widgets_dirty: true, image: None, bytes })
+        Ok(Self { hwnd, rect, primary, dpi, swap, rtv, target, _comp: comp, layer, w, h, dirty: true, widgets_dirty: true, image: None, photo: None, bytes })
     }
 
     pub fn alive(&self) -> bool {
@@ -352,8 +356,24 @@ impl Screen {
         self.image = None;
     }
 
-    /// Widgets por cima (relógio, data, clima, sistema, música), no canto direito do principal.
-    pub fn widgets(&self, gfx: &Gfx, lines: &Lines, card_on: bool) {
+    /// Widgets por cima (relógio, data, linhas do cartão e foto), no canto direito do principal.
+    pub fn widgets(&mut self, gfx: &Gfx, lines: &Lines, card_on: bool) {
+        // Foto: carrega só quando muda (do tamanho exato do cartão).
+        let s = self.dpi;
+        let (pw, ph) = ((360.0 * s).round() as u32, (PHOTO_H * s).round() as u32);
+        match &lines.photo {
+            Some(p) if self.photo.as_ref().is_none_or(|(q, _)| q != p) => {
+                self.photo = match load_image(gfx, p, pw.max(1), ph.max(1), None) {
+                    Ok(b) => Some((p.clone(), b)),
+                    Err(e) => {
+                        log::info!("widgets: foto não abriu ({e})");
+                        None
+                    }
+                };
+            }
+            None => self.photo = None,
+            _ => {}
+        }
         let Some(layer) = &self.layer else { return };
         let s = self.dpi;
         let (sw, sh) = ((self.rect.right - self.rect.left) as f32, (self.rect.bottom - self.rect.top) as f32);
@@ -384,11 +404,15 @@ impl Screen {
                     d.DrawText(&wide, f, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 }
             };
-            text(&lines.time, &big, 96.0 * s, 0.96, y);
-            y += 92.0 * s;
-            text(&lines.date, &mid, 28.0 * s, 0.88, y);
-            y += 44.0 * s;
-            let rest: Vec<&String> = [&lines.weather, &lines.system, &lines.music].into_iter().flatten().collect();
+            if !lines.time.is_empty() {
+                text(&lines.time, &big, 96.0 * s, 0.96, y);
+                y += 92.0 * s;
+            }
+            if !lines.date.is_empty() {
+                text(&lines.date, &mid, 28.0 * s, 0.88, y);
+                y += 44.0 * s;
+            }
+            let rest: Vec<&String> = lines.rows.iter().collect();
             if !rest.is_empty() {
                 let card = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F { left, top: y, right, bottom: y + (14.0 + 26.0 * rest.len() as f32) * s },
@@ -410,6 +434,16 @@ impl Screen {
                     let r = D2D_RECT_F { left: left + 16.0 * s, top: ly, right: inner_right, bottom: ly + 22.0 * s };
                     d.DrawText(&wide, &small, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     ly += 26.0 * s;
+                }
+                y = card.rect.bottom + 12.0 * s;
+            }
+            if let Some((_, bmp)) = &self.photo {
+                let r = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left, top: y, right, bottom: y + PHOTO_H * s }, radiusX: 16.0 * s, radiusY: 16.0 * s };
+                if let Ok(b) = d.CreateBitmapBrush(bmp, None, None) {
+                    b.SetTransform(&Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: left, m32: y });
+                    d.FillRoundedRectangle(&r, &b);
+                    brush.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.18 });
+                    d.DrawRoundedRectangle(&r, &brush, 1.0, None);
                 }
             }
             d.SetTransform(&Matrix3x2::identity());
@@ -442,14 +476,19 @@ impl Drop for Screen {
     }
 }
 
-/// Textos dos widgets.
+/// Altura da foto do widget de foto (DIP).
+pub const PHOTO_H: f32 = 220.0;
+
+/// Textos dos widgets (vazio = não mostrar).
 #[derive(Clone, Default, PartialEq)]
 pub struct Lines {
     pub time: String,
     pub date: String,
-    pub weather: Option<String>,
+    /// Último uso de CPU e memória lido (guardado entre leituras).
     pub system: Option<String>,
-    pub music: Option<String>,
+    /// Linhas do cartão, já na ordem.
+    pub rows: Vec<String>,
+    pub photo: Option<std::path::PathBuf>,
 }
 
 /// `part`: (x, y, largura total, altura total, largura do monitor, altura do monitor) no panorâmico.

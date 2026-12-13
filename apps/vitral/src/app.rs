@@ -363,6 +363,8 @@ pub struct App {
     locks: Option<(bool, bool)>,
     /// Periféricos já avisados de bateria fraca (avisa de novo só depois de carregar).
     battery_warned: Vec<String>,
+    /// Bateria dos periféricos (nome, %), para o widget de baterias.
+    peripheral_batteries: Vec<(String, u8)>,
     /// Última vez que o próximo compromisso foi conferido.
     event_checked: Option<Instant>,
     switch_icons: HashMap<isize, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
@@ -613,6 +615,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             cmd_ocr: None,
             locks: None,
             battery_warned: Vec::new(),
+            peripheral_batteries: Vec::new(),
             event_checked: None,
             switch_icons: HashMap::new(),
             search: None,
@@ -1055,6 +1058,7 @@ impl App {
         }
         if !self.pomo_timer && self.island.timer.is_some_and(|(end, _)| now >= end) {
             self.island.timer = None;
+            self.sync_desktop_info();
             log::info!("temporizador de {} min terminou", self.timer_minutes);
             self.island.show_popup(Popup::TimerDone { minutes: self.timer_minutes }, now);
             unsafe {
@@ -1456,8 +1460,29 @@ impl App {
         };
         // Economia do Flow: papel de parede do Windows (sem vídeo nem Aurora).
         let mode = if self.flow_fx.eco { Mode::Windows } else { mode };
+        let items = vitral_desktop::Item::ALL
+            .into_iter()
+            .filter(|i| {
+                let (key, default) = i.setting();
+                self.settings.get_bool(key, default)
+            })
+            .collect();
+        let cities = self
+            .widget_cities()
+            .into_iter()
+            .filter_map(|c| crate::command::CITIES.iter().find(|x| x.0 == c).map(|x| (x.0.to_string(), x.1.to_string())))
+            .collect();
+        let photos = self
+            .settings
+            .get("widget_fotos")
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Pictures")));
         vitral_desktop::Config {
             mode,
+            items,
+            cities,
+            photos,
             widgets: self.settings.get_bool("widgets_mesa", false),
             card: self.settings.get_bool("vidro_widgets", true),
             pause_on_battery: self.settings.get_bool("parede_pausa_bateria", true),
@@ -1480,7 +1505,41 @@ impl App {
         let music = self.media_info.as_ref().filter(|m| m.playing).map(|m| {
             if m.artist.is_empty() { format!("♪  {}", m.title) } else { format!("♪  {}  —  {}", m.title, m.artist) }
         });
-        vitral_desktop::Info { weather, music }
+        let now = crate::prod::now_min();
+        let tr = |s: &str| vitral_core::i18n::tr(s).into_owned();
+        let (reminder, tasks) = match &self.prod {
+            Some(p) => {
+                let next = p.store.reminders.iter().filter(|r| !r.done).min_by_key(|r| r.at);
+                let reminder = next.map(|r| format!("{}  {}  ·  {}", tr("Lembrete"), tr(&vitral_productivity::time::describe(r.at, now)), r.text));
+                let open: Vec<&vitral_productivity::store::Task> = p.store.tasks.iter().filter(|t| t.col < 2).collect();
+                let tasks = (!open.is_empty()).then(|| {
+                    let first = open.iter().find(|t| t.col == 1).or(open.first()).map(|t| t.text.as_str()).unwrap_or("");
+                    format!("{}: {}  ·  {first}", tr("Tarefas"), open.len())
+                });
+                (reminder, tasks)
+            }
+            None => (None, None),
+        };
+        let timer = self.island.timer_left(Instant::now()).map(|left| {
+            let end = now * 60 + unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wSecond as i64 + left.as_secs() as i64;
+            let (h, m) = ((end / 3600).rem_euclid(24), (end / 60).rem_euclid(60));
+            format!("{} {h:02}:{m:02}", tr("Temporizador até"))
+        });
+        let mut parts: Vec<String> = Vec::new();
+        let mut ps = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+        if unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut ps) }.is_ok() && ps.BatteryFlag != 128 && ps.BatteryLifePercent <= 100 {
+            let plug = if ps.ACLineStatus == 1 { " ⚡" } else { "" };
+            parts.push(format!("{} {}%{plug}", tr("Bateria"), ps.BatteryLifePercent));
+        }
+        parts.extend(self.peripheral_batteries.iter().map(|(n, b)| format!("{n} {b}%")));
+        let batteries = (!parts.is_empty()).then(|| parts.join("  ·  "));
+        vitral_desktop::Info { weather, music, reminder, tasks, timer, batteries }
+    }
+
+    /// Cidades do relógio mundial dos widgets (até 4).
+    fn widget_cities(&self) -> Vec<String> {
+        let raw = self.settings.get("widget_cidades").unwrap_or("Nova York,Londres,Tóquio");
+        raw.split(',').map(|c| c.trim().to_string()).filter(|c| crate::command::CITIES.iter().any(|x| x.0 == c)).take(4).collect()
     }
 
     /// Liga, ajusta ou desliga o módulo da área de trabalho conforme a configuração.
@@ -2551,6 +2610,8 @@ impl App {
     }
 
     fn on_bar_request(&mut self, req: topbar::Request) {
+        // Tarefas e lembretes podem ter mudado no painel: os widgets acompanham.
+        self.sync_desktop_info();
         match req {
             topbar::Request::TurnOff => {
                 self.settings.set_bool("barra_superior", false);
@@ -2627,7 +2688,10 @@ impl App {
             _ => None,
         });
         if let Some((end, total, phase)) = t {
-            self.island.timer = Some((end, total));
+            if self.island.timer.is_none_or(|(e, _)| e != end) {
+                self.island.timer = Some((end, total));
+                self.sync_desktop_info();
+            }
             self.island.timer_label = match phase {
                 Phase::Focus => "Foco restante",
                 Phase::Short => "Pausa curta",
@@ -2636,6 +2700,7 @@ impl App {
             self.pomo_timer = true;
         } else if self.pomo_timer {
             self.island.timer = None;
+            self.sync_desktop_info();
             self.island.timer_label = "Temporizador";
             self.pomo_timer = false;
         }
@@ -2675,6 +2740,10 @@ impl App {
 
     /// Bateria dos periféricos: avisa uma vez quando um fica com 15% ou menos.
     fn on_batteries(&mut self, list: Vec<(String, u8)>) {
+        if self.peripheral_batteries != list {
+            self.peripheral_batteries = list.clone();
+            self.sync_desktop_info();
+        }
         self.battery_warned.retain(|n| list.iter().any(|(x, b)| x == n && *b <= 20));
         let low = list.into_iter().find(|(n, b)| *b <= 15 && !self.battery_warned.contains(n));
         if let Some((name, percent)) = low {
@@ -2773,6 +2842,7 @@ impl App {
 
     /// Programa o relógio para o próximo lembrete (no máximo 1 min de espera por vez).
     fn schedule_reminders(&mut self) {
+        self.sync_desktop_info();
         let next = self.prod.as_ref().and_then(|p| p.next_reminder_in());
         unsafe {
             match next {
@@ -2791,7 +2861,8 @@ impl App {
         if !due.is_empty() {
             let text = due.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" · ");
             log::info!("lembrete: {} aviso(s)", due.len());
-            self.island.show_popup(Popup::Reminder { text }, Instant::now());
+            let items = due.iter().map(|r| r.text.clone()).collect();
+            self.island.show_popup(Popup::Reminder { text, items }, Instant::now());
             unsafe {
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
             }
@@ -2802,6 +2873,33 @@ impl App {
             }
         }
         self.schedule_reminders();
+    }
+
+    /// Botões do aviso de lembrete: "Adiar 10 min" avisa de novo; "Feito" só fecha.
+    fn click_reminder_popup(&mut self, x: f32, y: f32) -> bool {
+        let Some((Popup::Reminder { items, .. }, _)) = self.island.popup.clone() else { return false };
+        let (w, _) = self.win_size();
+        let shape = self.island.visible(w, self.scale);
+        let [snooze, done] = crate::draw::reminder_buttons(shape, self.scale);
+        if crate::draw::hit(&snooze, x, y) {
+            if let Some(p) = &mut self.prod {
+                let now = crate::prod::now_min();
+                for t in &items {
+                    p.store.snooze(t, now, 10);
+                }
+                p.store.save();
+            }
+            log::info!("lembrete: adiado 10 min");
+            self.schedule_reminders();
+            if let Some(b) = &mut self.topbar {
+                b.on_panel_data();
+            }
+        } else if !crate::draw::hit(&done, x, y) {
+            return false;
+        }
+        self.island.popup = None;
+        self.dirty = true;
+        true
     }
 
     /// O Explorer reiniciou: a barra voltou e o dock precisa se reposicionar.
@@ -3026,6 +3124,7 @@ impl App {
             if draw::hit(&l.cancel, x, y) {
                 log::info!("temporizador cancelado");
                 self.island.timer = None;
+                self.sync_desktop_info();
                 self.dirty = true;
                 return true;
             }
@@ -3078,6 +3177,7 @@ impl App {
         self.island.timer = Some((Instant::now() + d, d));
         self.island.timer_label = "Temporizador";
         self.pomo_timer = false;
+        self.sync_desktop_info();
         self.dirty = true;
     }
 
@@ -3276,6 +3376,8 @@ impl App {
             "bateria" => self.island.show_popup(Popup::Battery { percent: 76, charging: true, low: false }, now),
             "bateria-fraca" => self.island.show_popup(Popup::Battery { percent: 9, charging: false, low: true }, now),
             "fim-temporizador" => self.island.show_popup(Popup::TimerDone { minutes: 25 }, now),
+            "chamada" => self.island.call = Some((now - Duration::from_secs(754), "Discord".into())),
+            "lembrete" => self.island.show_popup(Popup::Reminder { text: "Tomar o remédio".into(), items: vec!["Tomar o remédio".into()] }, now),
             "microfone-mudo" => {
                 self.island.mic_muted = true;
                 self.island.show_popup(Popup::Mic { muted: true, name: "Microfone USB".into() }, now);
@@ -3581,6 +3683,20 @@ impl App {
         let flag = |key, default| self.settings.get_bool(key, default);
         let dock_size = dock::ICON_SIZES.iter().find(|x| Some(x.2) == self.settings.get("dock_tamanho")).map_or("Médios", |x| x.0);
         let island_size = SIZES.iter().find(|x| (x.1 - self.size_k).abs() < 0.001).map_or("Normal", |x| x.0);
+        let cities_label = {
+            let c: Vec<String> = self.widget_cities().iter().map(|c| vitral_core::i18n::tr(c).into_owned()).collect();
+            if c.is_empty() { vitral_core::i18n::tr("Escolher").into_owned() } else { c.join(", ") }
+        };
+        let photo_label = self
+            .settings
+            .get("widget_fotos")
+            .filter(|p| !p.is_empty())
+            .and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| vitral_core::i18n::tr("Imagens").into_owned());
+        let witem = |i: vitral_desktop::Item| {
+            let (key, default) = i.setting();
+            self.settings.get_bool(key, default)
+        };
         let video_name = self
             .settings
             .get("papel_video")
@@ -3647,6 +3763,19 @@ impl App {
             (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("aurora") => "Aurora", Some("video") => "Vídeo", _ => "Do Windows" }),
             (Action::WallpaperVideo, video_name.as_str()),
             (Action::Widgets, state(flag("widgets_mesa", false))),
+            (Action::WidgetClock, state(witem(vitral_desktop::Item::Clock))),
+            (Action::WidgetDate, state(witem(vitral_desktop::Item::Date))),
+            (Action::WidgetWeather, state(witem(vitral_desktop::Item::Weather))),
+            (Action::WidgetWorld, state(witem(vitral_desktop::Item::World))),
+            (Action::WidgetCities, cities_label.as_str()),
+            (Action::WidgetReminder, state(witem(vitral_desktop::Item::Reminder))),
+            (Action::WidgetTasks, state(witem(vitral_desktop::Item::Tasks))),
+            (Action::WidgetTimer, state(witem(vitral_desktop::Item::Timer))),
+            (Action::WidgetBatteries, state(witem(vitral_desktop::Item::Batteries))),
+            (Action::WidgetSystem, state(witem(vitral_desktop::Item::System))),
+            (Action::WidgetMusic, state(witem(vitral_desktop::Item::Music))),
+            (Action::WidgetPhoto, state(witem(vitral_desktop::Item::Photo))),
+            (Action::WidgetPhotoFolder, photo_label.as_str()),
             (Action::WallpaperBattery, state(flag("parede_pausa_bateria", true))),
             (Action::GlassDock, state(flag("vidro_dock", true))),
             (Action::GlassBar, state(flag("vidro_barra", true))),
@@ -4286,6 +4415,81 @@ impl App {
                 self.sync_preferences();
                 return;
             }
+            WidgetClock | WidgetDate | WidgetWeather | WidgetWorld | WidgetReminder | WidgetTasks | WidgetTimer | WidgetBatteries | WidgetSystem
+            | WidgetMusic | WidgetPhoto => {
+                use vitral_desktop::Item;
+                let item = match action {
+                    WidgetClock => Item::Clock,
+                    WidgetDate => Item::Date,
+                    WidgetWeather => Item::Weather,
+                    WidgetWorld => Item::World,
+                    WidgetReminder => Item::Reminder,
+                    WidgetTasks => Item::Tasks,
+                    WidgetTimer => Item::Timer,
+                    WidgetBatteries => Item::Batteries,
+                    WidgetSystem => Item::System,
+                    WidgetMusic => Item::Music,
+                    _ => Item::Photo,
+                };
+                let (key, default) = item.setting();
+                self.toggle_preference(key, default);
+                // Escolher um widget já liga os widgets (senão a escolha não apareceria).
+                if self.settings.get_bool(key, default) {
+                    self.settings.set_bool("widgets_mesa", true);
+                }
+                self.save_settings();
+                self.sync_desktop();
+                self.sync_desktop_info();
+                self.sync_preferences();
+                return;
+            }
+            WidgetCities => {
+                // Lista no mouse: marcar ou desmarcar uma cidade (até 4).
+                let chosen = self.widget_cities();
+                let pick = unsafe {
+                    let Ok(menu) = CreatePopupMenu() else { return };
+                    for (i, (city, _)) in crate::command::CITIES.iter().enumerate() {
+                        let on = chosen.iter().any(|c| c == city);
+                        let flags = if on { MF_STRING | MF_CHECKED } else if chosen.len() >= 4 { MF_STRING | MF_GRAYED } else { MF_STRING };
+                        let _ = AppendMenuW(menu, flags, 1 + i, &crate::text::tw(city));
+                    }
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
+                    let _ = SetForegroundWindow(owner);
+                    let cmd = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, owner);
+                    let _ = DestroyMenu(menu);
+                    cmd
+                };
+                if let Some((city, _)) = pick.checked_sub(1).and_then(|i| crate::command::CITIES.get(i)) {
+                    let mut list = chosen;
+                    match list.iter().position(|c| c == city) {
+                        Some(i) => {
+                            list.remove(i);
+                        }
+                        None if list.len() < 4 => list.push(city.to_string()),
+                        None => {}
+                    }
+                    self.settings.set("widget_cidades", &list.join(","));
+                    self.settings.set_bool(vitral_desktop::Item::World.setting().0, !list.is_empty());
+                    self.save_settings();
+                    self.sync_desktop();
+                }
+                self.sync_preferences();
+                return;
+            }
+            WidgetPhotoFolder => {
+                let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
+                if let Some(p) = crate::sys::choose_folder(owner, "Escolha a pasta das fotos") {
+                    self.settings.set("widget_fotos", &p);
+                    self.settings.set_bool(vitral_desktop::Item::Photo.setting().0, true);
+                    self.settings.set_bool("widgets_mesa", true);
+                    self.save_settings();
+                    self.sync_desktop();
+                }
+                self.sync_preferences();
+                return;
+            }
             AgentBoard => {
                 crate::preferences::close();
                 self.user_hidden = false;
@@ -4789,7 +4993,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_flow_popup(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {
@@ -5264,6 +5468,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let st = p.state();
                     a.island.camera = st.camera.is_some();
                     a.island.mic = st.mic.is_some();
+                    a.island.set_call(st.mic.as_deref(), Instant::now());
                     a.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
                     a.dirty = true;
                     let meeting = a.island.camera || a.island.mic;

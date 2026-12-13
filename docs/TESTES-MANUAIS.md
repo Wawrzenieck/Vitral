@@ -360,3 +360,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Clique em "Atualizar" (ou "Instalar"). O Vitral aberto fecha sozinho, a barra enche com um brilho correndo e aparece "Tudo pronto!" com o selo verde. "Abrir o Vitral" abre a versão instalada.
 4. Menu Iniciar: digite Vitral. O atalho abre o Vitral de `%LOCALAPPDATA%\Programs\Vitral`.
 5. Configurações do Windows › Aplicativos: o Vitral está na lista. Clique em Desinstalar: abre a tela de desinstalação (botão rosa). Desinstale: a barra do Windows volta e o atalho some. Suas configurações ficam (a não ser que você ligue "Apagar também minhas configurações").
+
+## Lembretes que repetem, chamada, faixa de jogo e widgets (dez/2026)
+1. Na barra, crie o lembrete "Remédio todo dia 8h": a dica diz "aviso ... e depois todo dia". No painel, o botão de repetir fica colorido; clique nele para trocar (Não repete → Todo dia → Dias úteis → Toda semana).
+2. Quando um lembrete tocar, a ilha mostra "Adiar 10 min" e "Feito". "Adiar" faz ele voltar em 10 minutos.
+3. Entre numa chamada (Discord, Teams, WhatsApp): depois de 10 s com o microfone em uso, a ilha mostra "Chamada · app" com o tempo correndo.
+4. Faixa de jogo: agora mostra também a temperatura da placa de vídeo e o uso de memória.
+5. Configurações → Aparência → **Widgets**: ligue/desligue cada widget (relógio, data, clima, relógio mundial, lembrete, tarefas, temporizador, baterias, sistema, música, foto). Escolha as cidades e a pasta das fotos. A camada muda de tamanho conforme o que está ligado.

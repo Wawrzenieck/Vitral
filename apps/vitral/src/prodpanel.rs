@@ -386,7 +386,7 @@ fn reminders_tab(c: &Ctx, dw: &IDWriteFactory, pw: f32, ph: f32, top: f32, hits:
     field_with_add(c, dw, pw, top, hits, hover, v, edits, F_REMINDER, PHit::RemAdd);
     let (hint, warn) = match v.hint {
         Some(h) => (h, true),
-        None => ("Ex.: Pagar a conta amanhã 9h · Tirar a pizza em 20 min", false),
+        None => ("Ex.: Pagar a conta amanhã 9h · Remédio todo dia 8h", false),
     };
     if warn {
         c.color(1.0, 0.72, 0.4, 0.95);
@@ -412,7 +412,8 @@ fn reminders_tab(c: &Ctx, dw: &IDWriteFactory, pw: f32, ph: f32, top: f32, hits:
     let mut y = lt - v.scroll;
     let row = |c: &Ctx, y: &mut f32, r: &vitral_productivity::store::Reminder, dim: bool, hits: &mut Vec<(PHit, D2D_RECT_F)>| {
         let rr = rect(pad, *y, pw - pad * 2.0, 32.0);
-        let on = matches!(hover, Some(PHit::RemRow(i) | PHit::RemDel(i)) if i == r.id);
+        let on = matches!(hover, Some(PHit::RemRow(i) | PHit::RemDel(i) | PHit::RemRepeat(i)) if i == r.id);
+        let repeats = r.repeat != vitral_productivity::store::Repeat::Never;
         hover_bg(c, rr, on, 8.0);
         if dim {
             c.white(0.35);
@@ -423,13 +424,31 @@ fn reminders_tab(c: &Ctx, dw: &IDWriteFactory, pw: f32, ph: f32, top: f32, hits:
         c.white(if dim { 0.45 } else { 0.93 });
         text::draw(c.d2d, &c.fonts.body, c.brush, &r.text, sr(c, rect(pad + 34.0, *y, pw - pad * 2.0 - 34.0 - 120.0, 32.0)));
         c.white(if dim { 0.35 } else { 0.7 });
-        let when = time::describe(r.at, now);
-        let right = if on { pw - pad - 30.0 } else { pw - pad - 6.0 };
-        text::draw(c.d2d, &c.fonts.body_right, c.brush, &when, sr(c, rect(right - 110.0, *y, 110.0, 32.0)));
+        let when = if repeats && !dim {
+            let (_, _, _, hh, mi) = time::from_min(r.at);
+            format!("{} {hh}:{mi:02}", vitral_core::i18n::tr(r.repeat.label()))
+        } else {
+            time::describe(r.at, now)
+        };
+        let right = if on { pw - pad - 58.0 } else if repeats { pw - pad - 30.0 } else { pw - pad - 6.0 };
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &when, sr(c, rect(right - 130.0, *y, 130.0, 32.0)));
         let del = rect(pw - pad - 28.0, *y + 3.0, 26.0, 26.0);
+        let rep = rect(pw - pad - 56.0, *y + 3.0, 26.0, 26.0);
+        let rep = if on { rep } else { del };
+        if on || repeats {
+            if repeats {
+                c.accent(if hover == Some(PHit::RemRepeat(r.id)) { 1.0 } else { 0.85 });
+            } else {
+                c.white(if hover == Some(PHit::RemRepeat(r.id)) { 0.95 } else { 0.55 });
+            }
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::REPEAT, sr(c, rep));
+        }
         if on {
             c.white(if hover == Some(PHit::RemDel(r.id)) { 0.95 } else { 0.55 });
             text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CLOSE, sr(c, del));
+            if let Some(h) = clipped(rep, lt, lb) {
+                hits.push((PHit::RemRepeat(r.id), h));
+            }
         }
         if let Some(h) = clipped(del, lt, lb) {
             hits.push((PHit::RemDel(r.id), h));

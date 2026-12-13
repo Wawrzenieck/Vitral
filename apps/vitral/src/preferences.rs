@@ -141,10 +141,23 @@ pub enum Action {
     TextExpander,
     TextExpanderEdit,
     RestartPart,
+    WidgetClock,
+    WidgetDate,
+    WidgetWeather,
+    WidgetWorld,
+    WidgetCities,
+    WidgetReminder,
+    WidgetTasks,
+    WidgetTimer,
+    WidgetBatteries,
+    WidgetSystem,
+    WidgetMusic,
+    WidgetPhoto,
+    WidgetPhotoFolder,
 }
 
 /// Página das automações (regras e editor vêm do app, não da lista fixa).
-pub const FLOW_PAGE: usize = 8;
+pub const FLOW_PAGE: usize = 9;
 /// `wparam` de `WM_APP_PREFERENCE` para o Flow: abrir a regra i, ligar/desligar a regra i,
 /// mexer no campo j do editor, e o texto do aviso (`lparam` = `Box<String>`).
 pub const FLOW_RULE: usize = 1000;
@@ -230,9 +243,10 @@ const ROW_PHONE: Row = Row(Action::Phone, "Conexão com o celular", "Desligada, 
 const ROW_DESK_MONITORS: Row = Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta.");
 const ROW_WIN_MONITORS: Row = Row(Action::WinMonitors, "Janelas no lugar ao reconectar monitores", "Quando um monitor volta, cada janela volta para onde estava nele.");
 const ROW_MINI: Row = Row(Action::Mini, "Mini dock no topo", "Deixa os ícones pequenos visíveis em tela cheia compatível.");
+const ROW_WIDGETS: Row = Row(Action::Widgets, "Widgets na área de trabalho", "Liga os widgets atrás dos ícones. Escolha quais na página Widgets.");
 const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria.");
 
-const PAGES: [Page; 20] = [
+const PAGES: [Page; 21] = [
     Page {
         name: "Visão geral",
         sub: "O essencial e quanto o Vitral está usando agora.",
@@ -340,13 +354,37 @@ const PAGES: [Page; 20] = [
             Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
             Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
             ROW_BATTERY,
-            Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
+            ROW_WIDGETS,
             Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
             Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
             Row(Action::DeskRules, "Arquivos novos vão para o grupo do tipo deles", "Um .pdf novo vai para Documentos, uma foto para Imagens. Precisa dos grupos (organizar)."),
             Row(Action::DeskTemp, "Área temporária", "Pasta na área de trabalho: o que ficar lá mais de 7 dias vai para a Lixeira."),
             Row(Action::DeskEditGroups, "Mover ou mudar o tamanho dos grupos", "Arraste os grupos e as bordas; os ícones de dentro vão junto. Esc termina."),
             Row(Action::DeskVirtual, "Novo grupo virtual", "Painel de atalhos para programas e pastas de qualquer lugar. Arraste para dentro."),
+        ],
+    },
+    Page {
+        name: "Widgets",
+        sub: "Escolha o que aparece na área de trabalho, atrás dos ícones.",
+        icon: "\u{E8A1}",
+        section: "Aparência",
+        top: Top::None,
+        rows: &[
+            ROW_WIDGETS,
+            Row(Action::WidgetClock, "Relógio", "A hora grande no alto."),
+            Row(Action::WidgetDate, "Data", "O dia da semana e a data."),
+            Row(Action::WidgetWeather, "Clima", "Temperatura e tempo agora (precisa do clima ligado na barra)."),
+            Row(Action::WidgetWorld, "Relógio mundial", "A hora em outras cidades."),
+            Row(Action::WidgetCities, "Cidades do relógio mundial", "Escolha até 4 cidades."),
+            Row(Action::WidgetReminder, "Próximo lembrete", "O próximo aviso marcado e quando ele toca."),
+            Row(Action::WidgetTasks, "Tarefas", "Quantas estão abertas e a que você está fazendo."),
+            Row(Action::WidgetTimer, "Temporizador", "Quando o temporizador ou o Pomodoro termina."),
+            Row(Action::WidgetBatteries, "Baterias", "Do notebook, dos fones, do mouse e do teclado."),
+            Row(Action::WidgetSystem, "Sistema", "Uso do processador e da memória."),
+            Row(Action::WidgetMusic, "Música", "O que está tocando."),
+            Row(Action::WidgetPhoto, "Foto", "Uma foto da sua pasta; troca a cada 15 minutos."),
+            Row(Action::WidgetPhotoFolder, "Pasta das fotos", "De onde vêm as fotos do widget de foto."),
+            Row(Action::GlassWidgets, "Cartão de vidro nos widgets", "Desligado: só o texto sobre o papel de parede."),
         ],
     },
     // ---------- Produtividade ----------

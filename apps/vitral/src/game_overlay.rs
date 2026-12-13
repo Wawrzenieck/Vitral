@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use vitral_system::fps::{FpsError, FpsMeter};
-use vitral_system::gpu::GpuMeter;
+use vitral_system::gpu::{GpuMeter, GpuTemp};
 use vitral_system::stats::CpuMeter;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -31,10 +31,13 @@ struct Sample {
     fps: Fps,
     cpu: Option<u32>,
     gpu: Option<u32>,
+    /// Temperatura da placa de vídeo (°C).
+    gpu_temp: Option<u32>,
+    ram: Option<u32>,
 }
 
 impl Sample {
-    const LOADING: Self = Self { fps: Fps::Loading, cpu: None, gpu: None };
+    const LOADING: Self = Self { fps: Fps::Loading, cpu: None, gpu: None, gpu_temp: None, ram: None };
 
     fn label(self) -> String {
         let fps = match self.fps {
@@ -44,7 +47,8 @@ impl Sample {
             Fps::Value(n) => format!("FPS {n}"),
         };
         let percent = |n: Option<u32>| n.map_or_else(|| "—".into(), |v| format!("{v}%"));
-        format!("{fps}    ·    CPU {}    ·    GPU {}", percent(self.cpu), percent(self.gpu))
+        let temp = self.gpu_temp.map(|t| format!(" {t}°C")).unwrap_or_default();
+        format!("{fps}  ·  CPU {}  ·  GPU {}{temp}  ·  RAM {}", percent(self.cpu), percent(self.gpu), percent(self.ram))
     }
 }
 
@@ -74,6 +78,7 @@ impl Reader {
                 }
             };
             let mut gpu = GpuMeter::new();
+            let temp = GpuTemp::new();
             let mut cpu = CpuMeter::default();
             cpu.sample();
             let mut previous = requested.load(Ordering::Relaxed);
@@ -88,6 +93,8 @@ impl Reader {
                     fps,
                     cpu: cpu.sample().map(|n| n.round() as u32),
                     gpu: gpu.as_mut().and_then(GpuMeter::sample).map(|n| n.round() as u32),
+                    gpu_temp: temp.as_ref().and_then(GpuTemp::sample).map(|t| t.round() as u32),
+                    ram: vitral_system::stats::memory_percent(),
                 };
                 let _ = output.try_send((pid, sample));
             }
@@ -160,7 +167,7 @@ impl GameOverlay {
             None => crate::sys::monitor_info(monitor).rcMonitor,
         };
         let pad = (12.0 * scale).round() as i32;
-        let width = ((340.0 * scale).round() as i32).min(bounds.right - bounds.left - 2 * pad);
+        let width = ((440.0 * scale).round() as i32).min(bounds.right - bounds.left - 2 * pad);
         let height = (34.0 * scale).round() as i32;
         if width <= 0 || bounds.bottom - bounds.top < height + pad {
             self.hide();

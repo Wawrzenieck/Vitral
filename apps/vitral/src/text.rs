@@ -139,6 +139,7 @@ pub mod glyph {
     pub const LEFT: &str = "\u{E76B}";
     pub const RIGHT: &str = "\u{E76C}";
     pub const BELL: &str = "\u{EA8F}";
+    pub const REPEAT: &str = "\u{E8EE}";
     pub const TASKS: &str = "\u{E9D5}";
     pub const ADD: &str = "\u{E710}";
     pub const CLOSE: &str = "\u{E711}";

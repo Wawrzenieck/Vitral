@@ -90,8 +90,8 @@ pub enum Popup {
     TimerDone { minutes: u32 },
     /// Pomodoro mudou de fase (a que acabou → a que começou).
     Pomodoro { ended: &'static str, next: &'static str, minutes: u32 },
-    /// Lembrete na hora marcada.
-    Reminder { text: String },
+    /// Lembrete na hora marcada (`items`: os textos, para Adiar).
+    Reminder { text: String, items: Vec<String> },
     /// A tecla do microfone ligou ou desligou o mudo.
     Mic { muted: bool, name: String },
     /// Notificação de outro app (lida do balão do Windows).
@@ -124,7 +124,7 @@ impl Popup {
             Popup::Battery { .. } => Duration::from_millis(2500),
             Popup::TimerDone { .. } => Duration::from_millis(8000),
             Popup::Pomodoro { .. } => Duration::from_millis(6000),
-            Popup::Reminder { .. } => Duration::from_millis(12000),
+            Popup::Reminder { .. } => Duration::from_millis(20000),
             Popup::Mic { .. } => Duration::from_millis(1800),
             Popup::Lock { .. } => Duration::from_millis(1400),
             Popup::Notice { .. } => Duration::from_millis(6000),
@@ -167,10 +167,15 @@ pub enum ActKey {
     Conv(u64),
     Task(TaskKind, u64),
     Stopwatch(u32),
+    /// Chamada em andamento (um app usando o microfone há algum tempo).
+    Call,
     Event,
     /// Agentes de IA (só como linha da ilha aberta com música; sem música, a tela inicial já lista).
     Agents,
 }
+
+/// Microfone em uso por menos que isso não vira chamada (ditado por voz, teste de som).
+pub const CALL_MIN: Duration = Duration::from_secs(10);
 
 /// Duração da entrada suave de uma atividade nova (linha ou etiqueta).
 pub const APPEAR: Duration = Duration::from_millis(220);
@@ -274,6 +279,8 @@ pub struct Island {
     pub tasks: Vec<Task>,
     /// Cronômetros: (número, início).
     pub stopwatches: Vec<(u32, Instant)>,
+    /// Microfone em uso desde quando, e por qual app (cronômetro de chamada).
+    pub call: Option<(Instant, String)>,
     next_stopwatch: u32,
     /// Próximo compromisso perto de começar: (título, horário).
     pub event: Option<(String, String)>,
@@ -376,6 +383,7 @@ impl Island {
             conversions: Vec::new(),
             tasks: Vec::new(),
             stopwatches: Vec::new(),
+            call: None,
             next_stopwatch: 1,
             event: None,
             caps: false,
@@ -395,7 +403,7 @@ impl Island {
             agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
-            notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. }, _))),
+            notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. } | Popup::Reminder { .. }, _))),
             primary: None,
             chip: false,
             rows: self.rows().len(),
@@ -406,6 +414,9 @@ impl Island {
     pub fn activities(&self) -> Vec<ActKey> {
         let media: Vec<ActKey> = if self.compact_media() { vec![ActKey::Media] } else { Vec::new() };
         let mut time: Vec<ActKey> = Vec::new();
+        if self.call_shown(Instant::now()) {
+            time.push(ActKey::Call);
+        }
         if self.timer.is_some() {
             time.push(ActKey::Timer);
         }
@@ -428,6 +439,24 @@ impl Island {
             }
         }
         v
+    }
+
+    /// A chamada já passou do tempo mínimo para aparecer?
+    pub fn call_shown(&self, now: Instant) -> bool {
+        self.call.as_ref().is_some_and(|(s, _)| now.saturating_duration_since(*s) >= CALL_MIN)
+    }
+
+    /// O microfone começou ou parou de ser usado (`app` = quem usa).
+    pub fn set_call(&mut self, app: Option<&str>, now: Instant) {
+        match (app, &mut self.call) {
+            (Some(a), Some((_, name))) => {
+                if name != a {
+                    *name = a.to_string();
+                }
+            }
+            (Some(a), None) => self.call = Some((now, a.to_string())),
+            (None, _) => self.call = None,
+        }
     }
 
     /// Linhas da ilha aberta: as atividades que a parte de cima não mostra.
@@ -712,11 +741,18 @@ impl Island {
         if let Some((end, _)) = self.timer {
             d = Some(d.map_or(end, |x| x.min(end)));
         }
-        // Cronômetros na tela: redesenha quando o segundo mostrado muda.
+        // Cronômetros e chamada na tela: redesenha quando o segundo mostrado muda.
+        let now = Instant::now();
+        if let Some((start, _)) = &self.call {
+            if !self.call_shown(now) {
+                let t = *start + CALL_MIN;
+                d = Some(d.map_or(t, |x| x.min(t)));
+            }
+        }
         if matches!(self.kind, Kind::Compact | Kind::Expanded) {
-            if let Some((_, start)) = self.stopwatches.first() {
-                let now = Instant::now();
-                let frac = now.saturating_duration_since(*start).as_secs_f64().fract();
+            let starts = self.stopwatches.first().map(|(_, s)| *s).into_iter().chain(self.call.as_ref().filter(|_| self.call_shown(now)).map(|(s, _)| *s));
+            for start in starts {
+                let frac = now.saturating_duration_since(start).as_secs_f64().fract();
                 let t = now + Duration::from_secs_f64((1.0 - frac).max(0.002)) + Duration::from_millis(2);
                 d = Some(d.map_or(t, |x| x.min(t)));
             }
@@ -853,8 +889,8 @@ mod tests {
     fn pending_popup_redraws_even_with_the_same_size() {
         let mut island = Island::new();
         let now = Instant::now();
-        let first = Popup::Reminder { text: "Primeiro".into() };
-        let second = Popup::Reminder { text: "Segundo".into() };
+        let first = Popup::Reminder { text: "Primeiro".into(), items: Vec::new() };
+        let second = Popup::Reminder { text: "Segundo".into(), items: Vec::new() };
         island.show_popup(first.clone(), now);
         island.update(now);
         island.show_popup(second.clone(), now);
@@ -869,7 +905,7 @@ mod tests {
     fn volume_is_immediate_and_returns_to_the_interrupted_notice() {
         let mut island = Island::new();
         let now = Instant::now();
-        let reminder = Popup::Reminder { text: "Lembrete".into() };
+        let reminder = Popup::Reminder { text: "Lembrete".into(), items: Vec::new() };
         let later = Popup::TimerDone { minutes: 2 };
         let volume = Popup::Volume { level: 0.5, muted: false };
         island.show_popup(reminder.clone(), now);
