@@ -114,7 +114,7 @@ fn copy(title: String, sub: String, text: String) -> Out {
 }
 
 /// Tira acentos e passa para minúsculas (para "transparência" = "transparencia").
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

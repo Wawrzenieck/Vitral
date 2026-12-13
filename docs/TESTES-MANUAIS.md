@@ -258,8 +258,8 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 4. Copie um texto com links, cores (#fff) e e-mails; digite `links`, `cores`, `emails`.
 5. Selecione arquivos no Explorer, abra a busca e digite `caminho`.
 6. Digite `privado 5`: copie algo e veja que não entra no histórico. `privado sair` volta ao normal.
-7. Numa cópia, aperte Ctrl+I: o app que copiou passa a ser ignorado (Configurações › Atalhos › Apps ignorados mostra quantos; clique limpa).
-8. Configurações › Atalhos › Apagar cópias antigas: escolha "Depois de 1 hora".
+7. Numa cópia, aperte Ctrl+I: o app que copiou passa a ser ignorado (Configurações › Área de transferência › Apps ignorados mostra quantos; clique limpa).
+8. Configurações › Área de transferência › Apagar cópias antigas: escolha "Depois de 1 hora".
 
 ## Captura
 1. Na busca, digite `print 3` e Enter: depois de 3 segundos abre o recorte do Windows.
@@ -268,8 +268,8 @@ Add-LocalGroupMember -SID "S-1-5-32-559" -Member $env:USERNAME
 4. Na busca, escreva `print`, escolha uma imagem copiada e aperte Ctrl+P (fixa) ou Ctrl+T (copia o texto).
 
 ## Central de saúde
-1. Configurações › Geral › Central de saúde: mostra RAM, CPU, histórico (depois de 5 min), aberturas e erros.
-2. Configurações › Geral › Configurações anteriores: no primeiro dia avisa que não há cópia diferente; a partir do segundo dia volta para a de ontem.
+1. Configurações › Diagnóstico › Central de saúde: mostra RAM, CPU, histórico (depois de 5 min), aberturas e erros.
+2. Configurações › Diagnóstico › Configurações anteriores: no primeiro dia avisa que não há cópia diferente; a partir do segundo dia volta para a de ontem.
 
 ## Organização da área de trabalho
 Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área de trabalho › Exibir › Mostrar ícones). Para testar, ligue-os ali.
@@ -290,14 +290,14 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 ## Temas novos
 1. Botão direito na ilha › Tema: aparecem Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal e OLED Black. Clique em cada um e veja dock, barra e ilha mudarem na hora.
 2. Na busca: `tema oled` e Enter.
-3. Configurações › Tema: o botão passa pelos temas novos também.
+3. Configurações › Temas: o botão passa pelos temas novos também.
 
 ## Conta-gotas e lupa
 1. Busca: `conta-gotas` e Enter. Clique em qualquer cor da tela: aparece a cor (ex.: #4A8FFF) e ela fica copiada. O clique não aperta nada embaixo. Botão direito cancela.
 2. Busca: `lupa`: abre a Lupa do Windows (Windows + Esc fecha).
 
 ## Editor visual
-1. Configurações › Editor visual. Clique em Refração, Transparência, Borda, Reflexos, Granulação, Sombras e Cantos: o dock, a barra e a ilha mudam na hora.
+1. Configurações › Vidro e efeitos. Clique em Refração, Transparência, Borda, Reflexos, Granulação, Sombras e Cantos: o dock, a barra e a ilha mudam na hora.
 2. Velocidade das animações e Elasticidade: abra a busca ou passe o mouse no dock para ver a diferença.
 3. "Voltar ao padrão" desfaz tudo.
 
@@ -306,13 +306,13 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 2. Com a pasta aberta, digite `duplicados`: um aviso aparece e, no fim, abre um relatório no Bloco de Notas.
 3. `espaço`: relatório do que mais ocupa espaço na pasta.
 4. `favoritar` com a pasta aberta; depois `fav` lista as favoritas. `recentes` lista os últimos arquivos abertos.
-5. `internet` mostra a conexão. Em Configurações › Central de saúde/Diagnóstico, ligue "Avisar quando a internet cair" e desligue o Wi-Fi do celular-roteador para ver o aviso (opcional).
+5. `internet` mostra a conexão. Em Configurações › Ferramentas, ligue "Avisar quando a internet cair" e desligue o Wi-Fi do celular-roteador para ver o aviso (opcional).
 
 ## Pequenas ferramentas
 1. Busca: `nota flutuante Comprar pão`. A nota aparece por cima; escreva, arraste pela faixa de cima, mude o tamanho pela borda. Feche e abra o Vitral: ela volta. O ✕ apaga (fica em `%APPDATA%\Vitral\notas_flutuantes\apagadas`).
 2. Busca: `régua`. Arraste, aperte R para girar, rodinha muda o tamanho, passe o mouse para ver os pixels. Esc fecha.
 3. Busca: `modo leitura`. Tudo em volta da janela da frente escurece; troque de janela e o escuro acompanha. De novo desliga.
-4. Configurações › Geral › Expansor de texto: ligue. No Bloco de Notas digite `;obg` e `;data`. "Editar abreviações" abre a lista.
+4. Configurações › Ferramentas › Expansor de texto: ligue. No Bloco de Notas digite `;obg` e `;data`. "Editar abreviações" abre a lista.
 5. Clique no relógio da barra e na seta do topo do calendário: ele fica largo, com os próximos 14 dias. A seta de novo volta ao normal.
 
 ## Celular (extras)
@@ -323,8 +323,8 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 5. Mande uma foto: vai para Imagens › Vitral (celular). Um vídeo grande mostra o progresso na ilha.
 
 ## Central de saúde (extras)
-1. Use o PC uns minutos e abra Configurações › Geral › Central de saúde: aparece "Tempo de desenho por parte" com ilha, dock e barra.
-2. Configurações › Geral › Reiniciar uma parte › Dock: o dock some e volta em 1 s; a ilha e a barra continuam.
+1. Use o PC uns minutos e abra Configurações › Diagnóstico › Central de saúde: aparece "Tempo de desenho por parte" com ilha, dock e barra.
+2. Configurações › Diagnóstico › Reiniciar uma parte › Dock: o dock some e volta em 1 s; a ilha e a barra continuam.
 
 ## Captura (extras)
 1. Busca: `gravar tela`. A tela escurece; arraste uma área. Aparece borda vermelha e o botão "Parar". Mexa em algo por 5 s e clique em Parar: a pasta Vídeos › Vitral abre com o MP4 selecionado. Ele toca normal?
@@ -343,3 +343,13 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 
 ## Monitores: janelas no lugar
 1. Com o Vitral aberto há 5 min ou mais, deixe janelas no monitor de 1280×720. Desconecte esse monitor e conecte de novo: em ~4 s as janelas voltam para ele.
+
+## Configurações reorganizadas
+1. Abra as Configurações. À esquerda: Visão geral e as seções APARÊNCIA, PRODUTIVIDADE, INTEGRAÇÕES e SISTEMA. A rodinha do mouse sobre a lista rola as páginas.
+2. Visão geral: aparece a memória de agora, o que está ligado e a legenda das etiquetas de consumo.
+3. Dock: a prévia no alto mostra o dock. Troque "Tamanho dos ícones" e "Posição do dock": a prévia muda junto.
+4. Ilha dinâmica: troque "Tamanho" e "Formato": a ilha da prévia muda.
+5. Digite `bateria` (sem clicar em nada): aparecem os resultados. Digite `area temporaria` sem acento: acha. Esc limpa a busca.
+6. Mude 2 opções (por exemplo Contraste e Movimento). Aparece o botão "Desfazer" no alto: clique duas vezes (ou Ctrl+Z) e as duas voltam como estavam.
+7. Troque o idioma para English e volte: os nomes das páginas e das seções mudam junto.
+8. Automações › Nova automação: o editor abre na mesma página, como antes.

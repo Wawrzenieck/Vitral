@@ -55,6 +55,7 @@ use crate::sys;
 use crate::text::Fonts;
 
 mod cmdapp;
+mod prefundo;
 mod flowapp;
 use flowapp::Payload;
 
@@ -338,6 +339,8 @@ pub struct App {
     layouts: crate::layouts::Layouts,
     layout_hold: Option<Instant>,
     layout_saved: Option<Instant>,
+    /// Mudanças feitas nas Configurações enquanto estão abertas (para o Desfazer).
+    pref_undo: Vec<prefundo::Undo>,
     /// Vitral Command: tradução esperando o Ctrl+C, desligar/suspender programado (true = suspender),
     /// "acordado" (None dentro = até mandar parar), janelas que ficaram transparentes e seleção a converter.
     cmd_translate: Option<u32>,
@@ -589,6 +592,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             layouts: Default::default(),
             layout_hold: None,
             layout_saved: None,
+            pref_undo: Vec::new(),
             cmd_translate: None,
             cmd_power: None,
             cmd_awake: None,
@@ -3649,6 +3653,7 @@ impl App {
             contrast: crate::appearance::high_contrast(),
             reduced: crate::appearance::reduced_motion(),
             notch: self.island.notch,
+            undo: self.pref_undo.len(),
         }
     }
 
@@ -5128,9 +5133,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             crate::preferences::WM_APP_PREFERENCE => {
-                if (crate::preferences::FLOW_RULE..crate::preferences::CLOSED).contains(&wp.0) {
+                if wp.0 == crate::preferences::UNDO {
+                    a.undo_preference();
+                } else if (crate::preferences::FLOW_RULE..crate::preferences::CLOSED).contains(&wp.0) {
                     a.flow_pref(wp.0, lp);
                 } else if wp.0 == crate::preferences::CLOSED {
+                    a.pref_undo.clear();
                     // Fechou pelo X ou Esc: devolve a memória de vídeo e esquece a área na captura.
                     a.flow_prefs_closed();
                     if let Some(g) = &a.gfx {
@@ -5139,7 +5147,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.sync_regions();
                 } else if crate::preferences::is_open() {
                     if let Some(action) = crate::preferences::Action::from_id(wp.0) {
-                        a.apply_preference(action);
+                        a.apply_preference_tracked(action);
                     }
                 }
                 LRESULT(0)

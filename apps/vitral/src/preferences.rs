@@ -1,7 +1,13 @@
 //! Configurações nativas, no mesmo vidro do resto do Vitral (janela de vidro + Direct2D).
 //! A janela manda comandos para o mesmo controlador dos menus (`WM_APP_PREFERENCE`).
+//!
+//! Organização: "Visão geral" e quatro seções (Aparência, Produtividade, Integrações, Sistema).
+//! Busca no alto da lista (ou só começar a digitar), prévia do dock/ilha/barra nas páginas de
+//! aparência, botão "Desfazer" (o app guarda o valor anterior de cada opção mudada enquanto a
+//! janela está aberta) e uma etiqueta de consumo em cada opção que custa memória ou placa de vídeo.
+//!
 //! Teclado: setas escolhem, Enter/Espaço mudam, Tab troca entre a lista de páginas e as opções,
-//! Ctrl+Tab/PgUp/PgDn trocam de página, Esc fecha.
+//! Ctrl+Tab/PgUp/PgDn trocam de página, Ctrl+F busca, Ctrl+Z desfaz, Esc limpa a busca ou fecha.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -22,26 +28,34 @@ use vitral_render::Gpu;
 use crate::draw::{Ctx, rect};
 use crate::glasswin::{GlassWin, panel_params};
 use crate::text;
+use vitral_core::i18n::tr;
 
 pub const WM_APP_PREFERENCE: u32 = WM_APP + 47;
 /// `wparam` de `WM_APP_PREFERENCE` quando a janela fechou sozinha (Esc ou X).
 pub const CLOSED: usize = usize::MAX;
+/// `wparam` de `WM_APP_PREFERENCE`: desfazer a última mudança.
+pub const UNDO: usize = 4000;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
 
 // Medidas em DIP (multiplicadas pela escala do monitor).
-const W: f32 = 880.0;
-const H: f32 = 600.0;
+const W: f32 = 920.0;
+const H: f32 = 680.0;
 const RADIUS: f32 = 24.0;
-const SIDE: f32 = 214.0;
-const CX: f32 = 236.0;
+const SIDE: f32 = 230.0;
+const CX: f32 = 252.0;
 const ROWS_TOP: f32 = 104.0;
 const ROW_H: f32 = 60.0;
 const ROW_GAP: f32 = 8.0;
-const PREVIEW_H: f32 = 150.0;
-const TAB_TOP: f32 = 84.0;
-const TAB_H: f32 = 36.0;
+const PREVIEW_H: f32 = 138.0;
+const OVERVIEW_H: f32 = 136.0;
+const SEARCH_TOP: f32 = 74.0;
+const SEARCH_H: f32 = 32.0;
+const NAV_TOP: f32 = 116.0;
+const NAV_BOTTOM: f32 = 42.0;
+const TAB_H: f32 = 30.0;
+const HEAD_H: f32 = 26.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Contrast,
     Motion,
@@ -129,8 +143,8 @@ pub enum Action {
     RestartPart,
 }
 
-/// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
-pub const FLOW_PAGE: usize = 7;
+/// Página das automações (regras e editor vêm do app, não da lista fixa).
+pub const FLOW_PAGE: usize = 8;
 /// `wparam` de `WM_APP_PREFERENCE` para o Flow: abrir a regra i, ligar/desligar a regra i,
 /// mexer no campo j do editor, e o texto do aviso (`lparam` = `Box<String>`).
 pub const FLOW_RULE: usize = 1000;
@@ -149,7 +163,7 @@ pub struct FlowRow {
     pub text: bool,
 }
 
-/// Linha pronta para desenhar (fixa ou do Flow).
+/// Linha pronta para desenhar (fixa, do Flow ou resultado da busca).
 struct RowView {
     post: usize,
     title: String,
@@ -157,238 +171,139 @@ struct RowView {
     value: String,
     switch: Option<usize>,
     text: bool,
+    /// 0 = sem etiqueta, 1 = leve, 2 = médio, 3 = alto.
+    impact: u8,
 }
 
 struct Row(Action, &'static str, &'static str);
-struct Page(&'static str, &'static str, &'static [Row]);
 
-const PAGES: [Page; 12] = [
-    Page(
-        "Aparência",
-        "Vidro Líquido, contraste e movimento.",
-        &[
-            Row(
-                Action::Contrast,
-                "Contraste",
-                "Reforça o fundo e as bordas para facilitar a leitura.",
-            ),
-            Row(Action::Motion, "Movimento", "Reduz ampliações, saltos e transições."),
-            Row(
-                Action::Quality,
-                "Qualidade do vidro",
-                "Ajusta a captura do fundo e o consumo.",
-            ),
-            Row(
-                Action::Autostart,
-                "Abrir com o Windows",
-                "Inicia o Vitral ao entrar na sua conta.",
-            ),
+/// O que aparece no alto da página, antes das opções.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Top {
+    None,
+    Overview,
+    Dock,
+    Island,
+    Bar,
+    Glass,
+}
+
+struct Page {
+    name: &'static str,
+    sub: &'static str,
+    icon: &'static str,
+    /// Seção na lista lateral ("" = sem título, só a Visão geral).
+    section: &'static str,
+    top: Top,
+    rows: &'static [Row],
+}
+
+const ROW_LANGUAGE: Row = Row(Action::Language, "Idioma", "Português, English, Español, Français, Italiano, Русский, 日本語 ou 简体中文.");
+const ROW_AUTOSTART: Row = Row(Action::Autostart, "Abrir com o Windows", "Inicia o Vitral ao entrar na sua conta.");
+const ROW_THEME: Row = Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave.");
+const ROW_MODE: Row = Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo.");
+const ROW_DOCK: Row = Row(Action::Dock, "Mostrar o dock", "Exibe seus aplicativos fixados e janelas abertas.");
+const ROW_BAR: Row = Row(Action::Bar, "Mostrar a barra superior", "Acessa som, rede, calendário e produtividade.");
+const ROW_USAGE: Row = Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros, partes lentas e diagnóstico do vidro.");
+const ROW_RESTART: Row = Row(Action::RestartPart, "Reiniciar uma parte", "Dock, barra, vidro, busca ou celular, sem fechar o resto.");
+const ROW_QUALITY: Row = Row(Action::Quality, "Qualidade do vidro", "Ajusta a captura do fundo e o consumo.");
+const ROW_MOTION: Row = Row(Action::Motion, "Movimento", "Reduz ampliações, saltos e transições.");
+const ROW_GLASS_DOCK: Row = Row(Action::GlassDock, "Vidro ao vivo no dock", "Desligado: vidro fixo, sem ler o fundo da tela.");
+const ROW_GLASS_BAR: Row = Row(Action::GlassBar, "Vidro ao vivo na barra superior", "Desligado: vidro fixo, sem ler o fundo da tela.");
+const ROW_GLASS_ISLAND: Row = Row(Action::GlassIsland, "Vidro ao vivo na ilha", "Desligado: vidro fixo, sem ler o fundo da tela.");
+const ROW_GLASS_PANELS: Row = Row(Action::GlassPanels, "Vidro ao vivo nos painéis e menus", "Calendário, som, rede, menus, busca e Alt+Tab.");
+const ROW_PRINT: Row = Row(Action::PrintVisible, "Aparecer nos prints", "Troca para o vidro fixo para sair em prints e gravações.");
+const ROW_SEARCH_KEY: Row = Row(Action::SearchKey, "Busca rápida", "Escolhe uma combinação disponível para o lançador.");
+const ROW_ALT_TAB: Row = Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de janela com miniaturas ao vivo.");
+const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as setas para posicionar janelas.");
+const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
+const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
+const ROW_CONVERTER: Row = Row(Action::Converter, "Conversor de arquivos", "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.");
+const ROW_CLIP_AGE: Row = Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado.");
+const ROW_CLIP_IGNORED: Row = Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista.");
+const ROW_CLIP_IMAGES: Row = Row(Action::ClipImages, "Guardar imagens copiadas", "Prints e imagens também entram no histórico.");
+const ROW_LYRICS: Row = Row(Action::Lyrics, "Letras sincronizadas", "Consulta o LRCLIB para a música atual.");
+const ROW_NOTIFICATIONS: Row = Row(Action::Notifications, "Notificações na ilha", "Mostra na ilha os avisos dos apps (o texto não sai do PC).");
+const ROW_EXPANDER: Row = Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo.");
+const ROW_NET: Row = Row(Action::NetMonitor, "Avisar quando a internet cair", "O Windows avisa quando a conexão cai ou volta; sem gastar dados.");
+const ROW_PHONE: Row = Row(Action::Phone, "Conexão com o celular", "Desligada, a porta fica fechada e não gasta memória.");
+const ROW_DESK_MONITORS: Row = Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta.");
+const ROW_WIN_MONITORS: Row = Row(Action::WinMonitors, "Janelas no lugar ao reconectar monitores", "Quando um monitor volta, cada janela volta para onde estava nele.");
+const ROW_MINI: Row = Row(Action::Mini, "Mini dock no topo", "Deixa os ícones pequenos visíveis em tela cheia compatível.");
+const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria.");
+
+const PAGES: [Page; 20] = [
+    Page {
+        name: "Visão geral",
+        sub: "O essencial e quanto o Vitral está usando agora.",
+        icon: "\u{E80F}",
+        section: "",
+        top: Top::Overview,
+        rows: &[ROW_LANGUAGE, ROW_AUTOSTART, ROW_THEME, ROW_MODE, ROW_DOCK, ROW_BAR, ROW_USAGE],
+    },
+    // ---------- Aparência ----------
+    Page {
+        name: "Dock",
+        sub: "Aplicativos, miniaturas e bordas da tela.",
+        icon: "\u{E8A9}",
+        section: "Aparência",
+        top: Top::Dock,
+        rows: &[
+            ROW_DOCK,
+            Row(Action::Magnify, "Ampliar os ícones", "Amplia suavemente os apps perto do ponteiro."),
+            Row(Action::DockSize, "Tamanho dos ícones", "Controla o quanto o dock ocupa na tela."),
+            Row(Action::DockHide, "Ocultar o dock", "A última linha da tela revela o dock oculto."),
+            Row(Action::DockEdge, "Posição do dock", "Embaixo, nas laterais ou em cima; como dock ou barra inteira."),
+            ROW_MINI,
+            Row(Action::Taskbar, "Esconder a barra do Windows", "Ctrl+Alt+Shift+F12 devolve a barra do Windows."),
         ],
-    ),
-    Page(
-        "Ilha",
-        "Música, avisos e o que aparece no topo.",
-        &[
+    },
+    Page {
+        name: "Ilha dinâmica",
+        sub: "Música, avisos e o que aparece no topo.",
+        icon: "\u{E8D6}",
+        section: "Aparência",
+        top: Top::Island,
+        rows: &[
             Row(Action::Size, "Tamanho", "Ajusta a escala da ilha em relação ao monitor."),
             Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
             Row(Action::IslandOpen, "Abrir a ilha", "Escolha entre passar o mouse e clicar."),
-            Row(
-                Action::IslandActivities,
-                "Atividades na ilha",
-                "Cópias, instalações, downloads, pendrives e bateria dos periféricos.",
-            ),
-            Row(
-                Action::IslandPriority,
-                "Prioridade das atividades",
-                "O que aparece primeiro. Shift + rodinha troca; botão do meio fixa.",
-            ),
-            Row(
-                Action::Slim,
-                "Ilha discreta",
-                "Mostra uma linha quando não há nada acontecendo.",
-            ),
-            Row(
-                Action::Lyrics,
-                "Letras sincronizadas",
-                "Consulta o LRCLIB para a música atual.",
-            ),
-            Row(
-                Action::Notifications,
-                "Notificações na ilha",
-                "Mostra na ilha os avisos dos apps (o texto não sai do PC).",
-            ),
-            Row(
-                Action::NotifyOnly,
-                "Só na ilha",
-                "Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações.",
-            ),
+            Row(Action::IslandActivities, "Atividades na ilha", "Cópias, instalações, downloads, pendrives e bateria dos periféricos."),
+            Row(Action::IslandPriority, "Prioridade das atividades", "O que aparece primeiro. Shift + rodinha troca; botão do meio fixa."),
+            Row(Action::Slim, "Ilha discreta", "Mostra uma linha quando não há nada acontecendo."),
+            ROW_LYRICS,
+            ROW_NOTIFICATIONS,
+            Row(Action::NotifyOnly, "Só na ilha", "Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações."),
         ],
-    ),
-    Page(
-        "Dock",
-        "Aplicativos, miniaturas e bordas da tela.",
-        &[
-            Row(
-                Action::Dock,
-                "Mostrar o dock",
-                "Exibe seus aplicativos fixados e janelas abertas.",
-            ),
-            Row(
-                Action::Magnify,
-                "Ampliar os ícones",
-                "Amplia suavemente os apps perto do ponteiro.",
-            ),
-            Row(
-                Action::DockSize,
-                "Tamanho dos ícones",
-                "Controla o quanto o dock ocupa na tela.",
-            ),
-            Row(
-                Action::DockHide,
-                "Ocultar o dock",
-                "A última linha da tela revela o dock oculto.",
-            ),
-            Row(
-                Action::DockEdge,
-                "Posição do dock",
-                "Embaixo, nas laterais ou em cima; como dock ou barra inteira.",
-            ),
-            Row(
-                Action::Mini,
-                "Mini dock no topo",
-                "Deixa os ícones pequenos visíveis em tela cheia compatível.",
-            ),
-            Row(
-                Action::Google,
-                "App do Google no centro",
-                "Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download.",
-            ),
-            Row(
-                Action::Taskbar,
-                "Esconder a barra do Windows",
-                "Ctrl+Alt+Shift+F12 devolve a barra do Windows.",
-            ),
+    },
+    Page {
+        name: "Barra superior",
+        sub: "Controles flutuantes nas laterais da ilha.",
+        icon: "\u{E7C4}",
+        section: "Aparência",
+        top: Top::Bar,
+        rows: &[
+            ROW_BAR,
+            Row(Action::Floating, "Grupos flutuantes", "Separa os ícones em cápsulas com espaço entre elas."),
+            Row(Action::Stats, "Mostrar CPU e memória", "Adiciona os indicadores do sistema na barra."),
+            Row(Action::Tray, "Ícones do Windows", "Inclui a área de notificação do sistema na barra."),
         ],
-    ),
-    Page(
-        "Barra superior",
-        "Controles flutuantes nas laterais da ilha.",
-        &[
-            Row(
-                Action::Bar,
-                "Mostrar a barra superior",
-                "Acessa som, rede, calendário e produtividade.",
-            ),
-            Row(
-                Action::Floating,
-                "Grupos flutuantes",
-                "Separa os ícones em cápsulas com espaço entre elas.",
-            ),
-            Row(
-                Action::Stats,
-                "Mostrar CPU e memória",
-                "Adiciona os indicadores do sistema na barra.",
-            ),
-            Row(
-                Action::Tray,
-                "Ícones do Windows",
-                "Inclui a área de notificação do sistema na barra.",
-            ),
-        ],
-    ),
-    Page(
-        "Atalhos",
-        "Ações que você usa sem tirar as mãos do teclado.",
-        &[
-            Row(
-                Action::SearchKey,
-                "Busca rápida",
-                "Escolhe uma combinação disponível para o lançador.",
-            ),
-            Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de janela com miniaturas ao vivo."),
-            Row(
-                Action::Tile,
-                "Organizar janelas",
-                "Usa Win+Alt com as setas para posicionar janelas.",
-            ),
-            Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU."),
-            Row(
-                Action::Browser,
-                "Navegador rápido",
-                "Ctrl+Alt+Shift+B · abre sobre a janela atual.",
-            ),
-            Row(
-                Action::Converter,
-                "Conversor de arquivos",
-                "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.",
-            ),
-            Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado."),
-            Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista."),
-            Row(Action::ClipImages, "Guardar imagens copiadas", "Prints e imagens também entram no histórico."),
-        ],
-    ),
-    Page(
-        "Vibe Coding",
-        "Agentes, projetos e cotas de IA.",
-        &[
-            Row(
-                Action::AgentBoard,
-                "Sessões de agentes",
-                "Vê quem está trabalhando, aguardando ou concluiu.",
-            ),
-            Row(
-                Action::KeepAwake,
-                "Manter o PC acordado",
-                "Evita a suspensão automática enquanto há agentes trabalhando.",
-            ),
-            Row(
-                Action::AiUsage,
-                "Uso das IAs",
-                "Mantém o painel de limites acessível pela barra superior.",
-            ),
-        ],
-    ),
-    Page(
-        "Vitral Flow",
-        "Automações sem programação: Quando → Se → Então.",
-        &[
-            Row(Action::Flow, "Vitral Flow", "Desligado, nenhuma automação fica esperando avisos."),
-            Row(Action::FlowNew, "Nova automação", "Escolha o Quando, o Se e até três ações."),
-            Row(Action::FlowRecipes, "Restaurar as receitas prontas", "Traz de volta os exemplos da lista, desligados."),
-        ],
-    ),
-    Page(
-        "Celular",
-        "Controle remoto e arquivos pelo Wi-Fi, sem instalar nada.",
-        &[
-            Row(Action::Phone, "Conexão com o celular", "Desligada, a porta fica fechada e não gasta memória."),
-            Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado."),
-            Row(Action::PhoneKey, "Trocar a chave", "Desconecta os celulares pareados antes."),
-        ],
-    ),
-    Page(
-        "Área de trabalho",
-        "Papel de parede animado ou em vídeo e widgets atrás dos ícones.",
-        &[
-            Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
-            Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
-            Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria."),
-            Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
-            Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
-            Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
-            Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta."),
-            Row(Action::WinMonitors, "Janelas no lugar ao reconectar monitores", "Quando um monitor volta, cada janela volta para onde estava nele."),
-            Row(Action::DeskRules, "Arquivos novos vão para o grupo do tipo deles", "Um .pdf novo vai para Documentos, uma foto para Imagens. Precisa dos grupos (organizar)."),
-            Row(Action::DeskTemp, "Área temporária", "Pasta na área de trabalho: o que ficar lá mais de 7 dias vai para a Lixeira."),
-            Row(Action::DeskEditGroups, "Mover ou mudar o tamanho dos grupos", "Arraste os grupos e as bordas; os ícones de dentro vão junto. Esc termina."),
-            Row(Action::DeskVirtual, "Novo grupo virtual", "Painel de atalhos para programas e pastas de qualquer lugar. Arraste para dentro."),
-        ],
-    ),
-    Page(
-        "Editor visual",
-        "Mude e veja na hora no dock, na barra e na ilha. Vale por cima de qualquer tema.",
-        &[
+    },
+    Page {
+        name: "Vidro e efeitos",
+        sub: "Vidro ao vivo, ajustes finos e animações. Mude e veja na hora.",
+        icon: "\u{E81E}",
+        section: "Aparência",
+        top: Top::Glass,
+        rows: &[
+            ROW_QUALITY,
+            ROW_GLASS_DOCK,
+            ROW_GLASS_BAR,
+            ROW_GLASS_ISLAND,
+            ROW_GLASS_PANELS,
+            Row(Action::GlassWidgets, "Cartão de vidro nos widgets", "Desligado: só o texto sobre o papel de parede."),
+            ROW_PRINT,
             Row(Action::TweakRefraction, "Refração", "Quanto o vidro entorta o fundo nas bordas."),
             Row(Action::TweakOpacity, "Transparência", "Quanto da cor do tema cobre o fundo."),
             Row(Action::TweakEdge, "Borda", "O brilho fino em volta do vidro."),
@@ -398,40 +313,203 @@ const PAGES: [Page; 12] = [
             Row(Action::TweakCorners, "Cantos", "Mais retos ou mais arredondados."),
             Row(Action::AnimSpeed, "Velocidade das animações", "Abrir, fechar, ampliar e deslizar."),
             Row(Action::AnimBounce, "Elasticidade", "Quanto as animações passam do ponto e voltam."),
-            Row(Action::TweakReset, "Voltar ao padrão", "Desfaz todos os ajustes desta página."),
+            ROW_MOTION,
+            Row(Action::TweakReset, "Voltar ao padrão", "Desfaz os ajustes finos: refração, borda, reflexos, cantos e animações."),
         ],
-    ),
-    Page(
-        "Vidro",
-        "Ligue ou desligue o vidro ao vivo em cada parte.",
-        &[
-            Row(Action::GlassDock, "Vidro ao vivo no dock", "Desligado: vidro fixo, sem ler o fundo da tela."),
-            Row(Action::GlassBar, "Vidro ao vivo na barra superior", "Desligado: vidro fixo, sem ler o fundo da tela."),
-            Row(Action::GlassIsland, "Vidro ao vivo na ilha", "Desligado: vidro fixo, sem ler o fundo da tela."),
-            Row(Action::GlassPanels, "Vidro ao vivo nos painéis e menus", "Calendário, som, rede, menus, busca e Alt+Tab."),
-            Row(Action::GlassWidgets, "Cartão de vidro nos widgets", "Desligado: só o texto sobre o papel de parede."),
-            Row(Action::PrintVisible, "Aparecer nos prints", "Troca para o vidro fixo para sair em prints e gravações."),
-        ],
-    ),
-    Page(
-        "Geral",
-        "Idioma, consumo e cópia das configurações.",
-        &[
-            Row(Action::Language, "Idioma", "Português, English, Español, Français, Italiano, Русский, 日本語 ou 简体中文."),
-            Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave."),
-            Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo."),
+    },
+    Page {
+        name: "Temas",
+        sub: "Cores, claro ou escuro e contraste.",
+        icon: "\u{E790}",
+        section: "Aparência",
+        top: Top::Glass,
+        rows: &[
+            ROW_THEME,
+            ROW_MODE,
             Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
-            Row(Action::NetMonitor, "Avisar quando a internet cair", "O Windows avisa quando a conexão cai ou volta; sem gastar dados."),
-            Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo."),
+            Row(Action::Contrast, "Contraste", "Reforça o fundo e as bordas para facilitar a leitura."),
+        ],
+    },
+    Page {
+        name: "Área de trabalho",
+        sub: "Papel de parede, widgets e a organização dos ícones.",
+        icon: "\u{E7F4}",
+        section: "Aparência",
+        top: Top::None,
+        rows: &[
+            Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
+            Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
+            ROW_BATTERY,
+            Row(Action::Widgets, "Widgets na área de trabalho", "Relógio, data, clima, sistema e música atrás dos ícones."),
+            Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
+            Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
+            Row(Action::DeskRules, "Arquivos novos vão para o grupo do tipo deles", "Um .pdf novo vai para Documentos, uma foto para Imagens. Precisa dos grupos (organizar)."),
+            Row(Action::DeskTemp, "Área temporária", "Pasta na área de trabalho: o que ficar lá mais de 7 dias vai para a Lixeira."),
+            Row(Action::DeskEditGroups, "Mover ou mudar o tamanho dos grupos", "Arraste os grupos e as bordas; os ícones de dentro vão junto. Esc termina."),
+            Row(Action::DeskVirtual, "Novo grupo virtual", "Painel de atalhos para programas e pastas de qualquer lugar. Arraste para dentro."),
+        ],
+    },
+    // ---------- Produtividade ----------
+    Page {
+        name: "Ambientes",
+        sub: "Janelas no lugar certo, com o teclado e entre monitores.",
+        icon: "\u{E8F1}",
+        section: "Produtividade",
+        top: Top::None,
+        rows: &[ROW_TILE, ROW_ALT_TAB, ROW_WIN_MONITORS, ROW_DESK_MONITORS],
+    },
+    Page {
+        name: "Automações",
+        sub: "Automações sem programação: Quando → Se → Então.",
+        icon: "\u{E945}",
+        section: "Produtividade",
+        top: Top::None,
+        rows: &[
+            Row(Action::Flow, "Vitral Flow", "Desligado, nenhuma automação fica esperando avisos."),
+            Row(Action::FlowNew, "Nova automação", "Escolha o Quando, o Se e até três ações."),
+            Row(Action::FlowRecipes, "Restaurar as receitas prontas", "Traz de volta os exemplos da lista, desligados."),
+        ],
+    },
+    Page {
+        name: "Pesquisa",
+        sub: "A busca rápida de apps, arquivos, contas e comandos.",
+        icon: "\u{E721}",
+        section: "Produtividade",
+        top: Top::None,
+        rows: &[ROW_SEARCH_KEY],
+    },
+    Page {
+        name: "Área de transferência",
+        sub: "O histórico do que você copia fica só no seu PC.",
+        icon: "\u{E77F}",
+        section: "Produtividade",
+        top: Top::None,
+        rows: &[ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_CLIP_IMAGES],
+    },
+    Page {
+        name: "Ferramentas",
+        sub: "Conversor, expansor de texto e aviso da internet.",
+        icon: "\u{E90F}",
+        section: "Produtividade",
+        top: Top::None,
+        rows: &[
+            ROW_CONVERTER,
+            ROW_EXPANDER,
             Row(Action::TextExpanderEdit, "Editar abreviações", "Abre a lista no Bloco de Notas. Salve e ela vale na hora."),
-            Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros, partes lentas e diagnóstico do vidro."),
-            Row(Action::RestartPart, "Reiniciar uma parte", "Dock, barra, vidro, busca ou celular, sem fechar o resto."),
+            ROW_NET,
+        ],
+    },
+    // ---------- Integrações ----------
+    Page {
+        name: "Inteligência artificial",
+        sub: "Agentes, projetos e cotas de IA.",
+        icon: "\u{E943}",
+        section: "Integrações",
+        top: Top::None,
+        rows: &[
+            Row(Action::AgentBoard, "Sessões de agentes", "Vê quem está trabalhando, aguardando ou concluiu."),
+            Row(Action::KeepAwake, "Manter o PC acordado", "Evita a suspensão automática enquanto há agentes trabalhando."),
+            Row(Action::AiUsage, "Uso das IAs", "Mantém o painel de limites acessível pela barra superior."),
+        ],
+    },
+    Page {
+        name: "Celular",
+        sub: "Controle remoto e arquivos pelo Wi-Fi, sem instalar nada.",
+        icon: "\u{E8EA}",
+        section: "Integrações",
+        top: Top::None,
+        rows: &[
+            ROW_PHONE,
+            Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado."),
+            Row(Action::PhoneKey, "Trocar a chave", "Desconecta os celulares pareados antes."),
+        ],
+    },
+    Page {
+        name: "Aplicativos",
+        sub: "Navegador rápido, jogos, música e avisos dos apps.",
+        icon: "\u{E71D}",
+        section: "Integrações",
+        top: Top::None,
+        rows: &[
+            ROW_BROWSER,
+            ROW_GAME,
+            Row(Action::Google, "App do Google no centro", "Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download."),
+            ROW_LYRICS,
+            ROW_NOTIFICATIONS,
+        ],
+    },
+    // ---------- Sistema ----------
+    Page {
+        name: "Monitores",
+        sub: "O que acontece quando um monitor sai e volta.",
+        icon: "\u{E7F8}",
+        section: "Sistema",
+        top: Top::None,
+        rows: &[ROW_DESK_MONITORS, ROW_WIN_MONITORS, ROW_MINI],
+    },
+    Page {
+        name: "Atalhos",
+        sub: "Ações que você usa sem tirar as mãos do teclado.",
+        icon: "\u{E765}",
+        section: "Sistema",
+        top: Top::None,
+        rows: &[ROW_SEARCH_KEY, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER],
+    },
+    Page {
+        name: "Desempenho",
+        sub: "Menos memória e menos placa de vídeo quando você precisar.",
+        icon: "\u{EC4A}",
+        section: "Sistema",
+        top: Top::None,
+        rows: &[ROW_QUALITY, ROW_GLASS_DOCK, ROW_GLASS_BAR, ROW_GLASS_ISLAND, ROW_GLASS_PANELS, ROW_MOTION, ROW_BATTERY, ROW_RESTART],
+    },
+    Page {
+        name: "Privacidade",
+        sub: "O que sai do PC, o que fica guardado e o que aparece nos prints.",
+        icon: "\u{E72E}",
+        section: "Sistema",
+        top: Top::None,
+        rows: &[ROW_PRINT, ROW_CLIP_IMAGES, ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_LYRICS, ROW_EXPANDER, ROW_PHONE, ROW_NET],
+    },
+    Page {
+        name: "Diagnóstico",
+        sub: "Saúde do Vitral, cópias das configurações e consertos.",
+        icon: "\u{E9D9}",
+        section: "Sistema",
+        top: Top::None,
+        rows: &[
+            ROW_USAGE,
+            ROW_RESTART,
             Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
             Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
             Row(Action::RestoreSettings, "Configurações anteriores", "Volta para a cópia automática de um dia anterior (o Vitral guarda 7)."),
         ],
-    ),
+    },
 ];
+
+/// Quanto cada opção custa quando ligada: 0 = nada que valha etiqueta, 1 = leve (quase nada),
+/// 2 = médio (alguns MB ou um pouco de placa de vídeo), 3 = alto (dezenas de MB ou uso contínuo).
+/// As medições estão no BENCHMARKS.md; aqui só a ordem de grandeza.
+fn impact(a: Action) -> u8 {
+    use Action::*;
+    match a {
+        Wallpaper | WallpaperVideo | Browser => 3,
+        Dock | Bar | Quality | GlassDock | GlassBar | GlassIsland | GlassPanels | Google => 2,
+        Magnify | Mini | Stats | Tray | IslandActivities | Lyrics | Notifications | AltTab | GameOverlay | AgentBoard | AiUsage | Phone | Widgets
+        | GlassWidgets | Flow | ClipImages | DeskRules | DeskVirtual | TextExpander | NetMonitor => 1,
+        _ => 0,
+    }
+}
+
+const IMPACT_LABEL: [&str; 4] = ["", "Consumo leve", "Consumo médio", "Consumo alto"];
+
+fn impact_color(c: &Ctx, level: u8, a: f32) {
+    match level {
+        1 => c.color(0.36, 0.82, 0.52, a),
+        2 => c.color(0.98, 0.76, 0.30, a),
+        _ => c.color(1.0, 0.52, 0.38, a),
+    }
+}
 
 impl Action {
     fn id(self) -> usize {
@@ -439,7 +517,7 @@ impl Action {
     }
 
     pub fn from_id(id: usize) -> Option<Self> {
-        PAGES.iter().flat_map(|p| p.2).map(|r| r.0).find(|a| a.id() == id)
+        PAGES.iter().flat_map(|p| p.rows).map(|r| r.0).find(|a| a.id() == id)
     }
 }
 
@@ -452,17 +530,66 @@ pub struct Snapshot {
     pub contrast: bool,
     pub reduced: bool,
     pub notch: bool,
+    /// Quantas mudanças dá para desfazer.
+    pub undo: usize,
 }
 
 impl Snapshot {
     fn text(&self, action: Action) -> &str {
         self.values.iter().find(|(a, _)| *a == action).map_or("", |(_, value)| value)
     }
+
+    fn on(&self, action: Action) -> bool {
+        self.text(action) == "Ligado"
+    }
 }
 
+/// Resultados da busca: (página, linha), sem repetir a mesma opção. Cada palavra da busca
+/// precisa aparecer no título, na explicação ou no nome da página (em português ou no idioma
+/// atual, sem diferença de acentos e maiúsculas).
+fn search_rows(query: &str) -> Vec<(usize, &'static Row)> {
+    let words: Vec<String> = crate::command::plain(query).split_whitespace().map(str::to_string).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: Vec<Action> = Vec::new();
+    let mut out = Vec::new();
+    for (i, page) in PAGES.iter().enumerate() {
+        for row in page.rows {
+            if seen.contains(&row.0) {
+                continue;
+            }
+            let hay = crate::command::plain(&format!("{} {} {} {} {} {}", row.1, row.2, page.name, tr(row.1), tr(row.2), tr(page.name)));
+            if words.iter().all(|w| hay.contains(w.as_str())) {
+                seen.push(row.0);
+                out.push((i, row));
+            }
+        }
+    }
+    out
+}
 
-/// Ícone (Segoe MDL2) de cada página, na ordem de `PAGES`.
-const PAGE_ICONS: [&str; 11] = ["\u{E790}", "\u{E8D6}", "\u{E8A9}", "\u{E7C4}", "\u{E765}", "\u{E943}", "\u{E8EA}", "\u{E945}", "\u{E7F4}", "\u{E81E}", "\u{E713}"];
+/// Itens da lista lateral: (página, ou None para o título de uma seção; seção; y desde o topo
+/// da lista; altura), em DIP.
+fn nav_layout() -> Vec<(Option<usize>, &'static str, f32, f32)> {
+    let mut v = Vec::new();
+    let mut y = 0.0;
+    let mut section = "";
+    for (i, page) in PAGES.iter().enumerate() {
+        if page.section != section {
+            section = page.section;
+            v.push((None, section, y, HEAD_H));
+            y += HEAD_H;
+        }
+        v.push((Some(i), section, y, TAB_H));
+        y += TAB_H + 1.0;
+    }
+    v
+}
+
+fn nav_height() -> f32 {
+    nav_layout().last().map_or(0.0, |(_, _, y, h)| y + h)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
@@ -472,6 +599,9 @@ enum Hit {
     Switch(usize),
     /// A caixa de texto do editor do Flow.
     Text,
+    /// A caixa de busca.
+    Search,
+    Undo,
     Close,
 }
 
@@ -493,6 +623,8 @@ struct Prefs {
     mouse: Option<(f32, f32)>,
     hits: Vec<(Hit, D2D_RECT_F)>,
     scroll: f32,
+    /// Rolagem da lista de páginas (quando não cabe na janela).
+    nav_scroll: f32,
     snapshot: Snapshot,
     preview_started: Option<Instant>,
     preview_from: f32,
@@ -501,6 +633,9 @@ struct Prefs {
     /// Texto do aviso personalizado (editor do Flow) e se está sendo digitado.
     edit: crate::textedit::TextEdit,
     editing: bool,
+    /// Busca nas configurações e se ela está recebendo o teclado.
+    search: crate::textedit::TextEdit,
+    searching: bool,
 }
 
 thread_local! {
@@ -576,6 +711,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
         mouse: None,
         hits: Vec::new(),
         scroll: 0.0,
+        nav_scroll: 0.0,
         snapshot,
         preview_started: None,
         preview_from: 1.0,
@@ -583,6 +719,8 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
         tracking: false,
         edit: crate::textedit::TextEdit::new("Texto do aviso", false),
         editing: false,
+        search: crate::textedit::TextEdit::new("Buscar nas configurações", false),
+        searching: false,
     };
     OPEN.with(|o| *o.borrow_mut() = Some(p));
     Ok(())
@@ -644,11 +782,13 @@ pub fn sync(snapshot: Snapshot) {
         let before = p.preview_size();
         let old = std::mem::replace(&mut p.snapshot, snapshot);
         if old.flow_editor.is_some() != p.snapshot.flow_editor.is_some() {
-            // Abriu ou fechou o editor: começa do alto.
+            // Abriu ou fechou o editor: começa do alto, na página das automações.
             p.page = FLOW_PAGE;
             p.row = 0;
             p.scroll = 0.0;
             p.editing = false;
+            p.search.set("");
+            p.searching = false;
         }
         if !p.editing {
             let text = p.snapshot.flow_editor.as_ref().and_then(|e| e.iter().find(|r| r.text)).map(|r| r.value.clone());
@@ -730,19 +870,42 @@ impl Prefs {
         self.win.scale
     }
 
+    fn query(&self) -> &str {
+        self.search.text.trim()
+    }
+
+    /// Mostrando resultados da busca (em vez de uma página)?
+    fn results(&self) -> bool {
+        !self.query().is_empty()
+    }
+
     fn rows(&self) -> Vec<RowView> {
+        if self.results() {
+            return search_rows(self.query())
+                .into_iter()
+                .map(|(page, r)| RowView {
+                    post: r.0.id(),
+                    title: r.1.to_string(),
+                    hint: format!("{} · {}", tr(PAGES[page].name), tr(r.2)),
+                    value: self.snapshot.text(r.0).to_string(),
+                    switch: None,
+                    text: false,
+                    impact: impact(r.0),
+                })
+                .collect();
+        }
         let editor = self.snapshot.flow_editor.as_ref().filter(|_| self.page == FLOW_PAGE);
         if let Some(ed) = editor {
             return ed
                 .iter()
                 .enumerate()
-                .map(|(j, r)| RowView { post: FLOW_FIELD + j, title: r.title.clone(), hint: r.hint.clone(), value: r.value.clone(), switch: None, text: r.text })
+                .map(|(j, r)| RowView { post: FLOW_FIELD + j, title: r.title.clone(), hint: r.hint.clone(), value: r.value.clone(), switch: None, text: r.text, impact: 0 })
                 .collect();
         }
         let mut v: Vec<RowView> = PAGES[self.page]
-            .2
+            .rows
             .iter()
-            .map(|r| RowView { post: r.0.id(), title: r.1.to_string(), hint: r.2.to_string(), value: self.snapshot.text(r.0).to_string(), switch: None, text: false })
+            .map(|r| RowView { post: r.0.id(), title: r.1.to_string(), hint: r.2.to_string(), value: self.snapshot.text(r.0).to_string(), switch: None, text: false, impact: impact(r.0) })
             .collect();
         if self.page == FLOW_PAGE {
             v.extend(self.snapshot.flow.iter().enumerate().map(|(i, r)| RowView {
@@ -752,6 +915,7 @@ impl Prefs {
                 value: r.value.clone(),
                 switch: Some(FLOW_SWITCH + i),
                 text: false,
+                impact: 0,
             }));
         }
         v
@@ -778,17 +942,27 @@ impl Prefs {
         self.dirty = true;
     }
 
-    fn has_preview(&self) -> bool {
-        self.page <= 1
+    /// O que vai no alto da página atual (nada nos resultados e no editor do Flow).
+    fn top(&self) -> Top {
+        if self.results() || (self.page == FLOW_PAGE && self.snapshot.flow_editor.is_some()) {
+            Top::None
+        } else {
+            PAGES[self.page].top
+        }
+    }
+
+    /// Altura (DIP) do cartão do alto, com o espaço até as opções.
+    fn top_h(&self) -> f32 {
+        match self.top() {
+            Top::None => 0.0,
+            Top::Overview => OVERVIEW_H + ROW_GAP + 4.0,
+            _ => PREVIEW_H + ROW_GAP + 4.0,
+        }
     }
 
     fn content_h(&self) -> f32 {
         let n = self.rows().len() as f32;
-        let mut h = n * (ROW_H + ROW_GAP) - ROW_GAP;
-        if self.has_preview() {
-            h += ROW_GAP + PREVIEW_H;
-        }
-        h
+        self.top_h() + (n * (ROW_H + ROW_GAP) - ROW_GAP).max(0.0)
     }
 
     fn view_h(&self) -> f32 {
@@ -808,9 +982,40 @@ impl Prefs {
         }
     }
 
-    /// Rola até a opção escolhida ficar à mostra.
+    fn nav_view_h(&self) -> f32 {
+        let (_, hp) = self.win.size_px();
+        hp / self.s() - NAV_TOP - NAV_BOTTOM
+    }
+
+    fn set_nav_scroll(&mut self, v: f32) {
+        let v = v.clamp(0.0, (nav_height() - self.nav_view_h()).max(0.0));
+        if (v - self.nav_scroll).abs() > 0.1 {
+            self.nav_scroll = v;
+            self.dirty = true;
+        }
+    }
+
+    /// Rola a lista de páginas até a página atual ficar à mostra.
+    fn ensure_nav_visible(&mut self) {
+        let Some((_, _, y, h)) = nav_layout().into_iter().find(|(p, ..)| *p == Some(self.page)) else { return };
+        // Na primeira página de uma seção, mostra também o título dela.
+        let first = self.page == 0 || PAGES[self.page - 1].section != PAGES[self.page].section;
+        let top = if first { (y - HEAD_H).max(0.0) } else { y };
+        let view = self.nav_view_h();
+        if top < self.nav_scroll {
+            self.set_nav_scroll(top);
+        } else if y + h > self.nav_scroll + view {
+            self.set_nav_scroll(y + h - view);
+        }
+    }
+
+    /// Rola até a opção escolhida ficar à mostra (na primeira, mostra também o cartão do alto).
     fn ensure_visible(&mut self) {
-        let top = self.row as f32 * (ROW_H + ROW_GAP);
+        if self.row == 0 {
+            self.set_scroll(0.0);
+            return;
+        }
+        let top = self.top_h() + self.row as f32 * (ROW_H + ROW_GAP);
         let bottom = top + ROW_H;
         let view = self.view_h();
         if top < self.scroll {
@@ -821,12 +1026,23 @@ impl Prefs {
     }
 
     fn set_page(&mut self, page: usize) {
-        if page != self.page {
+        if page != self.page || self.results() {
             self.page = page;
             self.row = 0;
             self.scroll = 0.0;
             self.hover = None;
+            self.search.set("");
+            self.searching = false;
         }
+        self.ensure_nav_visible();
+        self.dirty = true;
+    }
+
+    /// A busca mudou: volta para o primeiro resultado.
+    fn search_changed(&mut self) {
+        self.row = 0;
+        self.scroll = 0.0;
+        self.hover = None;
         self.dirty = true;
     }
 
@@ -854,6 +1070,12 @@ impl Prefs {
         self.hits.iter().rev().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h)
     }
 
+    fn undo(&mut self) {
+        if self.snapshot.undo > 0 {
+            self.post(UNDO, 0);
+        }
+    }
+
     fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> (Option<LRESULT>, bool) {
         let pt = || ((lp.0 & 0xffff) as i16 as f32, ((lp.0 >> 16) & 0xffff) as i16 as f32);
         match msg {
@@ -865,7 +1087,7 @@ impl Prefs {
                     let _ = ScreenToClient(self.win.hwnd, &mut p);
                 }
                 let (x, y) = (p.x as f32, p.y as f32);
-                if y < 72.0 * self.s() && self.hit(x, y).is_none() {
+                if y < 70.0 * self.s() && self.hit(x, y).is_none() {
                     return (Some(LRESULT(HTCAPTION as isize)), false);
                 }
                 (Some(LRESULT(HTCLIENT as isize)), false)
@@ -921,6 +1143,9 @@ impl Prefs {
                 if self.press != Some(Hit::Text) {
                     self.commit_text();
                 }
+                if self.press != Some(Hit::Search) {
+                    self.searching = false;
+                }
                 self.keys = false;
                 self.dirty = true;
                 (Some(LRESULT(0)), false)
@@ -935,6 +1160,11 @@ impl Prefs {
                 }
                 match h {
                     Some(Hit::Close) => return (Some(LRESULT(0)), true),
+                    Some(Hit::Undo) => self.undo(),
+                    Some(Hit::Search) => {
+                        self.searching = true;
+                        self.in_tabs = false;
+                    }
                     Some(Hit::Tab(i)) => {
                         self.in_tabs = true;
                         self.set_page(i);
@@ -960,8 +1190,18 @@ impl Prefs {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
-                let v = self.scroll - delta * 64.0;
-                self.set_scroll(v);
+                // A rodinha rola a lista de páginas quando o mouse está sobre ela.
+                let mut p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
+                unsafe {
+                    let _ = ScreenToClient(self.win.hwnd, &mut p);
+                }
+                if (p.x as f32) < SIDE * self.s() {
+                    let v = self.nav_scroll - delta * 48.0;
+                    self.set_nav_scroll(v);
+                } else {
+                    let v = self.scroll - delta * 64.0;
+                    self.set_scroll(v);
+                }
                 (Some(LRESULT(0)), false)
             }
             WM_KEYDOWN if self.editing => {
@@ -982,6 +1222,65 @@ impl Prefs {
                 }
                 (Some(LRESULT(0)), false)
             }
+            WM_KEYDOWN if self.searching => {
+                self.dirty = true;
+                self.keys = true;
+                match wp.0 {
+                    0x1B => {
+                        // Esc: primeiro limpa, depois sai da busca.
+                        if self.search.text.is_empty() {
+                            self.searching = false;
+                        } else {
+                            self.search.set("");
+                            self.search_changed();
+                        }
+                    }
+                    0x0D => {
+                        let row = self.row;
+                        self.activate(row);
+                    }
+                    0x26 | 0x28 => {
+                        let n = self.rows().len();
+                        if n > 0 {
+                            self.row = if wp.0 == 0x26 { (self.row + n - 1) % n } else { (self.row + 1) % n };
+                            self.ensure_visible();
+                        }
+                    }
+                    0x09 => {
+                        self.searching = false;
+                        self.in_tabs = false;
+                    }
+                    vk => {
+                        if self.search.key(vk as u16, self.win.hwnd) == crate::textedit::KeyResult::Changed {
+                            self.search_changed();
+                        }
+                    }
+                }
+                (Some(LRESULT(0)), false)
+            }
+            WM_CHAR if self.searching => {
+                if let Some(ch) = char::from_u32(wp.0 as u32) {
+                    if self.search.char(ch) {
+                        self.search_changed();
+                    }
+                }
+                (Some(LRESULT(0)), false)
+            }
+            // Começar a digitar em qualquer lugar abre a busca (o espaço continua mudando a opção).
+            WM_CHAR => {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                match char::from_u32(wp.0 as u32) {
+                    Some(ch) if !ctrl && !ch.is_control() && ch != ' ' => {
+                        self.searching = true;
+                        self.in_tabs = false;
+                        if self.search.char(ch) {
+                            self.search_changed();
+                        }
+                        (Some(LRESULT(0)), false)
+                    }
+                    _ => (None, false),
+                }
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -991,7 +1290,16 @@ impl Prefs {
                 self.keys = true;
                 self.dirty = true;
                 match wp.0 {
+                    0x1B if self.results() => {
+                        self.search.set("");
+                        self.search_changed();
+                    }
                     0x1B => return (Some(LRESULT(0)), true),
+                    0x46 if ctrl => {
+                        self.searching = true;
+                        self.in_tabs = false;
+                    }
+                    0x5A if ctrl => self.undo(),
                     0x09 if ctrl => self.set_page(if shift { prev } else { next }),
                     0x09 => self.in_tabs = !self.in_tabs,
                     0x21 => self.set_page(prev),
@@ -1023,8 +1331,13 @@ impl Prefs {
                 (Some(LRESULT(0)), false)
             }
             WM_SETCURSOR => {
+                let cursor = match self.hover {
+                    Some(Hit::Search | Hit::Text) => IDC_IBEAM,
+                    Some(_) => IDC_HAND,
+                    None => IDC_ARROW,
+                };
                 unsafe {
-                    if let Ok(c) = LoadCursorW(None, if self.hover.is_some() { IDC_HAND } else { IDC_ARROW }) {
+                    if let Ok(c) = LoadCursorW(None, cursor) {
                         SetCursor(Some(c));
                     }
                 }
@@ -1048,14 +1361,20 @@ impl Prefs {
         let view_h = self.view_h();
         let content_h = self.content_h();
         let psize = self.preview_size();
-        let has_preview = self.has_preview();
-        let (page_i, hover, press, keys, in_tabs, row_i, scroll) = (self.page, self.hover, self.press, self.keys, self.in_tabs, self.row, self.scroll);
+        let top = self.top();
+        let top_h = self.top_h();
+        let results = self.results();
+        let query = self.query().to_string();
+        let (page_i, hover, press, keys, in_tabs, row_i, scroll, nav_scroll) = (self.page, self.hover, self.press, self.keys, self.in_tabs, self.row, self.scroll, self.nav_scroll);
+        let nav_view_h = self.nav_view_h();
         let active = unsafe { GetForegroundWindow() } == self.win.hwnd;
         let cursor = self.mouse;
         let snapshot = &self.snapshot;
         let rows = self.rows();
         let editing = self.editing;
+        let searching = self.searching;
         let edit = &mut self.edit;
+        let search = &mut self.search;
         let (h1, brand, dwrite) = (&self.h1, &self.brand, &self.dwrite);
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         // Chaves das regras: por cima das linhas (o clique na chave não abre o editor).
@@ -1086,56 +1405,82 @@ impl Prefs {
             c.white(0.07);
             stroke(side, (RADIUS - 8.0) * s, 1.0 * s);
             // Marca: engrenagem num círculo de destaque + nome.
-            let badge = rect(24.0 * s, 26.0 * s, 34.0 * s, 34.0 * s);
+            let badge = rect(24.0 * s, 24.0 * s, 34.0 * s, 34.0 * s);
             c.accent(0.9);
             c.fill_round(badge, 17.0 * s);
             c.color(1.0, 1.0, 1.0, 0.97);
             text::draw(d2d, &c.fonts.icon_big, c.brush, "\u{E713}", badge);
             c.white(0.95);
-            text::draw(d2d, brand, c.brush, "Vitral", rect(68.0 * s, 22.0 * s, 130.0 * s, 26.0 * s));
+            text::draw(d2d, brand, c.brush, "Vitral", rect(68.0 * s, 20.0 * s, 130.0 * s, 26.0 * s));
             c.white(0.5);
-            text::draw(d2d, &c.fonts.small, c.brush, "Configurações", rect(69.0 * s, 46.0 * s, 130.0 * s, 16.0 * s));
-            for (i, page) in PAGES.iter().enumerate() {
-                let r = rect(20.0 * s, (TAB_TOP + i as f32 * (TAB_H + 4.0)) * s, (SIDE - 30.0) * s, TAB_H * s);
-                if r.bottom > hp - 34.0 * s {
-                    break;
+            text::draw(d2d, &c.fonts.small, c.brush, "Configurações", rect(69.0 * s, 44.0 * s, 140.0 * s, 16.0 * s));
+            // Busca (a caixa recebe DIP).
+            let sbox = rect(20.0, SEARCH_TOP, SIDE - 30.0, SEARCH_H);
+            search.draw(c, dwrite, &c.fonts.body, sbox, searching && active, hover == Some(Hit::Search));
+            let sbox_px = rect(sbox.left * s, sbox.top * s, (sbox.right - sbox.left) * s, (sbox.bottom - sbox.top) * s);
+            if search.text.is_empty() && !searching {
+                c.white(0.45);
+                text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E721}", rect(sbox_px.right - 28.0 * s, sbox_px.top, 20.0 * s, sbox_px.bottom - sbox_px.top));
+            }
+            hits.push((Hit::Search, sbox_px));
+            // Lista de páginas, por seção (rola se não couber).
+            let nav_clip = rect(12.0 * s, NAV_TOP * s - 4.0 * s, (SIDE - 14.0) * s, nav_view_h * s + 8.0 * s);
+            unsafe { d2d.PushAxisAlignedClip(&nav_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            for (item, section, y, h) in nav_layout() {
+                let r = rect(20.0 * s, (NAV_TOP + y - nav_scroll) * s, (SIDE - 30.0) * s, h * s);
+                if r.bottom < nav_clip.top || r.top > nav_clip.bottom {
+                    continue;
                 }
-                let sel = i == page_i;
+                let Some(i) = item else {
+                    c.white(0.42);
+                    let label = tr(section).to_uppercase();
+                    text::draw(d2d, &c.fonts.small, c.brush, &label, rect(r.left + 10.0 * s, r.top + 7.0 * s, r.right - r.left - 12.0 * s, 18.0 * s));
+                    continue;
+                };
+                let page = &PAGES[i];
+                let sel = i == page_i && !results;
                 if sel {
                     c.white(0.13);
-                    c.fill_round(r, 11.0 * s);
+                    c.fill_round(r, 10.0 * s);
                     c.white(0.10);
-                    stroke(r, 11.0 * s, 1.0 * s);
+                    stroke(r, 10.0 * s, 1.0 * s);
                     c.accent(1.0);
-                    c.fill_round(rect(r.left + 6.0 * s, r.top + 10.0 * s, 3.0 * s, TAB_H * s - 20.0 * s), 1.5 * s);
+                    c.fill_round(rect(r.left + 5.0 * s, r.top + 8.0 * s, 3.0 * s, h * s - 16.0 * s), 1.5 * s);
                 } else if hover == Some(Hit::Tab(i)) {
                     c.white(if press == Some(Hit::Tab(i)) { 0.10 } else { 0.06 });
-                    c.fill_round(r, 11.0 * s);
+                    c.fill_round(r, 10.0 * s);
                 }
-                if keys && in_tabs && sel && active {
+                if keys && in_tabs && i == page_i && active && !searching {
                     c.accent(0.9);
-                    stroke(r, 11.0 * s, 1.5 * s);
+                    stroke(r, 10.0 * s, 1.5 * s);
                 }
                 if sel {
                     accent_text(1.0);
                 } else {
                     c.white(0.6);
                 }
-                text::draw(d2d, &c.fonts.icon, c.brush, PAGE_ICONS[i], rect(r.left + 14.0 * s, r.top, 20.0 * s, TAB_H * s));
-                c.white(if sel { 0.97 } else { 0.72 });
-                text::draw(d2d, if sel { &c.fonts.title } else { &c.fonts.body }, c.brush, page.0, rect(r.left + 42.0 * s, r.top, r.right - r.left - 48.0 * s, TAB_H * s));
-                hits.push((Hit::Tab(i), r));
+                text::draw(d2d, &c.fonts.icon, c.brush, page.icon, rect(r.left + 13.0 * s, r.top, 20.0 * s, h * s));
+                c.white(if sel { 0.97 } else { 0.74 });
+                text::draw(d2d, if sel { &c.fonts.title } else { &c.fonts.body }, c.brush, page.name, rect(r.left + 40.0 * s, r.top, r.right - r.left - 46.0 * s, h * s));
+                let clip = D2D_RECT_F { top: r.top.max(nav_clip.top), bottom: r.bottom.min(nav_clip.bottom), ..r };
+                if clip.bottom > clip.top {
+                    hits.push((Hit::Tab(i), clip));
+                }
+            }
+            unsafe { d2d.PopAxisAlignedClip() };
+            let nav_max = (nav_height() - nav_view_h).max(0.0);
+            if nav_max > 0.5 {
+                let track = nav_view_h * s - 8.0 * s;
+                let th = track * (nav_view_h / nav_height()).clamp(0.1, 1.0);
+                let ty = NAV_TOP * s + (track - th) * (nav_scroll / nav_max);
+                c.white(0.22);
+                c.fill_round(rect((SIDE - 16.0) * s, ty, 3.0 * s, th), 1.5 * s);
             }
             c.white(0.32);
             text::draw(d2d, &c.fonts.small, c.brush, concat!("Vitral ", env!("CARGO_PKG_VERSION")), rect(24.0 * s, hp - 34.0 * s, 160.0 * s, 16.0 * s));
 
             // --- cabeçalho ---
-            let page = &PAGES[page_i];
             let right = wp - 22.0 * s;
-            c.white(0.97);
-            text::draw(d2d, h1, c.brush, page.0, rect(CX * s, 22.0 * s, right - CX * s - 50.0 * s, 36.0 * s));
-            c.white(0.55);
-            text::draw(d2d, &c.fonts.body, c.brush, page.1, rect(CX * s + 1.0, 60.0 * s, right - CX * s - 50.0 * s, 20.0 * s));
             // Fechar: círculo de vidro com X (vermelho ao passar o mouse).
             let close = rect(wp - 52.0 * s, 22.0 * s, 30.0 * s, 30.0 * s);
             if hover == Some(Hit::Close) {
@@ -1149,11 +1494,55 @@ impl Prefs {
             }
             text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E8BB}", close);
             hits.push((Hit::Close, close));
+            // Desfazer: só aparece depois de uma mudança.
+            let mut header_right = close.left - 10.0 * s;
+            if snapshot.undo > 0 {
+                let label = tr("Desfazer").into_owned();
+                let lw = measure(dwrite, &c.fonts.button, &label);
+                let ur = rect(close.left - 10.0 * s - lw - 46.0 * s, 22.0 * s, lw + 46.0 * s, 30.0 * s);
+                c.accent(if hover == Some(Hit::Undo) { if press == Some(Hit::Undo) { 0.4 } else { 0.3 } } else { 0.18 });
+                c.fill_round(ur, 15.0 * s);
+                accent_text(1.0);
+                text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E7A7}", rect(ur.left + 12.0 * s, ur.top, 18.0 * s, 30.0 * s));
+                text::draw(d2d, &c.fonts.button, c.brush, &label, rect(ur.left + 34.0 * s, ur.top, lw + 4.0 * s, 30.0 * s));
+                hits.push((Hit::Undo, ur));
+                header_right = ur.left - 10.0 * s;
+            }
+            let (title, sub) = if results {
+                let n = rows.len();
+                (
+                    format!("{} “{query}”", tr("Resultados para")),
+                    if n == 0 { tr("Nenhuma opção encontrada. Tente outra palavra.").into_owned() } else { format!("{n} {}", tr(if n == 1 { "opção" } else { "opções" })) },
+                )
+            } else {
+                (tr(PAGES[page_i].name).into_owned(), tr(PAGES[page_i].sub).into_owned())
+            };
+            c.white(0.97);
+            text::draw(d2d, h1, c.brush, &title, rect(CX * s, 22.0 * s, header_right - CX * s, 36.0 * s));
+            c.white(0.55);
+            text::draw(d2d, &c.fonts.body, c.brush, &sub, rect(CX * s + 1.0, 60.0 * s, right - CX * s - 50.0 * s, 20.0 * s));
 
             // --- opções (rolam se não couberem) ---
             let view = rect(CX * s - 4.0 * s, ROWS_TOP * s - 6.0 * s, right - CX * s + 8.0 * s, hp - ROWS_TOP * s - 12.0 * s);
             unsafe { d2d.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-            let mut y = ROWS_TOP * s - scroll * s;
+            // Cartão do alto: resumo (Visão geral) ou prévia (páginas de aparência).
+            let card_top = ROWS_TOP * s - scroll * s;
+            match top {
+                Top::None => {}
+                Top::Overview => {
+                    let card = rect(CX * s, card_top, right - CX * s, OVERVIEW_H * s);
+                    if card.bottom > view.top {
+                        draw_overview(c, dwrite, card, snapshot);
+                    }
+                }
+                kind => {
+                    let card = rect(CX * s, card_top, right - CX * s, PREVIEW_H * s);
+                    if card.bottom > view.top {
+                        draw_preview(c, card, snapshot, psize, kind);
+                    }
+                }
+            }
+            let mut y = (ROWS_TOP + top_h) * s - scroll * s;
             for (i, row) in rows.iter().enumerate() {
                 let r = rect(CX * s, y, right - CX * s, ROW_H * s);
                 y += (ROW_H + ROW_GAP) * s;
@@ -1176,7 +1565,9 @@ impl Prefs {
                     _ if row.text => {
                         let fw = (300.0 * s).min((r.right - r.left) * 0.55);
                         let fr = rect(r.right - 16.0 * s - fw, r.top + 13.0 * s, fw, ROW_H * s - 26.0 * s);
-                        edit.draw(c, dwrite, &c.fonts.body, fr, editing && active, hover == Some(Hit::Text));
+                        // A caixa recebe DIP.
+                        let fr_dip = rect(fr.left / s, fr.top / s, (fr.right - fr.left) / s, (fr.bottom - fr.top) / s);
+                        edit.draw(c, dwrite, &c.fonts.body, fr_dip, editing && active, hover == Some(Hit::Text));
                         if fr.bottom > view.top && fr.top < view.bottom {
                             hits.push((Hit::Text, fr));
                         }
@@ -1204,7 +1595,7 @@ impl Prefs {
                         tw + 18.0 * s
                     }
                     None => {
-                        let label = vitral_core::i18n::tr(value).into_owned();
+                        let label = tr(value).into_owned();
                         let lw = measure(dwrite, &c.fonts.button, &label).min(220.0 * s);
                         let ch = 26.0 * s;
                         let cw = lw + 40.0 * s;
@@ -1220,23 +1611,33 @@ impl Prefs {
                         cw + 16.0 * s
                     }
                 };
-                let tw = r.right - r.left - 36.0 * s - ctrl_w;
+                let hint_w = r.right - r.left - 36.0 * s - ctrl_w;
+                let mut tw = hint_w;
+                // Etiqueta de consumo no fim da linha do título.
+                if row.impact > 0 {
+                    let label = tr(IMPACT_LABEL[row.impact as usize]).into_owned();
+                    let lw = measure(dwrite, &c.fonts.small, &label);
+                    let iw = lw + 18.0 * s;
+                    let ir = rect(r.left + 18.0 * s + tw - iw, r.top + 10.0 * s, iw, 19.0 * s);
+                    impact_color(c, row.impact, 0.16);
+                    c.fill_round(ir, 9.5 * s);
+                    impact_color(c, row.impact, 0.95);
+                    text::draw(d2d, &c.fonts.small, c.brush, &label, rect(ir.left + 9.0 * s, ir.top, lw + 4.0 * s, 19.0 * s));
+                    tw -= iw + 8.0 * s;
+                }
                 c.white(0.96);
                 text::draw(d2d, &c.fonts.title, c.brush, &row.title, rect(r.left + 18.0 * s, r.top + 9.0 * s, tw, 22.0 * s));
                 c.white(0.56);
-                text::draw(d2d, &c.fonts.small, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, tw, 18.0 * s));
+                text::draw(d2d, &c.fonts.small, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, hint_w, 18.0 * s));
                 // Só a parte visível recebe clique.
                 let clip = D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r };
                 if clip.bottom > clip.top {
                     hits.push((Hit::Row(i), clip));
                 }
             }
-            // Prévia da ilha (Aparência e Ilha), no fim da lista.
-            if has_preview {
-                let card = rect(CX * s, y, right - CX * s, PREVIEW_H * s);
-                if card.bottom > view.top && card.top < view.bottom {
-                    draw_preview(c, card, snapshot, psize);
-                }
+            if results && rows.is_empty() {
+                c.white(0.5);
+                text::draw(d2d, &c.fonts.body, c.brush, "Busque por palavras como “vidro”, “bateria”, “celular” ou “atalho”.", rect(CX * s + 4.0 * s, ROWS_TOP * s + 8.0 * s, right - CX * s, 22.0 * s));
             }
             unsafe { d2d.PopAxisAlignedClip() };
             // Barrinha de rolagem quando há mais do que cabe.
@@ -1256,27 +1657,201 @@ impl Prefs {
     }
 }
 
-/// Prévia da ilha: uma "tela" pequena com a ilha no tamanho e no formato escolhidos.
-fn draw_preview(c: &Ctx, card: D2D_RECT_F, v: &Snapshot, size: f32) {
+fn card_bg(c: &Ctx, card: D2D_RECT_F) {
     let s = c.scale;
-    let d2d = c.d2d;
     c.white(0.05);
     c.fill_round(card, 18.0 * s);
     c.white(0.08);
     unsafe {
-        d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 18.0 * s, radiusY: 18.0 * s }, c.brush, 1.0 * s, None);
+        c.d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 18.0 * s, radiusY: 18.0 * s }, c.brush, 1.0 * s, None);
     }
+}
+
+/// Resumo da Visão geral: memória agora, o que está ligado e o que as etiquetas querem dizer.
+fn draw_overview(c: &Ctx, dwrite: &IDWriteFactory, card: D2D_RECT_F, v: &Snapshot) {
+    let s = c.scale;
+    let d2d = c.d2d;
+    card_bg(c, card);
+    let x = card.left + 18.0 * s;
+    let w = card.right - card.left - 36.0 * s;
+    c.white(0.96);
+    let usage = v.text(Action::Usage);
+    let line = if usage.is_empty() { tr("O Vitral está aberto").into_owned() } else { format!("{}: {usage}", tr("Memória do Vitral agora")) };
+    text::draw(d2d, &c.fonts.title, c.brush, &line, rect(x, card.top + 14.0 * s, w, 22.0 * s));
+    let parts: [(Action, &str); 7] = [
+        (Action::Dock, "Dock"),
+        (Action::Bar, "Barra superior"),
+        (Action::Widgets, "Widgets"),
+        (Action::Phone, "Celular"),
+        (Action::Flow, "Automações"),
+        (Action::Notifications, "Notificações na ilha"),
+        (Action::GameOverlay, "Faixa de jogos"),
+    ];
+    let mut on: Vec<String> = vec![tr("Ilha").into_owned()];
+    on.extend(parts.iter().filter(|(a, _)| v.on(*a)).map(|(_, n)| tr(n).into_owned()));
+    c.white(0.62);
+    text::draw(d2d, &c.fonts.body, c.brush, &format!("{}: {}", tr("Ligados"), on.join(" · ")), rect(x, card.top + 42.0 * s, w, 20.0 * s));
+    c.white(0.5);
+    text::draw(d2d, &c.fonts.small, c.brush, "As etiquetas mostram quanto cada opção gasta quando está ligada:", rect(x, card.top + 70.0 * s, w, 16.0 * s));
+    let legend = [(1u8, "quase nada"), (2, "alguns MB ou um pouco de placa de vídeo"), (3, "dezenas de MB ou uso contínuo")];
+    let mut lx = x;
+    for (level, what) in legend {
+        let label = tr(IMPACT_LABEL[level as usize]).into_owned();
+        let lw = measure(dwrite, &c.fonts.small, &label);
+        let chip = rect(lx, card.top + 94.0 * s, lw + 18.0 * s, 19.0 * s);
+        impact_color(c, level, 0.16);
+        c.fill_round(chip, 9.5 * s);
+        impact_color(c, level, 0.95);
+        text::draw(d2d, &c.fonts.small, c.brush, &label, rect(chip.left + 9.0 * s, chip.top, lw + 4.0 * s, 19.0 * s));
+        let what = tr(what).into_owned();
+        let ww = measure(dwrite, &c.fonts.small, &what);
+        c.white(0.55);
+        text::draw(d2d, &c.fonts.small, c.brush, &what, rect(chip.right + 6.0 * s, chip.top, ww + 4.0 * s, 19.0 * s));
+        lx = chip.right + ww + 20.0 * s;
+        if lx > card.right - 60.0 * s {
+            break;
+        }
+    }
+}
+
+/// Prévia: uma "tela" pequena com a barra, a ilha e o dock como estão configurados agora;
+/// a parte da página atual ganha um contorno.
+fn draw_preview(c: &Ctx, card: D2D_RECT_F, v: &Snapshot, size: f32, kind: Top) {
+    let s = c.scale;
+    let d2d = c.d2d;
+    let stroke = |r: D2D_RECT_F, radius: f32| unsafe {
+        d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, c.brush, 1.6 * s, None);
+    };
+    card_bg(c, card);
     let screen = rect(card.left + 16.0 * s, card.top + 14.0 * s, card.right - card.left - 32.0 * s, card.bottom - card.top - 28.0 * s);
     c.accent(0.22);
     c.fill_round(screen, 12.0 * s);
     c.white(0.05);
     c.fill_round(rect(screen.left, screen.top + (screen.bottom - screen.top) * 0.55, screen.right - screen.left, (screen.bottom - screen.top) * 0.45), 12.0 * s);
-    let (w, h) = (172.0 * size * s, 32.0 * size * s);
+    let glass = |r: D2D_RECT_F, radius: f32| {
+        c.color(0.02, 0.02, 0.03, if v.contrast { 0.95 } else { 0.72 });
+        c.fill_round(r, radius);
+        c.white(0.18);
+        stroke(r, radius);
+    };
+    let mark = |r: D2D_RECT_F, radius: f32, on: bool| {
+        if on {
+            c.accent(0.95);
+            stroke(rect(r.left - 3.0 * s, r.top - 3.0 * s, r.right - r.left + 6.0 * s, r.bottom - r.top + 6.0 * s), radius + 3.0 * s);
+        }
+    };
+    let all = kind == Top::Glass;
+    // Barra superior: duas cápsulas nas laterais da ilha.
+    if v.on(Action::Bar) {
+        let (bw, bh) = (96.0 * s, 16.0 * s);
+        for r in [rect(screen.left + 10.0 * s, screen.top + 6.0 * s, bw, bh), rect(screen.right - 10.0 * s - bw, screen.top + 6.0 * s, bw, bh)] {
+            glass(r, bh * 0.5);
+            c.white(0.7);
+            for k in 0..3 {
+                c.fill_round(rect(r.left + (12.0 + k as f32 * 26.0) * s, r.top + 6.0 * s, 14.0 * s, 4.0 * s), 2.0 * s);
+            }
+            mark(r, bh * 0.5, kind == Top::Bar || all);
+        }
+    } else if kind == Top::Bar {
+        c.white(0.6);
+        text::draw(d2d, &c.fonts.small, c.brush, "A barra superior está desligada", rect(screen.left, screen.top + 40.0 * s, screen.right - screen.left, 20.0 * s));
+    }
+    // Ilha no tamanho e no formato escolhidos.
+    let (w, h) = (150.0 * size * s, 26.0 * size * s);
     let cx = (screen.left + screen.right) * 0.5;
-    let y = screen.top + if v.notch { 0.0 } else { 10.0 * s };
+    let y = screen.top + if v.notch { 0.0 } else { 6.0 * s };
     let pill = rect(cx - w * 0.5, y, w, h);
-    c.color(0.02, 0.02, 0.03, if v.contrast { 0.98 } else { 0.86 });
-    c.fill_round(pill, if v.notch { 11.0 * s } else { h * 0.5 });
+    let radius = if v.notch { 10.0 * s } else { h * 0.5 };
+    glass(pill, radius);
     c.color(1.0, 1.0, 1.0, 0.9);
-    text::draw(d2d, &c.fonts.button, c.brush, "Prévia da ilha", pill);
+    text::draw(d2d, &c.fonts.small, c.brush, if kind == Top::Island { "Prévia da ilha" } else { "Ilha" }, pill);
+    mark(pill, radius, kind == Top::Island || all);
+    // Dock na borda escolhida, com o tamanho dos ícones.
+    if v.on(Action::Dock) {
+        let size_txt = crate::command::plain(v.text(Action::DockSize));
+        let icon = if size_txt.contains("peq") { 10.0 } else if size_txt.contains("gran") { 15.0 } else { 12.5 } * s;
+        let edge = crate::command::plain(v.text(Action::DockEdge));
+        let bar = edge.contains("barra");
+        let magnify = v.on(Action::Magnify);
+        let n = 7;
+        let gap = 4.0 * s;
+        let pad = 5.0 * s;
+        let len = n as f32 * icon + (n - 1) as f32 * gap + pad * 2.0;
+        let thick = icon + pad * 2.0;
+        let vertical = edge.contains("esquerda") || edge.contains("direita");
+        let r = if vertical {
+            let full = if bar { screen.bottom - screen.top - 30.0 * s } else { len };
+            let top = (screen.top + screen.bottom - full) * 0.5 + 10.0 * s;
+            let left = if edge.contains("esquerda") { screen.left + 6.0 * s } else { screen.right - 6.0 * s - thick };
+            rect(left, top, thick, full)
+        } else {
+            let full = if bar { screen.right - screen.left - 12.0 * s } else { len };
+            let left = (screen.left + screen.right - full) * 0.5;
+            let top = if edge.contains("cima") { screen.top + 34.0 * s } else { screen.bottom - 6.0 * s - thick };
+            rect(left, top, full, thick)
+        };
+        let dock_radius = if bar { 6.0 * s } else { thick * 0.45 };
+        glass(r, dock_radius);
+        let colors = [(0.36, 0.62, 1.0), (1.0, 0.55, 0.35), (0.4, 0.82, 0.5), (0.95, 0.78, 0.3), (0.75, 0.5, 1.0), (0.3, 0.8, 0.85), (1.0, 0.45, 0.6)];
+        let start = if vertical { (r.top + r.bottom - (len - pad * 2.0)) * 0.5 } else { (r.left + r.right - (len - pad * 2.0)) * 0.5 };
+        for (k, (cr, cg, cb)) in colors.iter().enumerate() {
+            let grow = if magnify && k == 3 { 1.3 } else if magnify && (k == 2 || k == 4) { 1.12 } else { 1.0 };
+            let sz = icon * grow;
+            let along = start + k as f32 * (icon + gap) + (icon - sz) * 0.5;
+            let ir = if vertical {
+                let x = if edge.contains("esquerda") { r.left + pad } else { r.right - pad - sz };
+                rect(x, along, sz, sz)
+            } else {
+                let y = if edge.contains("cima") { r.top + pad } else { r.bottom - pad - sz };
+                rect(along, y, sz, sz)
+            };
+            c.color(*cr, *cg, *cb, 0.9);
+            c.fill_round(ir, sz * 0.28);
+        }
+        mark(r, dock_radius, kind == Top::Dock || all);
+    } else if kind == Top::Dock {
+        c.white(0.6);
+        text::draw(d2d, &c.fonts.small, c.brush, "O dock está desligado", rect(screen.left, screen.bottom - 30.0 * s, screen.right - screen.left, 20.0 * s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_action_is_on_some_page() {
+        for id in 0..=Action::RestartPart as usize {
+            assert!(Action::from_id(id).is_some(), "a opção {id} não está em nenhuma página");
+        }
+    }
+
+    #[test]
+    fn flow_page_is_automations() {
+        assert_eq!(PAGES[FLOW_PAGE].name, "Automações");
+        assert_eq!(PAGES[FLOW_PAGE].rows[0].0, Action::Flow);
+    }
+
+    #[test]
+    fn sections_follow_the_requested_order() {
+        let mut sections: Vec<&str> = Vec::new();
+        for p in &PAGES {
+            if sections.last() != Some(&p.section) {
+                sections.push(p.section);
+            }
+        }
+        assert_eq!(sections, ["", "Aparência", "Produtividade", "Integrações", "Sistema"]);
+    }
+
+    #[test]
+    fn search_ignores_accents_and_repeats() {
+        let hits = search_rows("area temporaria");
+        assert!(hits.iter().any(|(_, r)| r.0 == Action::DeskTemp));
+        // "Vidro ao vivo no dock" está em duas páginas, mas aparece uma vez só.
+        let glass = search_rows("vidro dock");
+        assert_eq!(glass.iter().filter(|(_, r)| r.0 == Action::GlassDock).count(), 1);
+        // O nome da página também conta.
+        assert!(search_rows("privacidade").iter().any(|(_, r)| r.0 == Action::PrintVisible));
+        assert!(search_rows("").is_empty());
+    }
 }
