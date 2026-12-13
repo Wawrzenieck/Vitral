@@ -8,6 +8,21 @@ regras do projeto em [CLAUDE.md](CLAUDE.md); medições em [BENCHMARKS.md](BENCH
 transferência, lançador, janelas, jogos, celular, área de trabalho, notificações, temas e pacote MSIX/winget.
 Veja [Novidades recentes](#novidades-recentes) e o empacotamento em [packaging/](packaging/).
 
+## Instalar
+
+Baixe `Instalar Vitral.exe` (na página de versões do repositório) e abra. Ele instala só para você, sem
+administrador, em `%LOCALAPPDATA%\Programs\Vitral`, com atalho no menu Iniciar e a opção de abrir com o Windows.
+Para desinstalar: Configurações do Windows › Aplicativos › Vitral › Desinstalar.
+
+Para montar o instalador:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\montar-instalador.ps1
+```
+
+Sai em `dist\Instalar Vitral.exe`. Opções: `--desinstalar`, `--silencioso`, `--destino <pasta>`,
+`--foto <pasta>` (desenha as telas em PNG) e `--idioma <código>`.
+
 ## Compilar
 
 Precisa do Rust (`rustup`, versão estável) e do Visual Studio Build Tools com C++ e Windows SDK.

@@ -1,0 +1,21 @@
+[package]
+name = "vitral-setup"
+description = "Instalador do Vitral (Vidro Líquido, sem administrador)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vitral-setup"
+path = "src/main.rs"
+
+[dependencies]
+log.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true
+vitral-core.workspace = true
+vitral-render.workspace = true
+vitral-glass.workspace = true
+vitral-ui.workspace = true

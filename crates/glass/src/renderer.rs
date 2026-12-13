@@ -326,6 +326,23 @@ impl GlassRenderer {
         self.draw_shape(gpu, rtv, view_w, view_h, window_origin, shape, cursor, p, live, scale, false);
     }
 
+    /// Uma forma de vidro por cima do que já está desenhado em `rtv` (sem limpar antes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_over(
+        &self,
+        gpu: &Gpu,
+        rtv: &ID3D11RenderTargetView,
+        view_w: u32,
+        view_h: u32,
+        window_origin: (i32, i32),
+        shape: ShapeRect,
+        cursor: Option<(f32, f32)>,
+        p: &GlassParams,
+        scale: f32,
+    ) {
+        self.draw_shape(gpu, rtv, view_w, view_h, window_origin, shape, cursor, p, true, scale, true);
+    }
+
     /// Várias formas de vidro na mesma janela (ex.: os grupos de ícones soltos da barra).
     #[allow(clippy::too_many_arguments)]
     pub fn composite_many(

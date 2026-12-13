@@ -353,3 +353,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 6. Mude 2 opções (por exemplo Contraste e Movimento). Aparece o botão "Desfazer" no alto: clique duas vezes (ou Ctrl+Z) e as duas voltam como estavam.
 7. Troque o idioma para English e volte: os nomes das páginas e das seções mudam junto.
 8. Automações › Nova automação: o editor abre na mesma página, como antes.
+
+## Instalador (`dist\Instalar Vitral.exe`)
+1. Abra o `Instalar Vitral.exe`. Aparece o cartão de vidro com luzes coloridas se mexendo devagar, o ícone balançando e os itens entrando um depois do outro. Passe o mouse no botão: ele cresce e o brilho do vidro segue o mouse.
+2. Clique nas duas chaves (Abrir com o Windows / Atalho na área de trabalho): a bolinha desliza. Arraste o cartão pelo fundo: a janela anda.
+3. Clique em "Atualizar" (ou "Instalar"). O Vitral aberto fecha sozinho, a barra enche com um brilho correndo e aparece "Tudo pronto!" com o selo verde. "Abrir o Vitral" abre a versão instalada.
+4. Menu Iniciar: digite Vitral. O atalho abre o Vitral de `%LOCALAPPDATA%\Programs\Vitral`.
+5. Configurações do Windows › Aplicativos: o Vitral está na lista. Clique em Desinstalar: abre a tela de desinstalação (botão rosa). Desinstale: a barra do Windows volta e o atalho some. Suas configurações ficam (a não ser que você ligue "Apagar também minhas configurações").

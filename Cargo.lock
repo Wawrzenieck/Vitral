@@ -198,6 +198,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vitral-setup"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "vitral-core",
+ "vitral-glass",
+ "vitral-render",
+ "vitral-ui",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+]
+
+[[package]]
 name = "vitral-shell"
 version = "0.0.1"
 dependencies = [

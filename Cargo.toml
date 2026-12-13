@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "crates/convert", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
+members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "crates/convert", "apps/glass-lab", "apps/vitral", "apps/vitral-guard", "apps/vitral-setup"]
+# O instalador leva o vitral.exe dentro: é montado depois, por scripts\montar-instalador.ps1.
+default-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "crates/convert", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
 
 [workspace.package]
 version = "0.0.1"
