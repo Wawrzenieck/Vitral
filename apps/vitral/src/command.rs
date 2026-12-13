@@ -40,6 +40,11 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Gravar a tela (verdadeiro = GIF, falso = vídeo MP4).
+    Record(bool),
+    RecordStop,
+    /// Editor de anotações para a imagem (ou o último print).
+    Annotate(Option<std::path::PathBuf>),
     /// Manda um texto (ou link) para o celular conectado.
     PhoneSend(String),
     /// Nota flutuante nova (com o texto, se tiver).
@@ -266,6 +271,16 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         out.push(run(Cmd::Ocr(None), tr("Copiar o texto do último print").into_owned(), "Usa o leitor de texto do Windows, sem internet"));
     } else if PIN.contains(&low.as_str()) {
         out.push(run(Cmd::PinImage(None), tr("Fixar o último print na tela").into_owned(), "Arraste; rodinha muda o tamanho; Esc fecha"));
+    } else if ["parar gravacao", "parar de gravar", "stop recording", "detener grabacion", "arreter l'enregistrement", "ferma registrazione"].iter().any(|w| low.starts_with(w)) {
+        out.push(run(Cmd::RecordStop, tr("Parar a gravação").into_owned(), "O arquivo vai para Vídeos › Vitral"));
+    } else if ["gravar gif", "gif", "record gif", "grabar gif", "enregistrer gif", "registra gif"].iter().any(|w| low == *w || low.starts_with(&format!("{w} "))) {
+        out.push(run(Cmd::Record(true), tr("Gravar a tela em GIF").into_owned(), "Até 60 s; o arquivo vai para Vídeos › Vitral"));
+        out.push(run(Cmd::Record(false), tr("Gravar a tela em vídeo (MP4)").into_owned(), "Arraste para escolher a área"));
+    } else if ["gravar tela", "gravar a tela", "gravar video", "gravacao de tela", "gravar", "record screen", "screen recording", "grabar pantalla", "enregistrer l'ecran", "registra schermo"].iter().any(|w| low == *w || low.starts_with(&format!("{w} "))) {
+        out.push(run(Cmd::Record(false), tr("Gravar a tela em vídeo (MP4)").into_owned(), "Arraste para escolher a área"));
+        out.push(run(Cmd::Record(true), tr("Gravar a tela em GIF").into_owned(), "Até 60 s; o arquivo vai para Vídeos › Vitral"));
+    } else if ["anotar", "anotar print", "marcar print", "editar print", "annotate", "anotar captura", "anotar imagem", "annoter", "annota"].iter().any(|w| low == *w) {
+        out.push(run(Cmd::Annotate(None), tr("Anotar o último print").into_owned(), "Setas, caixas, marca-texto, desfoque, tarja e números"));
     } else if is(first, SNIP) && rest.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()) || ["s", "seg", "segundos", "sec"].contains(w)) {
         let s = n.unwrap_or(0).min(60);
         let title = if s == 0 { tr("Recortar a tela agora").into_owned() } else { format!("{} {s} s", tr("Recortar a tela daqui a")) };
@@ -846,6 +861,10 @@ mod tests {
         assert_eq!(cmds("print 5"), vec![Cmd::Snip(5)]);
         assert_eq!(cmds("ocr"), vec![Cmd::Ocr(None)]);
         assert_eq!(cmds("fixar print"), vec![Cmd::PinImage(None)]);
+        assert_eq!(cmds("gravar tela"), vec![Cmd::Record(false), Cmd::Record(true)]);
+        assert_eq!(cmds("gif"), vec![Cmd::Record(true), Cmd::Record(false)]);
+        assert_eq!(cmds("parar gravação"), vec![Cmd::RecordStop]);
+        assert_eq!(cmds("anotar"), vec![Cmd::Annotate(None)]);
         assert_eq!(cmds("organizar area de trabalho"), vec![Cmd::DeskOrganize]);
         assert_eq!(cmds("papel de parede panoramico"), vec![Cmd::WallSpan]);
         assert_eq!(cmds("papel de parede monitor 2"), vec![Cmd::WallOn(2)]);

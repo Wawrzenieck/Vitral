@@ -10,6 +10,7 @@ mod image;
 mod media;
 mod office;
 mod pdf;
+mod record;
 mod text;
 
 use std::path::{Path, PathBuf};
@@ -18,7 +19,24 @@ pub use office::Office;
 pub use media::{MediaBatch, run_media_batch};
 pub use text::{TextBatch, run_text_batch};
 pub use pdf::{ocr_available, ocr_image};
+pub use record::{GifWriter, Mp4Writer};
 
+/// Abre uma imagem qualquer (PNG, JPG, BMP...) como pixels BGRA de cima para baixo.
+pub fn load_image(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    let wic = image::factory()?;
+    let px = image::load(&wic, path)?;
+    Ok((px.w, px.h, px.bgra))
+}
+
+/// Grava pixels BGRA (de cima para baixo) como PNG.
+pub fn save_png(out: &Path, w: u32, h: u32, bgra: Vec<u8>) -> Result<()> {
+    image::save_png(out, w, h, bgra)
+}
+
+/// Cópia em PNG ao lado da imagem original.
+pub fn to_png(src: &Path) -> Result<PathBuf> {
+    image::convert(src, ImgFmt::Png)
+}
 /// O que este PC tem além do básico (procurado uma vez, ao abrir a roda).
 #[derive(Clone, Debug)]
 pub struct Caps {

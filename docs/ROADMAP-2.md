@@ -18,12 +18,12 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 |---|---|
 | Região / janela / tela | 🟡 usa o Recorte do Windows (`recorte` na busca) |
 | Captura atrasada | ✅ `print 5` na busca |
-| Gravação de tela e GIF | ⏳ |
+| Gravação de tela e GIF | ✅ `gravar tela` (MP4) ou `gif` na busca: escolhe a área, botão Parar, vai para Vídeos › Vitral |
 | OCR (copiar texto da imagem) | ✅ `ocr` na busca ou Ctrl+T numa imagem copiada |
-| Setas, marcações, desfoque, esconder dados | ⏳ |
+| Setas, marcações, desfoque, esconder dados | ✅ `anotar` na busca ou E numa captura fixada: seta, caixa, marca-texto, desfocar, tarja, números |
 | Histórico de capturas | ✅ prints copiados entram no histórico da busca |
 | Fixar flutuando | ✅ `fixar print` ou Ctrl+P numa imagem copiada |
-| Arrastar a captura para um app | ⏳ |
+| Arrastar a captura para um app | ✅ Ctrl + arrastar a captura fixada, ou o botão Arrastar no editor |
 
 ## 9. Área de transferência 2.0
 | Função | Estado | Como usar na busca (Alt+Espaço) |

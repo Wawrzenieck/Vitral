@@ -1,6 +1,7 @@
 //! Captura fixada: uma imagem flutuando por cima das janelas ("fixar print" na busca ou Ctrl+P
 //! numa imagem copiada). Arrasta com o mouse, a rodinha muda o tamanho, Ctrl+C copia,
 //! clique duplo, botão direito ou Esc fecham. Várias ao mesmo tempo.
+//! Ctrl + arrastar leva a imagem (em PNG) para dentro de outro app; E abre o editor de anotações.
 //! GDI puro: cada uma segura só o bitmap dela e some por completo ao fechar.
 
 use std::cell::RefCell;
@@ -147,9 +148,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let _ = DestroyWindow(hwnd);
                     }
                     0x43 if ctrl => copy_back(hwnd),
+                    0x45 => {
+                        if let Some(path) = with_pin(hwnd, |p| p.path.clone()) {
+                            crate::annotate::open(&path);
+                        }
+                    }
                     0xBB | 0x6B => zoom(hwnd, true),
                     0xBD | 0x6D => zoom(hwnd, false),
                     _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_NCLBUTTONDOWN if windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 => {
+                // Ctrl + arrastar: solta a captura num chat, e-mail ou pasta.
+                if let Some(path) = with_pin(hwnd, |p| p.path.clone()) {
+                    if let Ok(png) = vitral_convert::to_png(&path) {
+                        crate::dragout::drag_file(&png);
+                    }
                 }
                 LRESULT(0)
             }

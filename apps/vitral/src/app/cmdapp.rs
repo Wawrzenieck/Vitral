@@ -258,6 +258,21 @@ impl App {
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
             Cmd::Open(p) => crate::apps::launch(&p.to_string_lossy()),
+            Cmd::Record(gif) => {
+                let kind = if gif { crate::recorder::Kind::Gif } else { crate::recorder::Kind::Mp4 };
+                if !crate::recorder::start(self.hwnd, kind) {
+                    self.cmd_popup(tr("Já tem uma gravação").into_owned(), tr("Digite \"parar gravação\" na busca ou clique em Parar").into_owned());
+                }
+            }
+            Cmd::RecordStop => {
+                if !crate::recorder::stop() {
+                    self.cmd_popup(tr("Nenhuma gravação em andamento").into_owned(), String::new());
+                }
+            }
+            Cmd::Annotate(path) => match path.or_else(|| self.search.as_ref().and_then(|d| d.images.first()).map(|i| i.path.clone())) {
+                Some(p) if crate::annotate::open(&p) => {}
+                _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
+            },
             Cmd::Sticky(text) => crate::stickies::create(&text),
             Cmd::PhoneSend(text) => match &self.phone {
                 Some(p) => {

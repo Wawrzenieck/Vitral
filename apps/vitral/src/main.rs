@@ -6,6 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod annotate;
+mod dragout;
+mod recorder;
 mod command;
 mod flow;
 mod layouts;

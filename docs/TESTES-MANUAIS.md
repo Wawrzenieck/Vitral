@@ -325,3 +325,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 ## Central de saúde (extras)
 1. Use o PC uns minutos e abra Configurações › Geral › Central de saúde: aparece "Tempo de desenho por parte" com ilha, dock e barra.
 2. Configurações › Geral › Reiniciar uma parte › Dock: o dock some e volta em 1 s; a ilha e a barra continuam.
+
+## Captura (extras)
+1. Busca: `gravar tela`. A tela escurece; arraste uma área. Aparece borda vermelha e o botão "Parar". Mexa em algo por 5 s e clique em Parar: a pasta Vídeos › Vitral abre com o MP4 selecionado. Ele toca normal?
+2. Busca: `gif`, clique uma vez sem arrastar (grava a tela toda), pare depois de 5 s. O GIF repete sozinho? A borda e o botão NÃO aparecem no arquivo?
+3. Faça um print (busca `print`) e depois busca `anotar`. Teste: seta, caixa, marca-texto, desfocar, tarja e número; Ctrl+Z desfaz; "Copiar" e cole no Paint/WhatsApp; "Salvar" (vai para Imagens › Vitral).
+4. No editor, aperte e segure "Arrastar" e solte num chat ou numa pasta: chega um PNG.
+5. `fixar print`: com Ctrl apertado, arraste a imagem para uma pasta. Aperte E na imagem fixada: abre o editor.

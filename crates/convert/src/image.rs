@@ -117,7 +117,7 @@ fn encode(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, st
     }
 }
 
-fn file_stream(wic: &IWICImagingFactory, out: &Path) -> Result<IStream> {
+pub(crate) fn file_stream(wic: &IWICImagingFactory, out: &Path) -> Result<IStream> {
     unsafe {
         let s = wic.CreateStream()?;
         s.InitializeFromFilename(&HSTRING::from(out.as_os_str()), windows::Win32::Foundation::GENERIC_WRITE.0)
@@ -144,6 +144,17 @@ pub(crate) fn encode_bytes(wic: &IWICImagingFactory, px: &Pixels, fmt: ImgFmt) -
     let stream = unsafe { SHCreateMemStream(None) }.ok_or_else(|| Error::new("O Windows não conseguiu converter este arquivo.", "sem memória"))?;
     write(wic, px, fmt, &stream)?;
     stream_bytes(&stream)
+}
+
+/// Grava pixels BGRA num arquivo PNG.
+pub(crate) fn save_png(out: &Path, w: u32, h: u32, bgra: Vec<u8>) -> Result<()> {
+    let wic = factory()?;
+    let px = Pixels { w, h, bgra };
+    let r = file_stream(&wic, out).and_then(|s| write(&wic, &px, ImgFmt::Png, &s));
+    if r.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    r
 }
 
 fn write(wic: &IWICImagingFactory, px: &Pixels, fmt: ImgFmt, stream: &IStream) -> Result<()> {

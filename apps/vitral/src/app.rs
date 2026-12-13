@@ -5265,6 +5265,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            m if m == crate::recorder::WM_APP_REC_DONE => {
+                use vitral_core::i18n::tr;
+                match crate::recorder::take_result() {
+                    Some(Ok(path)) => {
+                        log::info!("gravação salva: {}", path.display());
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        a.cmd_popup(tr("Gravação salva em Vídeos › Vitral").into_owned(), name);
+                        let _ = std::os::windows::process::CommandExt::raw_arg(&mut std::process::Command::new("explorer.exe"), format!("/select,\"{}\"", path.display())).spawn();
+                    }
+                    Some(Err(e)) => {
+                        log::warn!("gravação falhou: {e}");
+                        a.cmd_popup(tr("A gravação falhou").into_owned(), tr(&e).into_owned());
+                    }
+                    None => {}
+                }
+                LRESULT(0)
+            }
             m if m == crate::netmon::WM_APP_NET => {
                 let text = vitral_core::i18n::tr(crate::netmon::describe(wp.0 as i32)).into_owned();
                 let extra = if lp.0 == 1 { vitral_core::i18n::tr("Conexão tarifada (dados móveis)").into_owned() } else { String::new() };
@@ -5369,6 +5386,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 watchdog::idle();
                 crate::stickies::close_all();
                 crate::reading::stop();
+                crate::recorder::shutdown();
                 crate::expander::stop();
                 PostQuitMessage(0);
                 LRESULT(0)
