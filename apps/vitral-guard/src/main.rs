@@ -5,6 +5,11 @@
 //! - o Vitral para de responder por 5 s;
 //! - você aperta o atalho de emergência **Ctrl+Alt+Shift+F12** (funciona mesmo com o Vitral travado).
 //!
+//! Se o Vitral **cair por erro** (ou ficar travado até o vigia precisar fechá-lo), o vigia abre
+//! o Vitral de novo depois de devolver a barra. No máximo 3 vezes em 10 minutos; depois desiste
+//! e deixa a barra do Windows à mostra. Nunca reabre quando você mandou fechar, usou o atalho de
+//! emergência, fechou pelo Gerenciador de Tarefas ou o Windows está desligando.
+//!
 //! Gasta ~1 MB e nada de CPU: acorda a cada 2 s só para ver se o Vitral responde.
 //! Uso: `vitral-guard.exe --pid <processo do Vitral>`.
 
@@ -15,17 +20,22 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, TRUE, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-    WaitForSingleObject,
+    CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F12};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::{BOOL, w};
+use windows_core::{BOOL, PWSTR, w};
 
 use vitral_shell::{handoff, taskbar};
 
 /// Prazo após detectar travamento antes de encerrar o Vitral à força (deixa o vigia interno tentar reiniciar aos 15 s).
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(16);
+/// Reaberturas automáticas permitidas dentro de `REOPEN_WINDOW`.
+const MAX_REOPENS: usize = 3;
+const REOPEN_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Espera antes de reabrir (deixa o Explorer assentar depois de devolver a barra).
+const REOPEN_DELAY: Duration = Duration::from_secs(2);
 
 fn log(msg: &str) {
     let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -114,6 +124,47 @@ fn handoff_target(restored: bool, exit_code: Option<u32>, pending: Option<handof
     }
 }
 
+/// Código de saída de uma queda por erro (acesso inválido, `panic`, estouro de pilha...):
+/// os códigos de exceção do Windows (0xC0000000 em diante) e o ponto de parada (0x80000003).
+/// Saída normal (0), Gerenciador de Tarefas/`taskkill` (1), `Stop-Process` (0xFFFFFFFF),
+/// emergência (3) e reinício (42) não contam.
+fn is_crash(code: u32) -> bool {
+    (code >= 0xC000_0000 && code != u32::MAX) || code == 0x8000_0003
+}
+
+/// O vigia deve abrir o Vitral de novo?
+fn should_reopen(exit_code: Option<u32>, hung_killed: bool, shutting_down: bool, recent: usize) -> bool {
+    !shutting_down && recent < MAX_REOPENS && (hung_killed || exit_code.is_some_and(is_crash))
+}
+
+/// Caminho do programa do processo (funciona mesmo depois que ele terminou, com a alça aberta).
+fn process_exe(proc: HANDLE) -> Option<std::path::PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+        .ok()
+        .map(|_| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+/// Abre o Vitral de novo e devolve o PID novo (a adoção é a mesma do reinício interno).
+fn reopen(exe: &std::path::Path, n: usize) -> Option<u32> {
+    if !exe.is_file() {
+        log(&format!("não reabro: {} não existe mais (desinstalado ou movido)", exe.display()));
+        return None;
+    }
+    std::thread::sleep(REOPEN_DELAY);
+    match std::process::Command::new(exe).arg("--reinicio").arg(n.to_string()).spawn() {
+        Ok(c) => {
+            log(&format!("Vitral reaberto pelo vigia (pid {}, {n}ª vez nos últimos 10 min)", c.id()));
+            Some(c.id())
+        }
+        Err(e) => {
+            log(&format!("não deu para reabrir o Vitral: {e}"));
+            None
+        }
+    }
+}
+
 fn should_force_kill_hung(hung_elapsed: Option<Duration>, state_saved: bool, already_killed: bool) -> bool {
     state_saved && !already_killed && hung_elapsed.is_some_and(|d| d >= FORCE_KILL_AFTER)
 }
@@ -187,26 +238,40 @@ fn main() {
         let guard_ready_msg = RegisterWindowMessageW(handoff::GUARD_READY_MSG);
         let mut pid = pid.or_else(|| vitral_window(None).map(|(_, p)| p));
         log(&format!("vigia iniciado, acompanhando o processo {pid:?}"));
+        let mut reopens: Vec<Instant> = Vec::new();
         loop {
             let Some(p) = pid else { break };
             let Ok(proc) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, p) else {
                 give_back("o Vitral não está rodando", None);
                 break;
             };
-            let exited = wait_loop(proc, p, restored_msg);
-            let mut exit_code = 0u32;
-            let has_exit_code = exited && GetExitCodeProcess(proc, &mut exit_code).is_ok();
-            let _ = CloseHandle(proc);
-            if !exited {
+            let exe = process_exe(proc);
+            let Some(hung_killed) = wait_loop(proc, p, restored_msg) else {
+                let _ = CloseHandle(proc);
                 break;
-            }
+            };
+            let mut exit_code = 0u32;
+            let exit_code = GetExitCodeProcess(proc, &mut exit_code).is_ok().then_some(exit_code);
+            let _ = CloseHandle(proc);
             // Segurança em primeiro lugar: devolve a barra antes de a nova instância alterar o Explorer.
             let restored = give_back("o Vitral fechou", None);
-            pid = match handoff_target(restored, has_exit_code.then_some(exit_code), handoff::load(), p) {
+            pid = match handoff_target(restored, exit_code, handoff::load(), p) {
                 Some(np) => adopt_restarted(np, guard_ready_msg),
                 None => {
                     handoff::clear();
-                    None
+                    reopens.retain(|t| t.elapsed() < REOPEN_WINDOW);
+                    let shutting_down = GetSystemMetrics(SM_SHUTTINGDOWN) != 0;
+                    let code = exit_code.map(|c| format!("0x{c:08X}")).unwrap_or_else(|| "?".into());
+                    if should_reopen(exit_code, hung_killed, shutting_down, reopens.len()) {
+                        log(&format!("o Vitral caiu (código {code}{}); reabrindo", if hung_killed { ", travado" } else { "" }));
+                        reopens.push(Instant::now());
+                        exe.as_deref().and_then(|e| reopen(e, reopens.len())).and_then(|np| adopt_restarted(np, guard_ready_msg))
+                    } else {
+                        if !shutting_down && (hung_killed || exit_code.is_some_and(is_crash)) {
+                            log(&format!("o Vitral caiu (código {code}), mas já foi reaberto {MAX_REOPENS} vezes em 10 min; deixo a barra do Windows"));
+                        }
+                        None
+                    }
                 }
             };
         }
@@ -214,20 +279,22 @@ fn main() {
     }
 }
 
-/// Espera o processo. Devolve `true` se ele terminou, `false` se o vigia deve sair.
-unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32) -> bool {
+/// Espera o processo. Devolve `Some(fechado_por_travamento)` se ele terminou, `None` se o vigia deve sair.
+unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32) -> Option<bool> {
     let mut hung_since: Option<Instant> = None;
     let mut force_killed = false;
+    let mut emergency = false;
     unsafe {
         loop {
             let r = MsgWaitForMultipleObjects(Some(&[proc]), false, 2000, QS_ALLINPUT);
             if r == WAIT_OBJECT_0 {
-                return true;
+                return Some(force_killed && !emergency);
             }
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_HOTKEY {
                     log("atalho de emergência apertado");
+                    emergency = true;
                     give_back("atalho de emergência", Some(proc));
                     // Avisa o Vitral para não esconder de novo; se ele não responder, fecha.
                     match vitral_window(Some(pid)) {
@@ -243,7 +310,7 @@ unsafe fn wait_loop(proc: HANDLE, pid: u32, restored_msg: u32) -> bool {
                     }
                 }
                 if msg.message == WM_QUIT {
-                    return false;
+                    return None;
                 }
             }
             // Travado? (só importa se a barra estiver escondida)
@@ -288,6 +355,26 @@ mod tests {
             handoff_target(true, Some(handoff::EXIT_RESTART), Some(handoff::Handoff { from_pid: 100, to_pid: 100 }), 100),
             None
         );
+    }
+
+    #[test]
+    fn reopens_only_after_a_crash_and_within_the_limit() {
+        // Quedas por erro: acesso inválido, panic (fastfail), ponto de parada.
+        assert!(should_reopen(Some(0xC000_0005), false, false, 0));
+        assert!(should_reopen(Some(0xC000_0409), false, false, 2));
+        assert!(should_reopen(Some(0x8000_0003), false, false, 0));
+        // Travado até o vigia fechar.
+        assert!(should_reopen(Some(handoff::EXIT_FORCE_STOP), true, false, 0));
+        // Fechado de propósito: menu Sair, Gerenciador de Tarefas, emergência, reinício interno.
+        assert!(!should_reopen(Some(0), false, false, 0));
+        assert!(!should_reopen(Some(1), false, false, 0));
+        assert!(!should_reopen(Some(u32::MAX), false, false, 0));
+        assert!(!should_reopen(Some(handoff::EXIT_FORCE_STOP), false, false, 0));
+        assert!(!should_reopen(Some(handoff::EXIT_RESTART), false, false, 0));
+        assert!(!should_reopen(None, false, false, 0));
+        // Windows desligando ou limite de 3 em 10 min.
+        assert!(!should_reopen(Some(0xC000_0005), false, true, 0));
+        assert!(!should_reopen(Some(0xC000_0005), false, false, MAX_REOPENS));
     }
 
     #[test]
