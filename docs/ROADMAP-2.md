@@ -77,7 +77,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 ✅ pronto: arquivos nos dois sentidos, QR cifrado, desligado por padrão; touchpad, teclado, mídia e apresentação (já existiam);
 texto nos dois sentidos (no PC: `celular seu texto`; no celular: aba Texto), área de transferência do PC só com permissão (o PC pergunta; vale 10 min por aparelho),
 links do celular abertos no navegador do PC, fotos e vídeos vão para Imagens › Vitral (celular), progresso de arquivos grandes na ilha, lista de aparelhos na janela do QR Code.
-⚠️ A página do celular ainda está só em português (o resto do Vitral tem 8 idiomas).
+✅ A página do celular agora segue o idioma do Vitral (os 8 idiomas). O comando "mandar ao celular" também aceita russo (на телефон), japonês (スマホに送る) e chinês (发送到手机).
 
 ## 15. Central de saúde
 ✅ pronto (Configurações › Diagnóstico › Central de saúde): RAM e CPU, estimativas por parte (marcadas como estimativa), GPU do vidro, histórico de 24 h com aviso de memória subindo, tempos de abertura, erros do registro, captura do vidro, modo de segurança, voltar às configurações de um dia anterior (7 cópias automáticas).

@@ -36,7 +36,16 @@ pub const DEFAULT_PORT: u16 = 47070;
 /// Pedaço máximo de arquivo por pedido (o celular manda e pede em partes).
 const CHUNK: usize = 1 << 20;
 const MAX_BODY: usize = CHUNK + 64 * 1024;
-const PAGE: &str = concat!(include_str!("page/head.html"), include_str!("page/crypto.js"), include_str!("page/app.js"), include_str!("page/tail.html"));
+const PAGE: &str = concat!(include_str!("page/head.html"), include_str!("page/crypto.js"), include_str!("page/i18n.js"), include_str!("page/app.js"), include_str!("page/tail.html"));
+
+/// A página no idioma do Vitral: o script de idiomas lê o `lang` do `<html>`.
+fn page() -> String {
+    page_in(vitral_core::i18n::current())
+}
+
+fn page_in(lang: vitral_core::i18n::Lang) -> String {
+    PAGE.replacen("<html lang=\"pt-BR\">", &format!("<html lang=\"{}\">", lang.code()), 1)
+}
 
 pub enum Event {
     /// Aparelho que apareceu (endereço e nome, como "Android · Pixel 7").
@@ -245,7 +254,7 @@ impl Server {
             return;
         };
         let _ = match (method.as_str(), path.as_str()) {
-            ("GET", "/") | ("GET", "/index.html") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
+            ("GET", "/") | ("GET", "/index.html") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", page().as_bytes()),
             ("POST", "/api") => match self.api(&body, ip) {
                 Some(reply) => respond(&mut stream, "200 OK", "application/octet-stream", &self.keys.seal(FROM_PC, &reply)),
                 None => respond(&mut stream, "403 Forbidden", "text/plain", b""),
@@ -563,6 +572,12 @@ fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_follows_the_language() {
+        assert_eq!(PAGE.matches("<html lang=\"pt-BR\">").count(), 1);
+        assert!(page_in(vitral_core::i18n::Lang::Ja).contains("<html lang=\"ja\">"));
+    }
 
     #[test]
     fn safe_names() {

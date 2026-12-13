@@ -3,6 +3,7 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
+  var T = VI.T;
 
   // A chave vem no endereço (#...) pelo QR Code; fica guardada só neste celular.
   var secretText = location.hash.slice(1) || localStorage.getItem('vitral-chave') || '';
@@ -42,15 +43,15 @@
       if (!plain) throw new Error('chave');
       var n = new DataView(plain.buffer, plain.byteOffset).getUint32(0, true);
       var json = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + n)));
-      setState(true, 'conectado');
+      setState(true, T('conectado'));
       return { json: json, bytes: plain.subarray(4 + n) };
     }).catch(function (e) {
       if (e.message === 'chave') {
         localStorage.removeItem('vitral-chave');
-        $('lockmsg').textContent = 'A chave mudou no computador. Leia o QR Code de novo.';
+        $('lockmsg').textContent = T('A chave mudou no computador. Leia o QR Code de novo.');
         $('lock').className = 'on';
       } else {
-        setState(false, 'sem conexão');
+        setState(false, T('sem conexão'));
       }
       throw e;
     });
@@ -63,7 +64,7 @@
     if (/iPad/.test(ua)) return 'iPad';
     if (m && m[1].trim() !== 'K') return 'Android · ' + m[1].replace(/ Build.*/, '').trim();
     if (/Android/.test(ua)) return 'Android';
-    return 'Celular';
+    return T('Celular');
   }
 
   function hello() {
@@ -157,14 +158,15 @@
       var list = $('list');
       list.textContent = '';
       if (!r.json.files.length) {
-        list.innerHTML = '<div class="msg">A prateleira está vazia. No PC, solte arquivos na ilha para eles aparecerem aqui.</div>';
+        list.innerHTML = '<div class="msg"></div>';
+        list.firstChild.textContent = T('A prateleira está vazia. No PC, solte arquivos na ilha para eles aparecerem aqui.');
         return;
       }
       r.json.files.forEach(function (f) {
         var row = document.createElement('div'); row.className = 'file';
         var name = document.createElement('div'); name.className = 'name'; name.textContent = f.name;
         var sz = document.createElement('div'); sz.className = 'size'; sz.textContent = size(f.size);
-        var b = document.createElement('button'); b.textContent = 'Baixar';
+        var b = document.createElement('button'); b.textContent = T('Baixar');
         b.onclick = function () { download(f); };
         row.appendChild(name); row.appendChild(sz); row.appendChild(b);
         list.appendChild(row);
@@ -180,7 +182,7 @@
 
   function download(f) {
     var parts = [], off = 0, bar = $('dbar'), msg = $('dmsg');
-    msg.className = 'msg'; msg.textContent = 'Baixando ' + f.name + '…';
+    msg.className = 'msg'; msg.textContent = T('Baixando {0}…', f.name);
     function next() {
       return api({ op: 'get', i: f.i, off: off }).then(function (r) {
         if (r.bytes.length) { parts.push(r.bytes.slice()); off += r.bytes.length; }
@@ -193,8 +195,8 @@
       var a = document.createElement('a'); a.href = url; a.download = f.name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-      msg.textContent = 'Pronto: ' + f.name;
-    }).catch(function () { msg.className = 'msg bad'; msg.textContent = 'Não deu para baixar ' + f.name + '.'; });
+      msg.textContent = T('Pronto: {0}', f.name);
+    }).catch(function () { msg.className = 'msg bad'; msg.textContent = T('Não deu para baixar {0}.', f.name); });
   }
 
   // Enviar arquivos ao PC, em pedaços de 1 MB.
@@ -205,9 +207,9 @@
     var total = files.reduce(function (s, f) { return s + f.size; }, 0), sent = 0;
     msg.className = 'msg';
     function one(i) {
-      if (i >= files.length) { msg.textContent = files.length === 1 ? 'Enviado: ' + files[0].name : files.length + ' arquivos enviados.'; return Promise.resolve(); }
+      if (i >= files.length) { msg.textContent = files.length === 1 ? T('Enviado: {0}', files[0].name) : T('{0} arquivos enviados.', files.length); return Promise.resolve(); }
       var f = files[i], id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), off = 0;
-      msg.textContent = 'Enviando ' + f.name + '…';
+      msg.textContent = T('Enviando {0}…', f.name);
       function chunk() {
         var end = Math.min(f.size, off + 1048576);
         return f.slice(off, end).arrayBuffer().then(function (buf) {
@@ -221,25 +223,25 @@
       }
       return chunk().then(function () { return one(i + 1); });
     }
-    one(0).catch(function () { msg.className = 'msg bad'; msg.textContent = 'O envio parou. Tente de novo.'; });
+    one(0).catch(function () { msg.className = 'msg bad'; msg.textContent = T('O envio parou. Tente de novo.'); });
   };
 
   // Área de transferência.
   $('to-pc').onclick = function () {
     api({ op: 'setclip', s: $('clip').value }).then(function (r) {
-      $('cmsg').textContent = r.json.ok ? 'Copiado no computador.' : 'O computador não deixou copiar agora.';
+      $('cmsg').textContent = r.json.ok ? T('Copiado no computador.') : T('O computador não deixou copiar agora.');
     }).catch(function () {});
   };
   $('from-pc').onclick = function () {
-    $('cmsg').textContent = 'Esperando a permissão no computador…';
+    $('cmsg').textContent = T('Esperando a permissão no computador…');
     api({ op: 'getclip' }).then(function (r) {
-      if (r.json.denied) { $('cmsg').textContent = 'O computador não permitiu.'; return; }
+      if (r.json.denied) { $('cmsg').textContent = T('O computador não permitiu.'); return; }
       var t = $('clip');
       t.value = r.json.s || '';
       t.focus(); t.select();
       var copied = false;
       try { copied = document.execCommand('copy'); } catch (e) {}
-      $('cmsg').textContent = r.json.s ? (copied ? 'Texto do PC copiado também no celular.' : 'Texto do PC acima (toque e segure para copiar).') : 'A área de transferência do PC não tem texto.';
+      $('cmsg').textContent = r.json.s ? (copied ? T('Texto do PC copiado também no celular.') : T('Texto do PC acima (toque e segure para copiar).')) : T('A área de transferência do PC não tem texto.');
     }).catch(function () {});
   };
 
@@ -249,7 +251,7 @@
     if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
     if (!u) return;
     api({ op: 'link', u: u }).then(function (r) {
-      $('lmsg').textContent = r.json.ok ? 'Aberto no computador.' : 'Esse endereço não parece um link.';
+      $('lmsg').textContent = r.json.ok ? T('Aberto no computador.') : T('Esse endereço não parece um link.');
       if (r.json.ok) $('link').value = '';
     }).catch(function () {});
   };
@@ -262,13 +264,13 @@
     var name = document.createElement('div'); name.className = 'name'; name.textContent = s;
     var b = document.createElement('button');
     if (/^https?:\/\/\S+$/i.test(s)) {
-      b.textContent = 'Abrir';
+      b.textContent = T('Abrir');
       b.onclick = function () { window.open(s, '_blank'); };
     } else {
-      b.textContent = 'Copiar';
+      b.textContent = T('Copiar');
       b.onclick = function () {
         var t = $('clip'); t.value = s; t.select();
-        try { document.execCommand('copy'); b.textContent = 'Copiado'; } catch (e) {}
+        try { document.execCommand('copy'); b.textContent = T('Copiado'); } catch (e) {}
       };
     }
     row.appendChild(name); row.appendChild(b);

@@ -375,8 +375,8 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Duplicates, tr("Achar arquivos duplicados").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
     } else if starts(&["espaco", "armazenamento", "o que ocupa espaco", "storage", "disk space", "espacio", "espace disque", "spazio"]) {
         v.push(run(Cmd::Storage, tr("Ver o que ocupa espaço").into_owned(), "Na pasta aberta no Explorer (ou na sua pasta pessoal)"));
-    } else if starts(&["enviar ao celular", "mandar pro celular", "mandar para o celular", "celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono"]) && !raw_rest.is_empty() {
-        let text = ["enviar ao celular", "mandar pro celular", "mandar para o celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono", "celular"]
+    } else if starts(&["enviar ao celular", "mandar pro celular", "mandar para o celular", "celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono", "на телефон", "スマホに送る", "发送到手机"]) && !raw_rest.is_empty() {
+        let text = ["enviar ao celular", "mandar pro celular", "mandar para o celular", "send to phone", "enviar al movil", "envoyer au telephone", "invia al telefono", "на телефон", "スマホに送る", "发送到手机", "celular"]
             .iter()
             .find(|w| low.starts_with(*w))
             .map(|w| raw_rest_after(raw_rest, w))
@@ -840,6 +840,8 @@ mod tests {
         assert_eq!(cmds("régua"), vec![Cmd::Ruler]);
         assert_eq!(cmds("celular https://exemplo.com"), vec![Cmd::PhoneSend("https://exemplo.com".into())]);
         assert_eq!(cmds("enviar ao celular Oi, tudo bem?"), vec![Cmd::PhoneSend("Oi, tudo bem?".into())]);
+        assert_eq!(cmds("на телефон привет"), vec![Cmd::PhoneSend("привет".into())]);
+        assert_eq!(cmds("发送到手机 你好"), vec![Cmd::PhoneSend("你好".into())]);
         assert_eq!(cmds("modo leitura"), vec![Cmd::Reading]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
