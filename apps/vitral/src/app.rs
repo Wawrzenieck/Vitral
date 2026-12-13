@@ -308,6 +308,13 @@ pub struct App {
     topbar: Option<TopBar>,
     /// Busca rápida aberta (Alt+Espaço); fechada = None.
     launcher: Option<crate::launcher::Launcher>,
+    /// A busca está no meio de um desenho, que pode processar mensagens no meio (ao carregar ícones).
+    launcher_busy: bool,
+    /// O Alt+Tab está no meio de um desenho; teclas que chegarem esperam em `switch_queue`.
+    switcher_busy: bool,
+    switch_queue: Vec<usize>,
+    /// Pediram para fechar a busca durante o desenho: ela fecha logo depois.
+    launcher_close_pending: bool,
     /// Histórico de cópias, prompts e listas da busca (None = busca desligada).
     search: Option<crate::launcher::SearchData>,
     /// Alt+Tab do Vitral (só existe enquanto o Alt está apertado) e ícones das janelas.
@@ -570,6 +577,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             dock: None,
             topbar: None,
             launcher: None,
+            launcher_busy: false,
+            switcher_busy: false,
+            switch_queue: Vec::new(),
+            launcher_close_pending: false,
             switcher: None,
             tiler: Default::default(),
             tile_keys: false,
@@ -2152,6 +2163,11 @@ impl App {
     }
 
     fn toggle_launcher(&mut self, mode: crate::launcher::Mode) {
+        if self.launcher_busy {
+            // Chegou no meio do desenho da busca: fecha quando ele terminar.
+            self.launcher_close_pending = true;
+            return;
+        }
         if self.launcher.take().is_some() {
             schedule_trim();
             if let Some(d) = &mut self.search {
@@ -2172,6 +2188,15 @@ impl App {
     }
 
     fn handle_launcher(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.launcher_busy {
+            // Mensagem que chegou enquanto a busca desenha (o Windows processa mensagens ao carregar
+            // ícones). Mexer na busca agora a apagaria no meio do desenho e o Vitral cairia; perder o
+            // foco só marca para fechar logo depois.
+            if msg == WM_ACTIVATE && (wp.0 & 0xffff) as u32 == WA_INACTIVE {
+                self.launcher_close_pending = true;
+            }
+            return None;
+        }
         let (Some(l), Some(d)) = (&mut self.launcher, &mut self.search) else { return None };
         let (r, close, after) = l.handle(msg, wp, lp, d);
         if let crate::launcher::After::PinDock(launch) = &after {
@@ -2313,6 +2338,12 @@ impl App {
 
     fn on_switch(&mut self, cmd: usize) {
         use crate::keyhook::*;
+        if self.switcher_busy {
+            // Tecla que chegou no meio do desenho do Alt+Tab (ele processa mensagens ao pegar
+            // ícones): guarda e trata logo depois, na mesma ordem.
+            self.switch_queue.push(cmd);
+            return;
+        }
         match cmd {
             CMD_NEXT | CMD_PREV if self.switcher.is_none() => {
                 // Fecha a busca, se estiver aberta: o Alt+Tab manda.
@@ -2372,13 +2403,21 @@ impl App {
     fn switcher_frame(&mut self) {
         let (Some(s), Some(g)) = (&mut self.switcher, &self.gfx) else { return };
         let had = s.hwnd().is_some();
-        if let Err(e) = s.frame(&g.gpu, self.capture.as_ref(), self.quality, &mut self.switch_icons) {
+        self.switcher_busy = true;
+        let r = s.frame(&g.gpu, self.capture.as_ref(), self.quality, &mut self.switch_icons);
+        self.switcher_busy = false;
+        let shown = s.hwnd().is_some();
+        if let Err(e) = r {
             log::warn!("Alt+Tab: erro ao desenhar ({e})");
+            self.switch_queue.clear();
             self.end_switch(None);
             return;
         }
-        if !had && s.hwnd().is_some() {
+        if !had && shown {
             self.sync_regions();
+        }
+        for cmd in std::mem::take(&mut self.switch_queue) {
+            self.on_switch(cmd);
         }
     }
 
@@ -2456,10 +2495,19 @@ impl App {
 
     fn launcher_frame(&mut self) {
         let (Some(l), Some(g), Some(d)) = (&mut self.launcher, &self.gfx, &self.search) else { return };
-        if let Err(e) = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d) {
+        self.launcher_busy = true;
+        let r = l.frame(&g.gpu, self.capture.as_ref(), self.quality, d);
+        self.launcher_busy = false;
+        if let Err(e) = r {
             log::warn!("busca rápida: erro ao desenhar ({e})");
             drop(self.launcher.take());
             schedule_trim();
+        }
+        if std::mem::take(&mut self.launcher_close_pending) && self.launcher.is_some() {
+            log::info!("busca: fechada depois do desenho (outra janela ficou em primeiro plano)");
+            // Com a busca aberta, toggle_launcher só fecha (o modo não importa).
+            self.toggle_launcher(crate::launcher::Mode::Search);
+            return;
         }
         self.sync_regions();
     }
@@ -3826,7 +3874,11 @@ impl App {
                 "Vidro Líquido (captura)"
             }
             4 => {
-                self.launcher = None;
+                if self.launcher_busy {
+                    self.launcher_close_pending = true;
+                } else {
+                    self.launcher = None;
+                }
                 self.search = Some(crate::launcher::SearchData::load());
                 "Busca"
             }
@@ -4626,6 +4678,10 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             return crate::convwheel::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if a.switcher.as_ref().is_some_and(|s| s.hwnd() == Some(hwnd)) {
+            if a.switcher_busy {
+                // No meio do desenho do Alt+Tab: não mexe nele agora.
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             let Some(s) = a.switcher.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
             let (r, pick, empty) = s.handle(msg, lp);
             if let Some(h) = pick {
