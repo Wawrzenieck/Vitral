@@ -836,25 +836,33 @@ fn main_loop() -> i32 {
                         if let Some(g) = &app.gfx {
                             let _ = WaitForSingleObjectEx(g.surface.waitable(), 100, true);
                         }
+                        let t0 = Instant::now();
                         app.frame();
+                        crate::health::note("Ilha", t0.elapsed());
                     }
                     if app.want_dock {
                         watchdog::busy(watchdog::Ui::DrawDock);
                         if let Some(h) = app.dock.as_ref().and_then(|d| d.waitable()) {
                             let _ = WaitForSingleObjectEx(h, 100, true);
                         }
+                        let t0 = Instant::now();
                         app.dock_frame();
+                        crate::health::note("Dock", t0.elapsed());
                     }
                     if app.want_bar {
                         watchdog::busy(watchdog::Ui::DrawBar);
                         if let Some(b) = &app.topbar {
                             let _ = WaitForSingleObjectEx(b.waitable(), 100, true);
                         }
+                        let t0 = Instant::now();
                         app.bar_frame();
+                        crate::health::note("Barra superior", t0.elapsed());
                     }
                     watchdog::busy(watchdog::Ui::DrawPanels);
                     if app.launcher.as_ref().is_some_and(|l| l.dirty) {
+                        let t0 = Instant::now();
                         app.launcher_frame();
+                        crate::health::note("Busca", t0.elapsed());
                     }
                     if crate::preferences::dirty() {
                         app.prefs_frame();
@@ -863,7 +871,9 @@ fn main_loop() -> i32 {
                         app.conv_frame();
                     }
                     if app.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= Instant::now())) {
+                        let t0 = Instant::now();
                         app.switcher_frame();
+                        crate::health::note("Alt+Tab", t0.elapsed());
                     }
                 }
                 Action::WaitMs(ms) => {
@@ -3611,6 +3621,7 @@ impl App {
             (Action::NetMonitor, state(flag("monitor_internet", false))),
             (Action::TextExpander, state(flag("expansor_texto", false))),
             (Action::TextExpanderEdit, "Abrir"),
+            (Action::RestartPart, "Escolher"),
         ]
         .into_iter()
         .chain(TWEAK_ROWS.iter().map(|(act, key, steps, labels, def)| (*act, tweak_label(&self.settings, key, steps, labels, *def)))).map(|(action, value)| (action, value.to_string())).collect();
@@ -3716,6 +3727,15 @@ impl App {
             let last: Vec<String> = starts.iter().rev().take(5).map(|ms| format!("{ms} ms")).collect();
             out.push_str(&format!("{}: {}\n", tr("Aberturas (mais nova primeiro)"), last.join(" · ")));
         }
+        let times = crate::health::timings();
+        if !times.is_empty() {
+            out.push_str(&format!("\n{}\n", tr("Tempo de desenho por parte (últimos 10–20 min)")));
+            for (name, n, avg, max) in times {
+                let flag = if crate::health::slow(avg, max) { format!("  ⚠ {}", tr("lenta")) } else { String::new() };
+                out.push_str(&format!("{}: {avg:.1} ms {} · {} {max:.0} ms ({n} {}){flag}\n", tr(name), tr("em média"), tr("pior"), tr("quadros")));
+            }
+            out.push_str(&format!("{}\n\n", tr("Uma parte lenta pode ser reiniciada sozinha em Configurações › Geral › Reiniciar uma parte.")));
+        }
         let (n, lines) = crate::health::errors(&dir.join("logs"), 3);
         out.push_str(&format!("{}: {n}\n", tr("Erros no registro")));
         for l in lines {
@@ -3747,6 +3767,62 @@ impl App {
         if let Some(switcher) = &mut self.switcher {
             switcher.dirty = true;
         }
+    }
+
+    /// Menu "qual parte reiniciar?" perto do mouse.
+    fn ask_part_to_restart(&self) -> Option<u32> {
+        use vitral_core::i18n::tr;
+        unsafe {
+            let menu = CreatePopupMenu().ok()?;
+            for (id, name) in [(1u32, "Dock"), (2, "Barra superior"), (3, "Vidro Líquido (captura)"), (4, "Busca"), (5, "Celular")] {
+                let _ = AppendMenuW(menu, MF_STRING, id as usize, &HSTRING::from(tr(name).as_ref()));
+            }
+            let mut p = windows::Win32::Foundation::POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = SetForegroundWindow(self.hwnd);
+            let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, Some(0), self.hwnd, None).0 as u32;
+            let _ = DestroyMenu(menu);
+            (id != 0).then_some(id)
+        }
+    }
+
+    /// Fecha e abre de novo só uma parte, sem mexer no resto.
+    fn restart_part(&mut self, which: u32) {
+        use vitral_core::i18n::tr;
+        let name = match which {
+            1 if self.dock.is_some() => {
+                self.turn_off_dock();
+                self.start_dock();
+                "Dock"
+            }
+            2 if self.topbar.is_some() => {
+                self.stop_topbar();
+                self.start_topbar();
+                "Barra superior"
+            }
+            3 => {
+                self.capture = None;
+                self.update_capture();
+                "Vidro Líquido (captura)"
+            }
+            4 => {
+                self.launcher = None;
+                self.search = Some(crate::launcher::SearchData::load());
+                "Busca"
+            }
+            5 if self.phone.is_some() => {
+                self.stop_phone();
+                self.start_phone();
+                "Celular"
+            }
+            _ => {
+                self.cmd_popup(tr("Essa parte está desligada").into_owned(), String::new());
+                return;
+            }
+        };
+        log::info!("reiniciada sozinha: {name}");
+        self.cmd_popup(format!("{} {}", tr("Reiniciado:"), tr(name)), tr("O resto do Vitral continuou aberto").into_owned());
+        self.redraw_everything();
     }
 
     fn toggle_preference(&mut self, key: &str, default: bool) {
@@ -4167,6 +4243,11 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            RestartPart => {
+                if let Some(which) = self.ask_part_to_restart() {
+                    self.restart_part(which);
+                }
+            }
             TextExpander => {
                 self.toggle_preference("expansor_texto", false);
                 self.apply_window_keys();

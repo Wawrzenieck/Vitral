@@ -146,6 +146,71 @@ pub fn restore_previous(dir: &Path) -> Option<String> {
     pick.file_stem().and_then(|s| s.to_str()).map(|s| s.trim_start_matches("config-").to_string())
 }
 
+// ---------- Tempo de desenho por parte (para achar a parte lenta) ----------
+
+#[derive(Clone, Copy, Default)]
+struct Window {
+    count: u32,
+    total_ms: f64,
+    max_ms: f64,
+}
+
+struct Part {
+    name: &'static str,
+    now: Window,
+    prev: Window,
+}
+
+thread_local! {
+    static PARTS: std::cell::RefCell<(std::time::Instant, Vec<Part>)> = std::cell::RefCell::new((std::time::Instant::now(), Vec::new()));
+}
+
+/// Anota quanto um quadro de uma parte levou (só a thread da interface chama).
+pub fn note(name: &'static str, d: std::time::Duration) {
+    let ms = d.as_secs_f64() * 1000.0;
+    PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        // Janelas de 10 minutos: o relatório olha a atual e a anterior.
+        if p.0.elapsed().as_secs() >= 600 {
+            p.0 = std::time::Instant::now();
+            for x in &mut p.1 {
+                x.prev = std::mem::take(&mut x.now);
+            }
+        }
+        let part = match p.1.iter().position(|x| x.name == name) {
+            Some(i) => &mut p.1[i],
+            None => {
+                p.1.push(Part { name, now: Window::default(), prev: Window::default() });
+                p.1.last_mut().unwrap()
+            }
+        };
+        part.now.count += 1;
+        part.now.total_ms += ms;
+        part.now.max_ms = part.now.max_ms.max(ms);
+    });
+}
+
+/// (parte, quadros, média em ms, pior em ms) dos últimos 10 a 20 minutos.
+pub fn timings() -> Vec<(&'static str, u32, f64, f64)> {
+    PARTS.with(|p| {
+        p.borrow()
+            .1
+            .iter()
+            .map(|x| {
+                let n = x.now.count + x.prev.count;
+                let avg = if n > 0 { (x.now.total_ms + x.prev.total_ms) / n as f64 } else { 0.0 };
+                (x.name, n, avg, x.now.max_ms.max(x.prev.max_ms))
+            })
+            .filter(|x| x.1 > 0)
+            .collect()
+    })
+}
+
+/// Lenta: mais de 8 ms em média (metade de um quadro a 60 Hz) ou um quadro acima de 100 ms.
+pub fn slow(avg_ms: f64, max_ms: f64) -> bool {
+    avg_ms > 8.0 || max_ms > 100.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

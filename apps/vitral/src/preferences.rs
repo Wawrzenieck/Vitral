@@ -121,6 +121,7 @@ pub enum Action {
     NetMonitor,
     TextExpander,
     TextExpanderEdit,
+    RestartPart,
 }
 
 /// Página do Vitral Flow (regras e editor vêm do app, não da lista fixa).
@@ -413,7 +414,8 @@ const PAGES: [Page; 12] = [
             Row(Action::NetMonitor, "Avisar quando a internet cair", "O Windows avisa quando a conexão cai ou volta; sem gastar dados."),
             Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo."),
             Row(Action::TextExpanderEdit, "Editar abreviações", "Abre a lista no Bloco de Notas. Salve e ela vale na hora."),
-            Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros e diagnóstico do vidro."),
+            Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros, partes lentas e diagnóstico do vidro."),
+            Row(Action::RestartPart, "Reiniciar uma parte", "Dock, barra, vidro, busca ou celular, sem fechar o resto."),
             Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
             Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
             Row(Action::RestoreSettings, "Configurações anteriores", "Volta para a cópia automática de um dia anterior (o Vitral guarda 7)."),

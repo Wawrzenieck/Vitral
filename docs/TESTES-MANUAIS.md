@@ -321,3 +321,7 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. No celular, aba Texto › "Abrir no navegador do PC" com um endereço: abre no PC e a ilha avisa.
 4. "Pegar do PC": o PC pergunta se pode. Sim vale 10 minutos; Não, o celular mostra que não foi permitido.
 5. Mande uma foto: vai para Imagens › Vitral (celular). Um vídeo grande mostra o progresso na ilha.
+
+## Central de saúde (extras)
+1. Use o PC uns minutos e abra Configurações › Geral › Central de saúde: aparece "Tempo de desenho por parte" com ilha, dock e barra.
+2. Configurações › Geral › Reiniciar uma parte › Dock: o dock some e volta em 1 s; a ilha e a barra continuam.

@@ -78,7 +78,7 @@ links do celular abertos no navegador do PC, fotos e vídeos vão para Imagens �
 
 ## 15. Central de saúde
 ✅ pronto (Configurações › Geral › Central de saúde): RAM e CPU, estimativas por parte (marcadas como estimativa), GPU do vidro, histórico de 24 h com aviso de memória subindo, tempos de abertura, erros do registro, captura do vidro, modo de segurança, voltar às configurações de um dia anterior (7 cópias automáticas).
-⏳ módulos lentos e reiniciar um módulo sozinho.
+✅ partes lentas (tempo de desenho de ilha, dock, barra, busca e Alt+Tab, com aviso "lenta") e reiniciar uma parte sozinha (Configurações › Geral › Reiniciar uma parte: dock, barra, vidro, busca ou celular).
 
 ## 3. Pequenos recursos
 | Função | Estado |
