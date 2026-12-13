@@ -135,6 +135,10 @@ fn list_window() -> Option<HWND> {
     }
 }
 
+/// O usuário está digitando o nome de um ícone (renomear do Explorer aberto)?
+pub fn renaming() -> bool {
+    list_window().is_some_and(|l| unsafe { FindWindowExW(Some(l), None, w!("Edit"), None).is_ok_and(|e| !e.is_invalid() && IsWindowVisible(e).as_bool()) })
+}
 /// Retângulo da tela (coordenadas de tela) nas coordenadas em que o Explorer posiciona os ícones.
 pub fn to_icon_space(r: RECT) -> RECT {
     let Some(h) = list_window() else { return r };

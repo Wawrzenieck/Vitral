@@ -47,7 +47,10 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 - ✅ Esconder/mostrar ícones: busca "esconder ícones" e clique duplo num espaço vazio (desligado por padrão; liga em Configurações).
 - ✅ Guardar arranjo: automático a cada 5 min, um por combinação de monitores; "guardar ícones" na busca.
 - ✅ Voltar ao reconectar monitor: 4 s depois da troca, devolve o arranjo daquela combinação.
-- ⏳ Regras para arquivos novos (ex.: todo .pdf novo vai para o grupo Documentos), área temporária (limpa sozinha), grupos virtuais (grupo de atalhos que não são arquivos da área de trabalho), arrastar para redimensionar/mover um grupo.
+- ✅ Regras para arquivos novos: um arquivo novo vai para o grupo do tipo dele (.pdf → Documentos). Desligado por padrão (Configurações › Área de trabalho ou `regras` na busca). Espera você terminar de digitar o nome.
+- ✅ Área temporária: `área temporária` na busca cria a pasta "Temporário (Vitral)" na área de trabalho; o que fica lá mais de 7 dias vai para a Lixeira (dá para recuperar).
+- ✅ Grupos virtuais: `grupo virtual Trabalho` na busca. Painel de atalhos no fundo da tela (não some com Windows + D); arraste arquivos, pastas ou programas para dentro; botão direito tira ou apaga.
+- ✅ Mover e mudar o tamanho dos grupos: `editar grupos` na busca; os ícones de dentro vão junto; Esc termina.
 ⚠️ Mexer na posição dos ícones do Explorer sem injetar DLL só é possível pela interface `IFolderView` da área de trabalho (pública). Vou usá-la; os grupos ficam em janelas nossas atrás dos ícones.
 
 ## 11. Múltiplos monitores

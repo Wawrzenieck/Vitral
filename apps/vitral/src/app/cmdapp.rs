@@ -40,6 +40,42 @@ fn usable(h: HWND) -> bool {
 }
 
 impl App {
+    /// Abre (e cria, na primeira vez) a pasta temporária da área de trabalho.
+    pub(super) fn desk_temp(&mut self) {
+        let mut dir = self.settings.get("pasta_temporaria").unwrap_or_default().to_string();
+        if dir.is_empty() || !std::path::Path::new(&dir).is_dir() {
+            let name = format!("{} (Vitral)", tr("Temporário"));
+            match crate::deskgroups::ensure_temp(&name) {
+                Some(p) => {
+                    dir = p.to_string_lossy().into_owned();
+                    self.settings.set("pasta_temporaria", &dir);
+                    self.save_settings();
+                }
+                None => {
+                    self.cmd_popup(tr("Não deu para criar a pasta").into_owned(), String::new());
+                    return;
+                }
+            }
+        }
+        crate::apps::launch(&dir);
+        let days = self.settings.get("temporaria_dias").and_then(|d| d.parse().ok()).unwrap_or(7u64);
+        self.cmd_popup(tr("Área temporária").into_owned(), format!("{} {days} {}", tr("O que ficar lá mais de"), tr("dias vai para a Lixeira")));
+    }
+
+    /// Liga ou desliga "arquivo novo vai para o grupo do tipo dele".
+    pub(super) fn desk_rules_toggle(&mut self) {
+        let on = !self.settings.get_bool("regras_novos_arquivos", false);
+        self.settings.set_bool("regras_novos_arquivos", on);
+        self.save_settings();
+        self.apply_window_keys();
+        let (a, b) = if on {
+            (tr("Regras ligadas"), tr("Arquivos novos na área de trabalho vão para o grupo do tipo deles"))
+        } else {
+            (tr("Regras desligadas"), tr("Arquivos novos ficam onde o Windows puser"))
+        };
+        self.cmd_popup(a.into_owned(), b.into_owned());
+        self.sync_preferences();
+    }
     /// Abre o recorte do Windows; a imagem cai no histórico da busca.
     fn start_snip(&mut self) {
         if let Some(d) = &mut self.search {
@@ -405,6 +441,18 @@ impl App {
                 if !crate::deskicons::set_icons_visible(show) {
                     self.cmd_popup(tr("Não achei os ícones da área de trabalho.").into_owned(), String::new());
                 }
+            }
+            Cmd::DeskEditGroups => {
+                if !crate::deskgroups::edit_groups() {
+                    self.cmd_popup(tr("Ainda não há grupos").into_owned(), tr("Organize antes: \"organizar área de trabalho\" na busca").into_owned());
+                }
+            }
+            Cmd::DeskTemp => self.desk_temp(),
+            Cmd::DeskRules => self.desk_rules_toggle(),
+            Cmd::VGroupNew(title) => {
+                let title = if title.is_empty() { tr("Grupo").into_owned() } else { title };
+                crate::vgroups::create(&title);
+                self.cmd_popup(tr("Grupo virtual criado").into_owned(), tr("Arraste arquivos, pastas ou programas para dentro").into_owned());
             }
             Cmd::Qr(text) => {
                 if !crate::qrwin::show(self.hwnd, &text) {

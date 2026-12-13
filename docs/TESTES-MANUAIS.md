@@ -332,3 +332,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Faça um print (busca `print`) e depois busca `anotar`. Teste: seta, caixa, marca-texto, desfocar, tarja e número; Ctrl+Z desfaz; "Copiar" e cole no Paint/WhatsApp; "Salvar" (vai para Imagens › Vitral).
 4. No editor, aperte e segure "Arrastar" e solte num chat ou numa pasta: chega um PNG.
 5. `fixar print`: com Ctrl apertado, arraste a imagem para uma pasta. Aperte E na imagem fixada: abre o editor.
+
+## Área de trabalho (extras)
+(Precisa dos ícones à mostra: `mostrar ícones` na busca.)
+1. `organizar área de trabalho` e depois `editar grupos`: arraste um grupo e puxe uma borda. Os ícones de dentro foram junto? Esc termina e o vidro volta no lugar novo.
+2. `regras` (liga). Salve um PDF qualquer na área de trabalho: em ~2 s ele vai para o grupo Documentos. Crie um "Novo documento de texto" e demore para digitar o nome: ele só mexe depois que você terminar.
+3. `área temporária`: abre a pasta "Temporário (Vitral)" na área de trabalho.
+4. `grupo virtual Trabalho`: aparece um painel. Arraste 2 programas do Menu Iniciar ou do Explorer para dentro. Clique abre. Windows + D: o painel continua. Botão direito › Apagar este grupo.

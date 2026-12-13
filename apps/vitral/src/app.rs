@@ -131,6 +131,8 @@ fn tweak_label(settings: &Settings, key: &str, steps: &[f32], labels: &[&'static
 
 /// Depois de um monitor sair ou voltar: devolve o arranjo dos ícones.
 const TIMER_DESK_RESTORE: usize = 51;
+/// Arquivo novo na área de trabalho: espera o Explorer pôr o ícone antes de mover.
+const TIMER_DESK_NEW: usize = 52;
 /// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
 const CAPTURE_MIN_GAP: Duration = Duration::from_millis(250);
 const TIMER_GAME_OVERLAY: usize = 12;
@@ -1312,6 +1314,9 @@ impl App {
             }
             if !self.safe_mode {
                 crate::stickies::restore();
+                crate::vgroups::show_all();
+                let days = self.settings.get("temporaria_dias").and_then(|d| d.parse().ok()).unwrap_or(7u64);
+                crate::deskgroups::maybe_clean(&self.settings.get("pasta_temporaria").unwrap_or_default(), days);
             }
             let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
             crate::health::daily_backup(&dir, &format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay));
@@ -2251,6 +2256,11 @@ impl App {
             crate::expander::start();
         } else {
             crate::expander::stop();
+        }
+        if self.settings.get_bool("regras_novos_arquivos", false) && !self.safe_mode {
+            crate::deskgroups::start_rules(h);
+        } else {
+            crate::deskgroups::stop_rules();
         }
         if self.settings.get_bool("monitor_internet", false) {
             crate::netmon::start(h);
@@ -3608,6 +3618,10 @@ impl App {
             (Action::DeskOrganize, "Organizar"),
             (Action::DeskDoubleClick, state(flag("icones_clique_duplo", false))),
             (Action::DeskMonitors, state(flag("icones_voltar_monitores", true))),
+            (Action::DeskRules, state(flag("regras_novos_arquivos", false))),
+            (Action::DeskTemp, "Abrir".into()),
+            (Action::DeskEditGroups, "Editar".into()),
+            (Action::DeskVirtual, "Criar".into()),
             (Action::AgentBoard, "Ver sessões"),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
@@ -4243,6 +4257,27 @@ impl App {
                 self.apply_window_keys();
             }
             DeskMonitors => self.toggle_preference("icones_voltar_monitores", true),
+            DeskRules => {
+                self.desk_rules_toggle();
+                return;
+            }
+            DeskTemp => {
+                self.desk_temp();
+                return;
+            }
+            DeskEditGroups => {
+                if !crate::deskgroups::edit_groups() {
+                    use vitral_core::i18n::tr;
+                    self.cmd_popup(tr("Ainda não há grupos").into_owned(), tr("Organize antes: \"organizar área de trabalho\" na busca").into_owned());
+                }
+                return;
+            }
+            DeskVirtual => {
+                use vitral_core::i18n::tr;
+                crate::vgroups::create(&tr("Grupo"));
+                self.cmd_popup(tr("Grupo virtual criado").into_owned(), tr("Arraste arquivos, pastas ou programas para dentro").into_owned());
+                return;
+            }
             RestartPart => {
                 if let Some(which) = self.ask_part_to_restart() {
                     self.restart_part(which);
@@ -4951,6 +4986,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if a.settings.get_bool("icones_voltar_monitores", true) && a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
                             crate::deskicons::save_layout();
                         }
+                        let days = a.settings.get("temporaria_dias").and_then(|d| d.parse().ok()).unwrap_or(7u64);
+                        crate::deskgroups::maybe_clean(&a.settings.get("pasta_temporaria").unwrap_or_default(), days);
+                    }
+                    TIMER_DESK_NEW => {
+                        let _ = KillTimer(Some(hwnd), TIMER_DESK_NEW);
+                        if crate::deskgroups::place_new().is_none() {
+                            // Ainda digitando o nome: tenta de novo daqui a pouco.
+                            let _ = SetTimer(Some(hwnd), TIMER_DESK_NEW, 2000, None);
+                        }
                     }
                     TIMER_DESK_RESTORE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DESK_RESTORE);
@@ -5282,6 +5326,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            m if m == crate::deskgroups::WM_APP_DESK_NEW => {
+                let _ = SetTimer(Some(hwnd), TIMER_DESK_NEW, 1500, None);
+                LRESULT(0)
+            }
             m if m == crate::netmon::WM_APP_NET => {
                 let text = vitral_core::i18n::tr(crate::netmon::describe(wp.0 as i32)).into_owned();
                 let extra = if lp.0 == 1 { vitral_core::i18n::tr("Conexão tarifada (dados móveis)").into_owned() } else { String::new() };
@@ -5387,6 +5435,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 crate::stickies::close_all();
                 crate::reading::stop();
                 crate::recorder::shutdown();
+                crate::deskgroups::stop_rules();
+                if crate::deskgroups::editing() {
+                    crate::deskgroups::finish_edit();
+                }
+                crate::vgroups::hide_all();
                 crate::expander::stop();
                 PostQuitMessage(0);
                 LRESULT(0)

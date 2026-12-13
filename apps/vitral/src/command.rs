@@ -84,6 +84,14 @@ pub enum Cmd {
     DeskRestore,
     /// Mostrar (true), esconder (false) ou alternar (None) os ícones.
     DeskIcons(Option<bool>),
+    /// Mover ou mudar o tamanho dos grupos de vidro (os ícones vão junto).
+    DeskEditGroups,
+    /// Pasta temporária na área de trabalho que se limpa sozinha.
+    DeskTemp,
+    /// Liga ou desliga: arquivo novo vai para o grupo do tipo dele.
+    DeskRules,
+    /// Grupo virtual novo (painel de atalhos), com o título.
+    VGroupNew(String),
 }
 
 /// Resultado de um comando: algo para executar ou um texto pronto para copiar.
@@ -322,7 +330,18 @@ const PIN: &[&str] = &["fixar print", "fixar imagem", "fixar captura", "pin", "f
 fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
     let starts = |ws: &[&str]| ws.iter().any(|w| low == *w || low.starts_with(&format!("{w} ")));
     let mut v = Vec::new();
-    if starts(&["favoritar", "favorite", "favorito", "favoritar pasta"]) {
+    if starts(&["editar grupos", "mover grupos", "redimensionar grupos", "edit groups", "move groups", "editar grupo", "modifier les groupes", "modifica gruppi"]) {
+        v.push(run(Cmd::DeskEditGroups, tr("Mover ou mudar o tamanho dos grupos").into_owned(), "Os ícones de dentro vão junto; Esc termina"));
+    } else if starts(&["area temporaria", "pasta temporaria", "temporario", "temp folder", "temporary area", "carpeta temporal", "dossier temporaire", "cartella temporanea"]) {
+        v.push(run(Cmd::DeskTemp, tr("Abrir a área temporária").into_owned(), "Pasta na área de trabalho; o que ficar lá mais de 7 dias vai para a Lixeira"));
+    } else if starts(&["regras de arquivos", "regras area de trabalho", "regras", "arquivos novos nos grupos", "desktop rules", "file rules"]) {
+        v.push(run(Cmd::DeskRules, tr("Arquivos novos vão para o grupo do tipo deles").into_owned(), "Liga ou desliga (a área de trabalho precisa estar organizada em grupos)"));
+    } else if starts(&["grupo virtual", "novo grupo", "virtual group", "new group", "grupo de atalhos", "groupe virtuel", "gruppo virtuale"]) {
+        let words = ["grupo virtual", "novo grupo", "virtual group", "new group", "grupo de atalhos", "groupe virtuel", "gruppo virtuale"];
+        let title = words.iter().find(|w| low.starts_with(*w)).map(|w| raw_rest_after(raw_rest, w)).unwrap_or_default();
+        let shown = if title.is_empty() { tr("Grupo").into_owned() } else { title.clone() };
+        v.push(run(Cmd::VGroupNew(title), format!("{}: {shown}", tr("Criar grupo virtual")), "Painel de atalhos na área de trabalho: arraste arquivos, pastas ou programas para dentro"));
+    } else if starts(&["favoritar", "favorite", "favorito", "favoritar pasta"]) {
         v.push(run(Cmd::FavToggle, tr("Favoritar a pasta aberta no Explorer").into_owned(), "De novo tira dos favoritos"));
     } else if starts(&["fav", "favoritas", "favoritos", "pastas favoritas", "favorites", "favoris", "preferiti"]) {
         let want = low.split_once(' ').map(|(_, r)| r).unwrap_or("");
@@ -861,6 +880,10 @@ mod tests {
         assert_eq!(cmds("print 5"), vec![Cmd::Snip(5)]);
         assert_eq!(cmds("ocr"), vec![Cmd::Ocr(None)]);
         assert_eq!(cmds("fixar print"), vec![Cmd::PinImage(None)]);
+        assert_eq!(cmds("editar grupos"), vec![Cmd::DeskEditGroups]);
+        assert_eq!(cmds("área temporária"), vec![Cmd::DeskTemp]);
+        assert_eq!(cmds("grupo virtual Trabalho"), vec![Cmd::VGroupNew("Trabalho".into())]);
+        assert_eq!(cmds("grupo virtual"), vec![Cmd::VGroupNew(String::new())]);
         assert_eq!(cmds("gravar tela"), vec![Cmd::Record(false), Cmd::Record(true)]);
         assert_eq!(cmds("gif"), vec![Cmd::Record(true), Cmd::Record(false)]);
         assert_eq!(cmds("parar gravação"), vec![Cmd::RecordStop]);

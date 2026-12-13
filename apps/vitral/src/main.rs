@@ -7,6 +7,8 @@
 
 mod activity;
 mod annotate;
+mod deskgroups;
+mod vgroups;
 mod dragout;
 mod recorder;
 mod command;
