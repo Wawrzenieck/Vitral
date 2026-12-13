@@ -7,6 +7,8 @@ use vitral_core::i18n::tr;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Brightness(u8),
+    /// Brilho de um monitor só (1, 2, …), em %.
+    BrightnessOn(usize, u8),
     Volume(u8),
     Mute,
     Timer(u32),
@@ -38,6 +40,10 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Papel de parede só no monitor N (abre a escolha da imagem).
+    WallOn(usize),
+    /// Papel de parede panorâmico (uma imagem por todos os monitores).
+    WallSpan,
     /// Área de trabalho: organizar os ícones por tipo.
     DeskOrganize,
     /// Guardar / voltar o arranjo dos ícones (desta combinação de monitores).
@@ -138,7 +144,13 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
     }
 
     if is(first, BRIGHT) {
-        if let Some(p) = n.filter(|p| *p <= 100) {
+        // "brilho 2 70" ou "brilho monitor 2 70": só aquele monitor.
+        let nums: Vec<u32> = rest.iter().filter_map(|w| number(w)).collect();
+        if let [m, p] = nums[..] {
+            if (1..=8).contains(&m) && p <= 100 {
+                out.push(run(Cmd::BrightnessOn(m as usize, p as u8), format!("{} {p}% · {} {m}", tr("Brilho"), tr("Monitor")), "Só este monitor"));
+            }
+        } else if let Some(p) = n.filter(|p| *p <= 100) {
             out.push(run(Cmd::Brightness(p as u8), format!("{} {p}%", tr("Brilho")), "Tela do notebook e monitores compatíveis"));
         }
     } else if is(first, VOLUME) {
@@ -218,6 +230,8 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         if s == 0 {
             out.push(run(Cmd::Snip(3), format!("{} 3 s", tr("Recortar a tela daqui a")), "Dá tempo de abrir um menu"));
         }
+    } else if let Some(c) = wall(&low) {
+        out.extend(c);
     } else if let Some(c) = desk(&low) {
         out.extend(c);
     } else if is(first, PATHS) && rest.is_empty() {
@@ -239,6 +253,30 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
 const SNIP: &[&str] = &["print", "captura", "capturar", "recorte", "screenshot", "snip", "captura de tela"];
 const OCR: &[&str] = &["ocr", "ler texto", "texto do print", "texto da imagem", "extrair texto"];
 const PIN: &[&str] = &["fixar print", "fixar imagem", "fixar captura", "pin", "flutuar"];
+
+/// "papel de parede panoramico", "papel de parede monitor 2".
+fn wall(low: &str) -> Option<Vec<Out>> {
+    if !["papel de parede", "wallpaper", "fondo de pantalla", "fond d'ecran", "sfondo"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let mut v = Vec::new();
+    let span = ["panoram", "span", "todos", "all", "tous", "tutti"].iter().any(|w| low.contains(w));
+    if span {
+        v.push(run(Cmd::WallSpan, tr("Papel de parede panorâmico").into_owned(), "Uma imagem atravessando todos os monitores"));
+    }
+    let nums: Vec<u32> = low.split_whitespace().filter_map(number).collect();
+    match nums.first() {
+        Some(&m) if (1..=8).contains(&m) => v.push(run(Cmd::WallOn(m as usize), format!("{} · {} {m}", tr("Papel de parede"), tr("Monitor")), "Escolha a imagem só para este monitor")),
+        _ if !span => {
+            v.push(run(Cmd::WallSpan, tr("Papel de parede panorâmico").into_owned(), "Uma imagem atravessando todos os monitores"));
+            for m in 1..=crate::sys::monitors().len().clamp(1, 4) {
+                v.push(run(Cmd::WallOn(m), format!("{} · {} {m}", tr("Papel de parede"), tr("Monitor")), "Escolha a imagem só para este monitor"));
+            }
+        }
+        _ => {}
+    }
+    Some(v)
+}
 
 /// Comandos da área de trabalho ("organizar area de trabalho", "esconder icones"...).
 fn desk(low: &str) -> Option<Vec<Out>> {
@@ -622,6 +660,8 @@ mod tests {
     #[test]
     fn commands_from_the_list() {
         assert_eq!(cmds("brilho 40"), vec![Cmd::Brightness(40)]);
+        assert_eq!(cmds("brilho 2 70"), vec![Cmd::BrightnessOn(2, 70)]);
+        assert_eq!(cmds("brilho monitor 3 10"), vec![Cmd::BrightnessOn(3, 10)]);
         assert_eq!(cmds("Volume 25%"), vec![Cmd::Volume(25)]);
         assert_eq!(cmds("timer 15"), vec![Cmd::Timer(15)]);
         assert_eq!(cmds("foco 50"), vec![Cmd::Focus(50)]);
@@ -669,6 +709,8 @@ mod tests {
         assert_eq!(cmds("ocr"), vec![Cmd::Ocr(None)]);
         assert_eq!(cmds("fixar print"), vec![Cmd::PinImage(None)]);
         assert_eq!(cmds("organizar area de trabalho"), vec![Cmd::DeskOrganize]);
+        assert_eq!(cmds("papel de parede panoramico"), vec![Cmd::WallSpan]);
+        assert_eq!(cmds("papel de parede monitor 2"), vec![Cmd::WallOn(2)]);
         assert_eq!(cmds("esconder ícones"), vec![Cmd::DeskIcons(Some(false))]);
         assert_eq!(cmds("area de trabalho").len(), 4);
         assert!(parse("spotify", Some(clip)).is_empty());

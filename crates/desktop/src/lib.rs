@@ -202,6 +202,31 @@ fn windows_wallpaper() -> (Option<PathBuf>, [f32; 3]) {
     (path, [(c & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, ((c >> 16) & 0xFF) as f32 / 255.0])
 }
 
+/// Imagem de cada monitor (quando o Windows tem uma por monitor) e se está em modo panorâmico.
+/// Pela interface pública `IDesktopWallpaper`; sem ela, fica a imagem única de antes.
+fn windows_layout() -> (Vec<(windows::Win32::Foundation::RECT, PathBuf)>, bool) {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper};
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(w) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) else { return (out, false) };
+        let span = w.GetPosition().is_ok_and(|p| p == DWPOS_SPAN);
+        let n = w.GetMonitorDevicePathCount().unwrap_or(0);
+        for i in 0..n {
+            let Ok(id) = w.GetMonitorDevicePathAt(i) else { continue };
+            let s = windows_core::HSTRING::from_wide(id.as_wide());
+            CoTaskMemFree(Some(id.0 as *const _));
+            let (Ok(rect), Ok(file)) = (w.GetMonitorRECT(&s), w.GetWallpaper(&s)) else { continue };
+            let path = PathBuf::from(file.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(file.0 as *const _));
+            if path.is_file() {
+                out.push((rect, path));
+            }
+        }
+        (out, span)
+    }
+}
+
 /// Tamanho do buffer de cada monitor. Aurora sem widgets: metade (a imagem é suave). Vídeo:
 /// no máximo o pedaço do vídeo que aparece (ampliar antes só gastaria memória). Com widgets o
 /// monitor principal fica na resolução inteira, para o texto sair nítido.
@@ -258,8 +283,11 @@ fn run(shared: Arc<Shared>) {
     let mut screens: Vec<scene::Screen> = Vec::new();
     let mut parent: Option<HWND> = None;
     let mut origin = (0, 0);
+    // Tamanho de todos os monitores juntos (papel de parede panorâmico).
+    let mut virtual_size = (0, 0);
     let mut video: Option<video::Video> = None;
     let mut wallpaper: (Option<PathBuf>, [f32; 3]) = (None, [0.0; 3]);
+    let mut layout: (Vec<(windows::Win32::Foundation::RECT, PathBuf)>, bool) = (Vec::new(), false);
     let mut covered: Vec<bool> = Vec::new();
     let mut last_cover = Instant::now() - Duration::from_secs(60);
     let mut saver = false;
@@ -303,6 +331,7 @@ fn run(shared: Arc<Shared>) {
             }
             if config.mode == Mode::Windows {
                 wallpaper = windows_wallpaper();
+                layout = windows_layout();
             }
             for s in &mut screens {
                 s.forget_image();
@@ -312,6 +341,11 @@ fn run(shared: Arc<Shared>) {
         if let Some(i) = inbox.info {
             info = i;
         }
+        if inbox.rebuild && config.mode == Mode::Windows {
+            // O papel de parede do Windows pode ter mudado (por monitor ou panorâmico).
+            wallpaper = windows_wallpaper();
+            layout = windows_layout();
+        }
         need_build |= inbox.rebuild || screens.iter().any(|s| !s.alive());
         if need_build && retry_at.is_none_or(|t| now >= t) {
             screens.clear();
@@ -320,6 +354,7 @@ fn run(shared: Arc<Shared>) {
                 Some(p) => {
                     let mons = scene::monitors();
                     origin = (mons.iter().map(|m| m.0.left).min().unwrap_or(0), mons.iter().map(|m| m.0.top).min().unwrap_or(0));
+                    virtual_size = (mons.iter().map(|m| m.0.right).max().unwrap_or(0) - origin.0, mons.iter().map(|m| m.0.bottom).max().unwrap_or(0) - origin.1);
                     let video_size = video.as_ref().and_then(|v| v.size());
                     for (rect, primary, hmon) in mons {
                         let full = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
@@ -416,7 +451,12 @@ fn run(shared: Arc<Shared>) {
                         v.draw(&back, s.w, s.h);
                     }
                 }
-                (Mode::Windows, _) => s.image(&gfx, wallpaper.0.as_deref(), wallpaper.1),
+                (Mode::Windows, _) => {
+                    // Panorâmico: a imagem cobre todos os monitores juntos e cada um mostra o seu pedaço.
+                    let span = layout.1.then(|| (origin, virtual_size));
+                    let own = if layout.1 { None } else { layout.0.iter().find(|(r, _)| *r == s.rect).map(|(_, p)| p.as_path()) };
+                    s.image(&gfx, own.or(wallpaper.0.as_deref()), wallpaper.1, span)
+                }
                 // Aurora, ou vídeo que não abriu: as ondas no lugar.
                 _ => s.aurora(&gfx, origin, if aurora_live { time } else { 0.0 }),
             }

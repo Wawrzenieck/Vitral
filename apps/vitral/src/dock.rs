@@ -625,7 +625,7 @@ impl Dock {
     }
 
     /// Muda o monitor "de casa" do dock.
-    fn set_home(&mut self, mon: HMONITOR) {
+    pub fn set_home(&mut self, mon: HMONITOR) {
         if mon == self.home && !self.visiting {
             return;
         }
@@ -2735,6 +2735,8 @@ impl Dock {
                 if let Some(h) = sys::monitors().get(c - C_MON).copied() {
                     log::info!("dock: monitor {}", c - C_MON + 1);
                     settings.set("dock_monitor", &(c - C_MON + 1).to_string());
+                    // Lembra também para esta combinação de monitores.
+                    settings.set(&format!("dock_monitor@{}", crate::deskicons::monitors_key()), &(c - C_MON + 1).to_string());
                     let _ = settings.save();
                     self.set_home(h);
                 }

@@ -63,6 +63,24 @@ impl App {
                 self.set_visible_state();
                 self.dirty = true;
             }
+            Cmd::BrightnessOn(m, p) => {
+                if let Some(h) = crate::sys::monitors().get(m - 1).copied() {
+                    let hm = h.0 as isize;
+                    // Monitores externos pelo DDC/CI; se não responder, é a tela do notebook.
+                    std::thread::spawn(move || {
+                        let h = windows::Win32::Graphics::Gdi::HMONITOR(hm as *mut _);
+                        if !vitral_system::brightness::ddc_set(h, p as u32) {
+                            let _ = vitral_system::brightness::set_internal(p as u32);
+                        }
+                    });
+                    self.island.show_popup(Popup::Brightness { level: p as f32 / 100.0 }, Instant::now());
+                    self.raise();
+                    self.set_visible_state();
+                    self.dirty = true;
+                } else {
+                    self.cmd_popup(format!("{} {m}?", tr("Monitor")), String::new());
+                }
+            }
             Cmd::Volume(p) => {
                 if let Some(v) = &self.volume {
                     v.set_mute(false);
@@ -239,6 +257,32 @@ impl App {
                 Some(p) if crate::pinwin::show(&p) => {}
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
+            Cmd::WallOn(m) => {
+                if let Some(path) = crate::wallpapers::choose_image(self.hwnd, "Imagem para este monitor") {
+                    match crate::wallpapers::set_on_monitor(m, &path) {
+                        Ok(()) => {
+                            log::info!("papel de parede: monitor {m} trocado");
+                            if let Some(d) = &self.desktop {
+                                d.rebuild();
+                            }
+                        }
+                        Err(e) => self.cmd_popup(tr("Papel de parede").into_owned(), tr(e).into_owned()),
+                    }
+                }
+            }
+            Cmd::WallSpan => {
+                if let Some(path) = crate::wallpapers::choose_image(self.hwnd, "Imagem panorâmica") {
+                    match crate::wallpapers::set_span(&path) {
+                        Ok(()) => {
+                            log::info!("papel de parede: panorâmico");
+                            if let Some(d) = &self.desktop {
+                                d.rebuild();
+                            }
+                        }
+                        Err(e) => self.cmd_popup(tr("Papel de parede").into_owned(), tr(e).into_owned()),
+                    }
+                }
+            }
             Cmd::DeskOrganize => match crate::deskicons::organize() {
                 Ok((n, groups)) => {
                     log::info!("área de trabalho: {n} ícone(s) organizados em {} grupo(s)", groups.len());

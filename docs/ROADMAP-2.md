@@ -55,9 +55,11 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 |---|---|
 | Mandar janela para outro monitor | ✅ (`monitor 2` na busca) |
 | Restaurar janelas ao reconectar | 🟡 o Flow já restaura layouts salvos |
-| Dock por monitor, ilha nos monitores escolhidos, ajustes por tela | ⏳ |
-| Brilho por monitor | ⏳ (DDC/CI para monitores externos) |
-| Papel de parede independente ou panorâmico, perfis por combinação de telas, seguir o cursor | ⏳ |
+| Ilha no monitor escolhido ou **seguindo o mouse** (menu da ilha › Monitor) | ✅ |
+| Lembrar ilha e dock por combinação de monitores (volta sozinho ao reconectar) | ✅ |
+| Um dock em cada monitor ao mesmo tempo | ⏳ (cada dock a mais gasta ~3–5 MB: vai ser opcional) |
+| Brilho por monitor | ✅ busca `brilho 2 70` (DDC/CI nos externos, tela do notebook direto) |
+| Papel de parede por monitor ou panorâmico | ✅ busca `papel de parede monitor 2` / `papel de parede panoramico` (pelo próprio Windows: 0 MB) |
 
 ## 12. Vitral Command
 ✅ pronto: brilho, volume, mudo, timer, foco, tema, cor, monitor, traduzir, converter, topo, transparência, acordado, desligar/suspender em, QR, relógios mundiais, proporções e as ferramentas de texto do item 9. Projetos (ex.: "artcraft") abrem pela busca de projetos que já existia.

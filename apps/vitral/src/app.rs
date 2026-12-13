@@ -144,6 +144,8 @@ const CMD_SHAPE_NOTCH: usize = 123;
 const CMD_SIZE_BASE: usize = 130;
 const CMD_MON_PRIMARY: usize = 140;
 const CMD_MON_BASE: usize = 141;
+/// A ilha vai para o monitor onde o mouse está.
+const CMD_MON_FOLLOW: usize = 149;
 
 /// Tamanhos da ilha (nome no menu, fator, valor salvo).
 const SIZES: [(&str, f32, &str); 3] = [("Pequena", 0.88, "pequena"), ("Normal", 1.0, "normal"), ("Grande", 1.14, "grande")];
@@ -2714,6 +2716,40 @@ impl App {
     }
 
     /// Leva a ilha para outro monitor (a parte gráfica é refeita lá).
+    /// Ilha no monitor onde o mouse está (verificado a cada 2 s, sem gancho de mouse).
+    fn follow_mouse(&mut self) {
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        let h = unsafe { windows::Win32::Graphics::Gdi::MonitorFromPoint(pt, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+        if h != self.hmon && !h.is_invalid() {
+            self.move_to_monitor(h);
+        }
+    }
+
+    /// Depois de um monitor sair ou voltar: põe a ilha e o dock onde estavam nesta combinação de telas.
+    fn apply_screen_profile(&mut self) {
+        let key = crate::deskicons::monitors_key();
+        let all = sys::monitors();
+        let pick = |v: Option<&str>| v.and_then(|v| v.parse::<usize>().ok()).and_then(|i| all.get(i.wrapping_sub(1)).copied());
+        if self.settings.get("monitor") != Some("mouse") {
+            match self.settings.get(&format!("monitor@{key}")) {
+                Some("principal") => self.move_to_monitor(sys::primary_monitor()),
+                v => {
+                    if let Some(h) = pick(v) {
+                        self.move_to_monitor(h);
+                    }
+                }
+            }
+        }
+        if let Some(h) = pick(self.settings.get(&format!("dock_monitor@{key}"))) {
+            if let Some(d) = &mut self.dock {
+                d.set_home(h);
+            }
+        }
+    }
+
     fn move_to_monitor(&mut self, hmon: HMONITOR) {
         if hmon == self.hmon {
             return;
@@ -3195,7 +3231,9 @@ impl App {
             if all.len() > 1 {
                 if let Ok(mons) = CreatePopupMenu() {
                     let saved = self.settings.get("monitor").and_then(|v| v.parse::<usize>().ok());
-                    let _ = AppendMenuW(mons, check(saved.is_none()), CMD_MON_PRIMARY, &crate::text::tw("Monitor principal"));
+                    let follow = self.settings.get("monitor") == Some("mouse");
+                    let _ = AppendMenuW(mons, check(saved.is_none() && !follow), CMD_MON_PRIMARY, &crate::text::tw("Monitor principal"));
+                    let _ = AppendMenuW(mons, check(follow), CMD_MON_FOLLOW, &crate::text::tw("Seguir o mouse"));
                     for (i, h) in all.iter().enumerate().take(8) {
                         let m = sys::monitor_info(*h).rcMonitor;
                         let label = format!("Monitor {} ({}×{})", i + 1, m.right - m.left, m.bottom - m.top);
@@ -3359,8 +3397,14 @@ impl App {
                 self.save_settings();
                 self.apply_scale();
             }
+            CMD_MON_FOLLOW => {
+                self.settings.set("monitor", "mouse");
+                self.save_settings();
+                self.follow_mouse();
+            }
             CMD_MON_PRIMARY => {
                 self.settings.set("monitor", "principal");
+                self.settings.set(&format!("monitor@{}", crate::deskicons::monitors_key()), "principal");
                 self.save_settings();
                 self.move_to_monitor(sys::primary_monitor());
             }
@@ -3368,6 +3412,7 @@ impl App {
                 let i = c - CMD_MON_BASE;
                 if let Some(h) = sys::monitors().get(i).copied() {
                     self.settings.set("monitor", &(i + 1).to_string());
+                    self.settings.set(&format!("monitor@{}", crate::deskicons::monitors_key()), &(i + 1).to_string());
                     self.save_settings();
                     self.move_to_monitor(h);
                 }
@@ -4588,6 +4633,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     TIMER_FULLSCREEN => {
                         a.check_fullscreen();
+                        if a.settings.get("monitor") == Some("mouse") {
+                            a.follow_mouse();
+                        }
                         watchdog::busy(watchdog::Ui::Timers);
                         a.check_locks(false);
                         a.check_event();
@@ -4710,6 +4758,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_DESK_RESTORE => {
                         let _ = KillTimer(Some(hwnd), TIMER_DESK_RESTORE);
+                        a.apply_screen_profile();
                         if a.settings.get_bool("icones_voltar_monitores", true) && crate::deskicons::has_layout() {
                             if let Some(n) = crate::deskicons::restore_layout() {
                                 log::info!("área de trabalho: {n} ícone(s) de volta ao arranjo destes monitores");

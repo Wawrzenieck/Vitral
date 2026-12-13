@@ -13,6 +13,7 @@ mod deskclick;
 mod deskicons;
 mod fences;
 mod health;
+mod wallpapers;
 mod msgprof;
 mod pinwin;
 mod qrwin;

@@ -279,3 +279,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Digite `esconder icones` e depois `mostrar icones`.
 4. Configurações › Área de trabalho › "Clique duplo esconde os ícones": ligue, dê dois cliques num espaço vazio da área de trabalho (esconde) e de novo (mostra). Dois cliques em cima de um ícone continuam abrindo o arquivo.
 5. Com os ícones arrumados do seu jeito, digite `guardar icones`. Desconecte um monitor e conecte de novo: uns 4 s depois, os ícones voltam ao lugar.
+
+## Múltiplos monitores
+1. Busca: `brilho 2 70`. Só o monitor 2 muda (monitores externos precisam aceitar DDC/CI; alguns DisplayLink não aceitam).
+2. Botão direito na ilha › Monitor › "Seguir o mouse". Leve o mouse para outro monitor: em até 2 s a ilha vai junto.
+3. Escolha um monitor para a ilha e outro para o dock. Desconecte e reconecte um monitor: uns 4 s depois, os dois voltam para onde estavam nessa combinação.
+4. Busca: `papel de parede monitor 2` → escolha uma imagem: só o monitor 2 muda.
+5. Busca: `papel de parede panoramico` → escolha uma imagem larga: ela atravessa os três monitores.

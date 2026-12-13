@@ -321,11 +321,14 @@ impl Screen {
     }
 
     /// Modo "papel de parede do Windows": desenha a mesma imagem, cortada para preencher.
-    pub fn image(&mut self, gfx: &Gfx, path: Option<&std::path::Path>, fallback: [f32; 3]) {
+    /// `span`: (canto e tamanho de todos os monitores juntos) no modo panorâmico.
+    pub fn image(&mut self, gfx: &Gfx, path: Option<&std::path::Path>, fallback: [f32; 3], span: Option<((i32, i32), (i32, i32))>) {
         unsafe {
             if self.image.is_none() {
                 if let Some(path) = path {
-                    self.image = load_image(gfx, path, self.w, self.h).map_err(|e| log::warn!("papel de parede: imagem não abriu: {e}")).ok();
+                    // Pedaço deste monitor dentro da imagem panorâmica (em pixels da tela).
+                    let part = span.map(|(o, size)| (self.rect.left - o.0, self.rect.top - o.1, size.0, size.1, self.rect.right - self.rect.left, self.rect.bottom - self.rect.top));
+                    self.image = load_image(gfx, path, self.w, self.h, part).map_err(|e| log::warn!("papel de parede: imagem não abriu: {e}")).ok();
                 }
             }
             gfx.d2d.SetTarget(&self.target);
@@ -449,21 +452,33 @@ pub struct Lines {
     pub music: Option<String>,
 }
 
-fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32) -> windows_core::Result<ID2D1Bitmap1> {
+/// `part`: (x, y, largura total, altura total, largura do monitor, altura do monitor) no panorâmico.
+fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32, part: Option<(i32, i32, i32, i32, i32, i32)>) -> windows_core::Result<ID2D1Bitmap1> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         let (mut iw, mut ih) = (0u32, 0u32);
         frame.GetSize(&mut iw, &mut ih)?;
-        // Escala para cobrir a tela inteira (o excesso fica de fora, centralizado).
-        let k = (w as f32 / iw.max(1) as f32).max(h as f32 / ih.max(1) as f32);
-        let (sw, sh) = (((iw as f32 * k).ceil() as u32).max(w), ((ih as f32 * k).ceil() as u32).max(h));
+        // Escala para cobrir a tela inteira (o excesso fica de fora, centralizado). No panorâmico,
+        // a área coberta é a de todos os monitores, e este monitor pega só o pedaço dele.
+        let (cover_w, cover_h, off) = match part {
+            Some((x, y, tw, th, mw, mh)) if mw > 0 && mh > 0 => {
+                let (kx, ky) = (w as f32 / mw as f32, h as f32 / mh as f32);
+                ((tw as f32 * kx).ceil() as u32, (th as f32 * ky).ceil() as u32, Some(((x as f32 * kx) as u32, (y as f32 * ky) as u32)))
+            }
+            _ => (w, h, None),
+        };
+        let k = (cover_w as f32 / iw.max(1) as f32).max(cover_h as f32 / ih.max(1) as f32);
+        let (sw, sh) = (((iw as f32 * k).ceil() as u32).max(cover_w), ((ih as f32 * k).ceil() as u32).max(cover_h));
         let scaler = wic.CreateBitmapScaler()?;
         scaler.Initialize(&frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
         // Só a parte visível vai para a placa de vídeo.
         let clip = wic.CreateBitmapClipper()?;
-        let rect = WICRect { X: ((sw - w) / 2) as i32, Y: ((sh - h) / 2) as i32, Width: w as i32, Height: h as i32 };
+        let (cx, cy) = ((sw - cover_w) / 2, (sh - cover_h) / 2);
+        let (ox, oy) = off.unwrap_or((0, 0));
+        let (x, y) = ((cx + ox).min(sw - w), (cy + oy).min(sh - h));
+        let rect = WICRect { X: x as i32, Y: y as i32, Width: w as i32, Height: h as i32 };
         clip.Initialize(&scaler, &rect)?;
         let conv = wic.CreateFormatConverter()?;
         conv.Initialize(&clip, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
