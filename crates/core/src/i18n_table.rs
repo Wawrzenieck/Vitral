@@ -978,4 +978,6 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("O Windows não reconheceu esse monitor.", "Windows did not recognize that monitor.", "Windows no reconoció ese monitor.", "Windows 无法识别该显示器。"),
     ("O Windows não aceitou essa imagem.", "Windows did not accept that image.", "Windows no aceptó esa imagen.", "Windows 不接受该图片。"),
     ("O Windows não aceitou o modo panorâmico.", "Windows did not accept panoramic mode.", "Windows no aceptó el modo panorámico.", "Windows 不接受全景模式。"),
+    ("Tema do Vitral:", "Vitral theme:", "Tema de Vitral:", "Vitral 主题："),
+    ("Dock, barra, ilha e painéis", "Dock, bar, island and panels", "Dock, barra, isla y paneles", "程序坞、菜单栏、灵动岛和面板"),
 ];

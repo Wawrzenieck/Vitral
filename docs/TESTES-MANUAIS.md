@@ -286,3 +286,8 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Escolha um monitor para a ilha e outro para o dock. Desconecte e reconecte um monitor: uns 4 s depois, os dois voltam para onde estavam nessa combinação.
 4. Busca: `papel de parede monitor 2` → escolha uma imagem: só o monitor 2 muda.
 5. Busca: `papel de parede panoramico` → escolha uma imagem larga: ela atravessa os três monitores.
+
+## Temas novos
+1. Botão direito na ilha › Tema: aparecem Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal e OLED Black. Clique em cada um e veja dock, barra e ilha mudarem na hora.
+2. Na busca: `tema oled` e Enter.
+3. Configurações › Tema: o botão passa pelos temas novos também.

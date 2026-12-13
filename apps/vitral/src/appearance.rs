@@ -135,6 +135,18 @@ pub fn ensure_theme_example() -> std::path::PathBuf {
 
 const THEME_EXAMPLE: &str = "# Tema do Vitral. Copie este arquivo, mude o nome e os valores.\r\n# Tudo é opcional; o que faltar fica igual ao tema base.\r\n\r\n# base: vidro_liquido, vidro, acrilico, suave ou preto\r\nbase = vidro_liquido\r\n# cor do vidro: #RRGGBB ou R G B\r\ncor = #3A1E2E\r\n# quanto da cor aparece (0 a 1)\r\nopacidade = 0.42\r\n# cantos: soma ao arredondado (pode ser negativo)\r\ncantos = 2\r\n# refração e brilho da borda: 1 = normal\r\nrefracao = 1.1\r\nbrilho = 1.2\r\n# granulado (0 a 0,3) e saturação do fundo (1 = normal)\r\ngranulado = 0.02\r\nsaturacao = 1.3\r\n# cor de destaque (botões, seleção)\r\ndestaque = #FF8A5B\r\n";
 
+/// Temas prontos do Vitral (mesmo formato dos instalados). Salvos na configuração como `pronto:<chave>`.
+pub const PRESETS: [(&str, &str, &str); 8] = [
+    ("cristal", "Crystal Clear", "base = vidro_liquido\ncor = #F4F8FF\nopacidade = 0.10\nrefracao = 1.4\nbrilho = 1.4\ngranulado = 0\nsaturacao = 1.15\ndestaque = #5AA9FF"),
+    ("meia_noite", "Midnight", "base = vidro\ncor = #0B1230\nopacidade = 0.62\nrefracao = 0.9\nbrilho = 0.9\nsaturacao = 1.1\ndestaque = #7C8CFF"),
+    ("grafite", "Graphite", "base = acrilico\ncor = #2A2C30\nopacidade = 0.55\nrefracao = 0.6\nbrilho = 0.7\ngranulado = 0.03\nsaturacao = 0.6\ndestaque = #A0A7B4"),
+    ("geada", "Frost", "base = acrilico\ncor = #DDEBF5\nopacidade = 0.35\nrefracao = 0.8\nbrilho = 1.1\ngranulado = 0.06\nsaturacao = 0.85\ndestaque = #69C3E8"),
+    ("aurora", "Aurora", "base = vidro_liquido\ncor = #1A2C3A\nopacidade = 0.34\nrefracao = 1.2\nbrilho = 1.3\nsaturacao = 1.6\ndestaque = #4BE3B0"),
+    ("obsidiana", "Obsidian", "base = vidro\ncor = #07070A\nopacidade = 0.78\ncantos = 2\nrefracao = 0.7\nbrilho = 1.2\nsaturacao = 0.9\ndestaque = #B48CFF"),
+    ("minimo", "Minimal", "base = suave\ncor = #1C1D20\nopacidade = 0.70\ncantos = -4\nrefracao = 0\nbrilho = 0.4\ngranulado = 0\ndestaque = #E8E8E8"),
+    ("oled", "OLED Black", "base = preto\ncor = #000000\nopacidade = 1\nrefracao = 0\nbrilho = 0.5\ngranulado = 0\ndestaque = #FFFFFF"),
+];
+
 /// Nome do tema em uso (o instalado, ou o nome do tema base).
 pub fn theme_name() -> String {
     CUSTOM.lock().ok().and_then(|c| c.as_ref().map(|t| t.name.clone())).unwrap_or_else(|| theme().label().to_string())
@@ -305,9 +317,13 @@ fn vivid(r: f32, g: f32, b: f32) -> u32 {
 
 /// Lê tema, modo e destaque das configurações (chamar ao abrir e quando mudarem).
 pub fn refresh_look(settings: &Settings) {
-    let custom = settings.get("tema").and_then(|t| t.strip_prefix("pacote:")).and_then(|name| {
-        let text = std::fs::read_to_string(themes_dir().join(format!("{name}.ini"))).ok()?;
-        Some(CustomTheme::parse(name, &text))
+    let tema = settings.get("tema");
+    let preset = tema.and_then(|t| t.strip_prefix("pronto:")).and_then(|k| PRESETS.iter().find(|p| p.0 == k)).map(|p| CustomTheme::parse(p.1, p.2));
+    let custom = preset.or_else(|| {
+        tema.and_then(|t| t.strip_prefix("pacote:")).and_then(|name| {
+            let text = std::fs::read_to_string(themes_dir().join(format!("{name}.ini"))).ok()?;
+            Some(CustomTheme::parse(name, &text))
+        })
     });
     let base = custom.as_ref().and_then(|c| c.base).unwrap_or_else(|| Theme::from_key(settings.get("tema")));
     THEME.store(base as u8, Relaxed);
@@ -435,6 +451,14 @@ pub fn rendered(mut p: GlassParams) -> GlassParams {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn presets_parse_with_a_base() {
+        for p in PRESETS {
+            let t = CustomTheme::parse(p.1, p.2);
+            assert!(t.base.is_some() && t.tint.is_some() && t.accent.is_some(), "{}", p.1);
+        }
+    }
 
     #[test]
     fn custom_theme_reads_values_and_ignores_junk() {

@@ -40,6 +40,8 @@ pub enum Cmd {
     Ocr(Option<std::path::PathBuf>),
     /// Fixa a imagem copiada flutuando na tela (None = a mais recente).
     PinImage(Option<std::path::PathBuf>),
+    /// Tema do Vitral (chave salva em `tema`, ex.: "pronto:oled" ou "vidro").
+    VitralTheme(String),
     /// Papel de parede só no monitor N (abre a escolha da imagem).
     WallOn(usize),
     /// Papel de parede panorâmico (uma imagem por todos os monitores).
@@ -180,6 +182,21 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         } else if rest.is_empty() {
             out.push(run(Cmd::Theme { light: false }, tr("Tema escuro").into_owned(), "Windows e apps"));
             out.push(run(Cmd::Theme { light: true }, tr("Tema claro").into_owned(), "Windows e apps"));
+        }
+        // Temas do Vitral pelo nome ("tema midnight", "tema oled", "tema vidro").
+        let want = rest_text.to_lowercase();
+        if !want.is_empty() {
+            let simple = |s: &str| s.to_lowercase().replace('í', "i").replace('á', "a").replace('ó', "o").replace('é', "e");
+            for p in crate::appearance::PRESETS {
+                if simple(p.1).contains(&simple(&want)) || p.0.contains(&want) {
+                    out.push(run(Cmd::VitralTheme(format!("pronto:{}", p.0)), format!("{} {}", tr("Tema do Vitral:"), p.1), "Dock, barra, ilha e painéis"));
+                }
+            }
+            for b in crate::appearance::Theme::ALL {
+                if simple(&tr(b.label())).contains(&simple(&want)) || b.key().contains(&want) {
+                    out.push(run(Cmd::VitralTheme(b.key().to_string()), format!("{} {}", tr("Tema do Vitral:"), tr(b.label())), "Dock, barra, ilha e painéis"));
+                }
+            }
         }
     } else if is(first, CONVERT) {
         out.push(run(Cmd::Convert, tr("Converter os arquivos selecionados").into_owned(), "Selecione no Explorer antes de abrir a busca"));
@@ -666,6 +683,8 @@ mod tests {
         assert_eq!(cmds("timer 15"), vec![Cmd::Timer(15)]);
         assert_eq!(cmds("foco 50"), vec![Cmd::Focus(50)]);
         assert_eq!(cmds("tema escuro"), vec![Cmd::Theme { light: false }]);
+        assert_eq!(cmds("tema midnight"), vec![Cmd::VitralTheme("pronto:meia_noite".into())]);
+        assert_eq!(cmds("tema oled"), vec![Cmd::VitralTheme("pronto:oled".into())]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
         assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);

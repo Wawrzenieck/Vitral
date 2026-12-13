@@ -367,6 +367,18 @@ O executável novo foi compilado e separado em `target/fase12` porque a instânc
 mantinha `target/release/vitral.exe` em uso. Comparação com o novo processo pendente em
 condições equivalentes. CSV local: `medicoes/vitral-fase12-referencia-2026-12-12_13-08-35.csv`.
 
+## 2026-12-12 — Área de trabalho e múltiplos monitores
+
+Funções novas que não gastam nada parado: organizar/esconder ícones e guardar arranjos usam a interface do Explorer
+só quando pedidos; os grupos de vidro gastam só o tamanho de cada painel; papel de parede por monitor e panorâmico
+ficam com o próprio Windows; a ilha "seguindo o mouse" usa o timer de 2 s que já existia.
+
+| Build | RAM média | Pico | CPU média | CSV |
+|---|---|---|---|---|
+| + área de trabalho (4 min) | 23,9 MB | 25,5 MB | 0,058% | `medicoes/vitral-2026-12-12_18-13-15.csv` |
+| + múltiplos monitores (4 min) | 24,2 MB | 26,3 MB | 0,284% | `medicoes/vitral-2026-12-12_21-03-20.csv` |
+
+Dentro das metas do núcleo (40 MB, < 0,5%). A diferença de CPU entre as duas é o uso do PC durante a medição (tela mudando atrás do vidro).
 ## 2026-12-12 — Correção do consumo (vidro, bandeja e memória)
 
 Três causas encontradas com um contador de mensagens novo (só liga com `VITRAL_PERFIL=1`) e o tempo de CPU por thread:

@@ -257,6 +257,13 @@ impl App {
                 Some(p) if crate::pinwin::show(&p) => {}
                 _ => self.cmd_popup(tr("Nenhum print copiado").into_owned(), tr("Faça um recorte (\"print\" na busca) e tente de novo").into_owned()),
             },
+            Cmd::VitralTheme(key) => {
+                log::info!("tema: {key}");
+                self.settings.set("tema", &key);
+                self.save_settings();
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+            }
             Cmd::WallOn(m) => {
                 if let Some(path) = crate::wallpapers::choose_image(self.hwnd, "Imagem para este monitor") {
                     match crate::wallpapers::set_on_monitor(m, &path) {

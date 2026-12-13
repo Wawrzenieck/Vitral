@@ -65,7 +65,8 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 ✅ pronto: brilho, volume, mudo, timer, foco, tema, cor, monitor, traduzir, converter, topo, transparência, acordado, desligar/suspender em, QR, relógios mundiais, proporções e as ferramentas de texto do item 9. Projetos (ex.: "artcraft") abrem pela busca de projetos que já existia.
 
 ## 13. Personalização visual com prévia ao vivo
-⏳ editor com refração, transparência, desfoque, borda, reflexos, granulação, sombras, cor adaptativa, velocidade/elasticidade das animações e os 8 temas novos (Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal, OLED Black).
+- ✅ Os 8 temas novos (Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal, OLED Black): menu da ilha › Tema, Configurações › Tema, ou a busca (`tema midnight`).
+- ⏳ Editor com prévia ao vivo: refração, transparência, desfoque, borda, reflexos, granulação, sombras, cor adaptativa, velocidade/elasticidade das animações (hoje dá para ajustar quase tudo isso num arquivo de tema na pasta de temas).
 
 ## 14. Celular
 🟡 já existe: arquivos nos dois sentidos, controle remoto, QR cifrado, desligado por padrão.

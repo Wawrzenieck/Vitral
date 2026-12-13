@@ -957,4 +957,6 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("O Windows não reconheceu esse monitor.", "Windows n'a pas reconnu cet écran.", "Windows non ha riconosciuto quel monitor.", "Windows не распознал этот монитор.", "Windows がそのモニターを認識しませんでした。"),
     ("O Windows não aceitou essa imagem.", "Windows n'a pas accepté cette image.", "Windows non ha accettato quell'immagine.", "Windows не принял это изображение.", "Windows がその画像を受け付けませんでした。"),
     ("O Windows não aceitou o modo panorâmico.", "Windows n'a pas accepté le mode panoramique.", "Windows non ha accettato la modalità panoramica.", "Windows не принял панорамный режим.", "Windows がパノラマモードを受け付けませんでした。"),
+    ("Tema do Vitral:", "Thème Vitral :", "Tema di Vitral:", "Тема Vitral:", "Vitral のテーマ："),
+    ("Dock, barra, ilha e painéis", "Dock, barre, île et panneaux", "Dock, barra, isola e pannelli", "Док, панель, остров и окна", "ドック、バー、アイランド、パネル"),
 ];

@@ -3199,12 +3199,16 @@ impl App {
                 for (i, t) in crate::appearance::Theme::ALL.iter().enumerate() {
                     let _ = AppendMenuW(tm, check(cur == t.key()), CMD_THEME_BASE + i, &crate::text::tw(t.label()));
                 }
+                let _ = AppendMenuW(tm, MF_SEPARATOR, 0, PCWSTR::null());
+                for (i, p) in crate::appearance::PRESETS.iter().enumerate() {
+                    let _ = AppendMenuW(tm, check(cur == format!("pronto:{}", p.0)), CMD_THEME_BASE + 5 + i, &windows_core::HSTRING::from(p.1));
+                }
                 let installed = crate::appearance::installed_themes();
                 if !installed.is_empty() {
                     let _ = AppendMenuW(tm, MF_SEPARATOR, 0, PCWSTR::null());
                 }
-                for (i, n) in installed.iter().enumerate().take(20) {
-                    let _ = AppendMenuW(tm, check(cur == format!("pacote:{n}")), CMD_THEME_BASE + 10 + i, &windows_core::HSTRING::from(n.replace('&', "&&")));
+                for (i, n) in installed.iter().enumerate().take(17) {
+                    let _ = AppendMenuW(tm, check(cur == format!("pacote:{n}")), CMD_THEME_BASE + 13 + i, &windows_core::HSTRING::from(n.replace('&', "&&")));
                 }
                 let _ = AppendMenuW(tm, MF_SEPARATOR, 0, PCWSTR::null());
                 let _ = AppendMenuW(tm, MF_STRING, CMD_THEME_FOLDER, &crate::text::tw("Abrir a pasta dos temas…"));
@@ -3363,10 +3367,12 @@ impl App {
             }
             c if (CMD_THEME_BASE..CMD_THEME_BASE + 30).contains(&c) => {
                 let k = c - CMD_THEME_BASE;
-                let key = if k < 10 {
+                let key = if k < 5 {
                     crate::appearance::Theme::ALL.get(k).map(|t| t.key().to_string())
+                } else if k < 13 {
+                    crate::appearance::PRESETS.get(k - 5).map(|p| format!("pronto:{}", p.0))
                 } else {
-                    crate::appearance::installed_themes().get(k - 10).map(|n| format!("pacote:{n}"))
+                    crate::appearance::installed_themes().get(k - 13).map(|n| format!("pacote:{n}"))
                 };
                 if let Some(key) = key {
                     log::info!("tema: {key}");
@@ -3893,6 +3899,7 @@ impl App {
                     Theme => {
                         // Temas do Vitral e depois os instalados na pasta de temas.
                         let mut all: Vec<String> = crate::appearance::Theme::ALL.iter().map(|t| t.key().to_string()).collect();
+                        all.extend(crate::appearance::PRESETS.iter().map(|p| format!("pronto:{}", p.0)));
                         all.extend(crate::appearance::installed_themes().into_iter().map(|n| format!("pacote:{n}")));
                         let cur = self.settings.get("tema").unwrap_or("vidro_liquido").to_string();
                         let i = all.iter().position(|t| *t == cur).unwrap_or(0);
