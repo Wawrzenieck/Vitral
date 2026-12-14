@@ -231,7 +231,7 @@ impl App {
                     }
                     self.cmd_power = Some(true);
                 } else {
-                    let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", &(minutes * 60).to_string()]).spawn();
+                    let _ = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("shutdown.exe"), 0x0800_0000).args(["/s", "/t", &(minutes * 60).to_string()]).spawn();
                     self.cmd_power = Some(false);
                 }
                 let title = if sleep { tr("Suspender em") } else { tr("Desligar em") };
@@ -470,7 +470,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_CMD_SLEEP);
         }
         if self.cmd_power == Some(false) {
-            let _ = std::process::Command::new("shutdown.exe").arg("/a").spawn();
+            let _ = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("shutdown.exe"), 0x0800_0000).arg("/a").spawn();
         }
         self.cmd_power = None;
     }
