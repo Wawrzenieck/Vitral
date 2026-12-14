@@ -478,6 +478,7 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Suspender", "Mettre en veille", "Sospendi", "Сон", "スリープ"),
     ("Reiniciar", "Redémarrer", "Riavvia", "Перезагрузка", "再起動"),
     ("Desligar", "Arrêter", "Arresta", "Завершение работы", "シャットダウン"),
+    ("Desligar o PC", "Éteindre le PC", "Spegni il PC", "Выключить ПК", "PC をシャットダウン"),
     ("ia:sem", "sem", "sett", "нед", "週"),
     ("ia:{n}h", "{n}h", "{n}h", "{n}ч", "{n}時間"),
     ("Memória do código (heap)", "Mémoire du code (tas)", "Memoria del codice (heap)", "Память кода (куча)", "コードのメモリ (ヒープ)"),

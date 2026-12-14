@@ -154,6 +154,9 @@ const CMD_PRINT: usize = 110;
 const CMD_POS_BASE: usize = 3400;
 const CMD_THEME_BASE: usize = 3410;
 const CMD_THEME_FOLDER: usize = 3440;
+const CMD_PC_SLEEP: usize = 3450;
+const CMD_PC_RESTART: usize = 3451;
+const CMD_PC_SHUTDOWN: usize = 3452;
 const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
@@ -3515,6 +3518,15 @@ impl App {
             crate::menu::set_icon(menu, CMD_HIDE, '\u{ED1A}');
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, &crate::text::tw("Sair do Vitral\tCtrl+Alt+Shift+Q"));
             crate::menu::set_icon(menu, CMD_QUIT, '\u{E7E8}');
+            if let Ok(pc) = CreatePopupMenu() {
+                let _ = AppendMenuW(pc, MF_STRING, CMD_PC_SLEEP, &crate::text::tw("Suspender"));
+                crate::menu::set_icon(pc, CMD_PC_SLEEP, '\u{E708}');
+                let _ = AppendMenuW(pc, MF_STRING, CMD_PC_RESTART, &crate::text::tw("Reiniciar"));
+                crate::menu::set_icon(pc, CMD_PC_RESTART, '\u{E777}');
+                let _ = AppendMenuW(pc, MF_STRING, CMD_PC_SHUTDOWN, &crate::text::tw("Desligar"));
+                crate::menu::set_icon(pc, CMD_PC_SHUTDOWN, '\u{E7E8}');
+                let _ = AppendMenuW(menu, MF_POPUP, pc.0 as usize, &crate::text::tw("Desligar o PC"));
+            }
             // O menu abre logo abaixo da ilha (na mesma direção do mouse), nunca por cima dela.
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
@@ -3672,6 +3684,15 @@ impl App {
             }
             CMD_HIDE => self.toggle_hidden(),
             CMD_QUIT => unsafe { PostQuitMessage(0) },
+            CMD_PC_SLEEP => unsafe {
+                log::info!("menu da ilha: suspender o PC");
+                let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+            },
+            CMD_PC_RESTART | CMD_PC_SHUTDOWN => {
+                let args = if cmd == CMD_PC_RESTART { ["/r", "/t", "0"] } else { ["/s", "/t", "0"] };
+                log::info!("menu da ilha: shutdown {}", args[0]);
+                let _ = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("shutdown.exe"), 0x0800_0000).args(args).spawn();
+            }
             _ => {}
         }
         self.dirty = true;

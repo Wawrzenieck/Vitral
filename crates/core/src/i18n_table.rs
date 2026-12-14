@@ -497,6 +497,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Suspender", "Sleep", "Suspender", "睡眠"),
     ("Reiniciar", "Restart", "Reiniciar", "重启"),
     ("Desligar", "Shut down", "Apagar", "关机"),
+    ("Desligar o PC", "Shut down the PC", "Apagar el PC", "关闭电脑"),
     ("ia:sem", "wk", "sem", "周"),
     ("ia:{n}h", "{n}h", "{n}h", "{n}小时"),
     ("Memória do código (heap)", "Code memory (heap)", "Memoria del código (heap)", "代码内存（堆）"),
