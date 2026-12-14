@@ -559,7 +559,122 @@ fn antigravity(online: bool) -> Vec<Usage> {
 }
 
 /// Roda um programa sem janela e devolve o que ele escreveu (None se falhar ou demorar demais).
+/// Primeiro numa área de trabalho invisível (assim nem os filhos dele, como o atualizador do
+/// agy, conseguem piscar um prompt na tela); se não der, do jeito simples, só sem janela.
 fn run_hidden(exe: &Path, args: &[&str], max_secs: u64) -> Option<String> {
+    match hidden_desktop::run(exe, args, home().unwrap_or_else(std::env::temp_dir).as_path(), max_secs) {
+        Ok(out) => out,
+        Err(()) => run_no_window(exe, args, max_secs),
+    }
+}
+
+/// Roda programas numa área de trabalho própria e invisível ("VitralOculto"): toda janela que
+/// eles ou os filhos deles abrirem fica lá, fora da tela do usuário. Sem administrador.
+mod hidden_desktop {
+    use std::io::Read;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use std::sync::OnceLock;
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT};
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::System::Pipes::CreatePipe;
+    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, DESKTOP_CONTROL_FLAGS};
+    use windows::Win32::System::Threading::{CreateProcessW, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW};
+
+    const NAME: &str = "VitralOculto";
+
+    /// Cria a área uma vez e a mantém aberta enquanto o Vitral rodar.
+    fn ready() -> bool {
+        static DESK: OnceLock<bool> = OnceLock::new();
+        *DESK.get_or_init(|| {
+            // GENERIC_ALL: criar janelas, ler e escrever nela.
+            match unsafe { CreateDesktopW(&HSTRING::from(NAME), PCWSTR::null(), None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None) } {
+                Ok(_) => true,
+                Err(e) => {
+                    log::info!("área de trabalho invisível indisponível ({e}); programas rodam só sem janela");
+                    false
+                }
+            }
+        })
+    }
+
+    fn quote(a: &str) -> String {
+        if a.is_empty() || a.contains([' ', '\t', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.to_string() }
+    }
+
+    /// Err(()) = não deu para usar a área invisível (quem chamou tenta do jeito simples).
+    pub fn run(exe: &Path, args: &[&str], cwd: &Path, max_secs: u64) -> Result<Option<String>, ()> {
+        if !ready() {
+            return Err(());
+        }
+        unsafe {
+            let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: true.into() };
+            let (mut rd, mut wr) = (HANDLE::default(), HANDLE::default());
+            CreatePipe(&mut rd, &mut wr, Some(&sa), 0).map_err(|_| ())?;
+            let _ = SetHandleInformation(rd, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            let mut desk: Vec<u16> = NAME.encode_utf16().chain(Some(0)).collect();
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: PWSTR(desk.as_mut_ptr()),
+                dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+                wShowWindow: 0, // SW_HIDE
+                hStdOutput: wr,
+                ..Default::default()
+            };
+            let mut line: Vec<u16> = std::iter::once(quote(&exe.to_string_lossy()))
+                .chain(args.iter().map(|a| quote(a)))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let mut pi = PROCESS_INFORMATION::default();
+            let ok = CreateProcessW(&HSTRING::from(exe.as_os_str()), Some(PWSTR(line.as_mut_ptr())), None, None, true, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, None, &HSTRING::from(cwd.as_os_str()), &si, &mut pi);
+            let _ = CloseHandle(wr);
+            if ok.is_err() {
+                let _ = CloseHandle(rd);
+                return Err(());
+            }
+            let _ = CloseHandle(pi.hThread);
+            let mut file = std::fs::File::from_raw_handle(rd.0 as _);
+            // Lê aos pedaços num buffer compartilhado: o que chegou até o programa terminar vale.
+            let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+            let sink = buf.clone();
+            let reader = std::thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n) = file.read(&mut chunk) {
+                        let mut b = sink.lock().unwrap();
+                        if n == 0 || b.len() > 1024 * 1024 {
+                            break;
+                        }
+                        b.extend_from_slice(&chunk[..n]);
+                    }
+                })
+                .ok();
+            let done = WaitForSingleObject(pi.hProcess, (max_secs * 1000) as u32) != WAIT_TIMEOUT;
+            if !done {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                log::info!("uso de IA: o programa demorou demais");
+            }
+            let _ = CloseHandle(pi.hProcess);
+            // O atualizador do agy pode herdar a saída e segurar o cano aberto: espera no máximo 1 s
+            // e fica com o que já chegou (a leitura termina sozinha quando ele fechar).
+            let Some(r) = reader else { return Ok(None) };
+            let t = std::time::Instant::now();
+            while !r.is_finished() && t.elapsed().as_millis() < 1000 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let out = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+            Ok(done.then_some(out))
+        }
+    }
+}
+
+/// Do jeito simples: só sem janela (os filhos do programa ainda podem abrir a deles).
+fn run_no_window(exe: &Path, args: &[&str], max_secs: u64) -> Option<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -889,6 +1004,17 @@ fn read_tail(p: &Path, max: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Roda o agy de verdade na área invisível (manual: cargo test -- --ignored agy_hidden).
+    #[test]
+    #[ignore]
+    fn agy_hidden_desktop() {
+        let exe = agy_cli().expect("agy instalado");
+        let t = std::time::Instant::now();
+        let out = hidden_desktop::run(&exe, &["usage", "--json"], std::env::temp_dir().as_path(), 25).expect("área invisível").expect("saída");
+        let v = parse_agy(&out, now_unix()).expect("json do agy");
+        println!("ok em {:?}: {} grupos", t.elapsed(), v.len());
+    }
 
     #[test]
     fn codex_rate_limits() {
