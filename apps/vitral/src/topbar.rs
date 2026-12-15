@@ -1593,8 +1593,8 @@ impl TopBar {
             }
             (Some((h @ (Hit::Trash | Hit::Panel), since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(x, _)| *x == h).map(|(_, r)| *r);
-                let t = if h == Hit::Trash { "Lixeira (botão direito: esvaziar)" } else { "Painel de Controle (botão direito: atalhos)" };
-                r.map(|r| (vitral_core::i18n::tr(t).into_owned(), r))
+                let t = if h == Hit::Trash { crate::shellitems::trash_tip() } else { vitral_core::i18n::tr("Painel de Controle (botão direito: atalhos)").into_owned() };
+                r.map(|r| (t, r))
             }
             (Some((Hit::Settings, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Settings).map(|(_, r)| *r);
@@ -1610,20 +1610,31 @@ impl TopBar {
             return Ok(());
         }
         let s = self.scale;
-        let first = text.lines().next().unwrap_or("").to_string();
-        let tw = (first.chars().count() as f32 * 6.8 + 24.0).clamp(60.0, 360.0);
+        // Balão de várias linhas (a lixeira mostra os últimos apagados): a primeira em destaque.
+        let lines: Vec<String> = text.lines().take(8).map(str::to_string).collect();
+        let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let tw = (longest as f32 * 6.8 + 24.0).clamp(60.0, 360.0);
+        let th = if lines.len() > 1 { 12.0 + 19.0 * lines.len() as f32 } else { 28.0 };
         let cx = self.win.rect.left as f32 + (r.left + r.right) * 0.5 * s;
         let m = sys::monitor_info(self.hmon).rcMonitor;
         let left = (cx - tw * s * 0.5).clamp(m.left as f32 + 4.0, m.right as f32 - tw * s - 4.0) as i32;
         let top = self.win.rect.bottom + (4.0 * s) as i32;
-        let rc = RECT { left, top, right: left + (tw * s) as i32, bottom: top + (28.0 * s) as i32 };
+        let rc = RECT { left, top, right: left + (tw * s) as i32, bottom: top + (th * s) as i32 };
         let mut win = GlassWin::new(gpu, rc, s, false, self.prints, panel_params(8.0))?;
         win.show(false);
         let (w, h) = win.size_px();
-        let t2 = first.clone();
         win.draw(gpu, capture, quality, ShapeRect { x: 0.0, y: 0.0, w, h }, None, |c| {
-            c.white(0.95);
-            text::draw(c.d2d, &c.fonts.body_center, c.brush, &t2, rect(0.0, 0.0, w, h));
+            if lines.len() == 1 {
+                c.white(0.95);
+                text::draw(c.d2d, &c.fonts.body_center, c.brush, &lines[0], rect(0.0, 0.0, w, h));
+                return;
+            }
+            let last = lines.len() - 1;
+            for (i, l) in lines.iter().enumerate() {
+                c.white(if i == 0 { 0.97 } else if i == last { 0.55 } else { 0.8 });
+                let f = if i == 0 { &c.fonts.button } else { &c.fonts.small };
+                text::draw(c.d2d, f, c.brush, l, rect(c.s(12.0), c.s(6.0 + 19.0 * i as f32), w - c.s(24.0), c.s(19.0)));
+            }
         })?;
         self.tip = Some(Tip { _win: win, text });
         Ok(())

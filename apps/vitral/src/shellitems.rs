@@ -78,7 +78,219 @@ fn query_now() -> (u64, u64) {
     TRASH_ITEMS.store(n, Ordering::Relaxed);
     TRASH_BYTES.store(b, Ordering::Relaxed);
     TRASH_FULL.store(n > 0, Ordering::Relaxed);
+    // A lista dos últimos apagados só é lida de novo quando a lixeira mudou.
+    if RECENT_KEY.swap(n ^ b.rotate_left(17), Ordering::AcqRel) != n ^ b.rotate_left(17) {
+        let list = if n == 0 { Vec::new() } else { bin::recent(5) };
+        if let Ok(mut g) = RECENT.lock() {
+            *g = list;
+        }
+    }
     (n, b)
+}
+
+/// Um arquivo na lixeira: nome, pasta de onde saiu, quando foi apagado (FILETIME) e o caminho
+/// interno (identifica o item para restaurar).
+#[derive(Clone, Debug)]
+pub struct Deleted {
+    pub name: String,
+    pub from: String,
+    pub when: i64,
+    key: String,
+}
+
+static RECENT: Mutex<Vec<Deleted>> = Mutex::new(Vec::new());
+static RECENT_KEY: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Os últimos arquivos apagados (da última consulta).
+pub fn recent_deleted() -> Vec<Deleted> {
+    RECENT.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// "há 5 min", "há 3 h", "ontem", "há 4 dias".
+pub fn ago(filetime: i64) -> String {
+    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    let now = unsafe {
+        let f = GetSystemTimeAsFileTime();
+        ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as i64
+    };
+    let min = ((now - filetime).max(0) / 600_000_000) as u64;
+    let tr = |t: &str| vitral_core::i18n::tr(t).into_owned();
+    match min {
+        0 => tr("agora mesmo"),
+        1..=59 => tr(&format!("há {min} min")),
+        60..=1439 => tr(&format!("há {} h", min / 60)),
+        1440..=2879 => tr("ontem"),
+        _ => tr(&format!("há {} dias", min / 1440)),
+    }
+}
+
+/// Texto do balão da lixeira: quantos itens e os últimos apagados.
+pub fn trash_tip() -> String {
+    let n = TRASH_ITEMS.load(Ordering::Relaxed);
+    let tr = |t: &str| vitral_core::i18n::tr(t).into_owned();
+    if n == 0 {
+        return format!("{}\n{}", tr("A lixeira está vazia"), tr("Botão direito: opções"));
+    }
+    let head = if n == 1 { tr("1 item na lixeira") } else { tr(&format!("{n} itens na lixeira")) };
+    let mut t = format!("{head} · {}", size_text(TRASH_BYTES.load(Ordering::Relaxed)));
+    let list = recent_deleted();
+    if !list.is_empty() {
+        t.push_str(&format!("\n{}", tr("Apagados por último:")));
+        for d in list.iter().take(4) {
+            let name: String = if d.name.chars().count() > 34 { d.name.chars().take(33).chain(['…']).collect() } else { d.name.clone() };
+            t.push_str(&format!("\n{name} · {}", ago(d.when)));
+        }
+    }
+    t.push_str(&format!("\n{}", tr("Botão direito: restaurar ou esvaziar")));
+    t
+}
+
+/// Devolve um arquivo da lixeira para onde ele estava (o mesmo "Restaurar" do Explorer).
+pub fn restore(d: &Deleted) {
+    let (key, name) = (d.key.clone(), d.name.clone());
+    std::thread::spawn(move || {
+        let ok = bin::restore(&key);
+        if ok {
+            log::info!("lixeira: restaurado \"{name}\"");
+        } else {
+            log::warn!("lixeira: não deu para restaurar \"{name}\"");
+        }
+        RECENT_KEY.store(u64::MAX, Ordering::Relaxed);
+        invalidate();
+        query_now();
+        notify_done();
+    });
+}
+
+/// Conversa com a pasta Lixeira do Windows (sempre numa thread à parte, com COM próprio).
+mod bin {
+    use super::Deleted;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
+    use windows::Win32::UI::Shell::{
+        CMINVOKECOMMANDINFO, CSIDL_BITBUCKET, IContextMenu, IEnumIDList, IShellFolder, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHGDN_FORPARSING,
+        SHGDN_NORMAL, SHGetDesktopFolder, SHGetSpecialFolderLocation, StrRetToStrW,
+    };
+    use windows_core::PCSTR;
+
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    fn folder() -> Option<(Com, IShellFolder)> {
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_err() {
+                return None;
+            }
+            let com = Com;
+            let desk = SHGetDesktopFolder().ok()?;
+            let pidl = SHGetSpecialFolderLocation(None, CSIDL_BITBUCKET as i32).ok()?;
+            let f: windows_core::Result<IShellFolder> = desk.BindToObject(pidl, None);
+            CoTaskMemFree(Some(pidl as *const _));
+            Some((com, f.ok()?))
+        }
+    }
+
+    fn name_of(f: &IShellFolder, pidl: *const ITEMIDLIST, flags: windows::Win32::UI::Shell::SHGDNF) -> Option<String> {
+        unsafe {
+            let mut sr = STRRET::default();
+            f.GetDisplayNameOf(pidl, flags, &mut sr).ok()?;
+            let mut p = windows_core::PWSTR::null();
+            StrRetToStrW(&mut sr, Some(pidl), &mut p).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        }
+    }
+
+    /// Cada item da lixeira: (pidl, caminho interno). Quem chama libera os pidls.
+    fn each(f: &IShellFolder, mut visit: impl FnMut(*mut ITEMIDLIST, &str) -> bool) {
+        unsafe {
+            let mut list: Option<IEnumIDList> = None;
+            if f.EnumObjects(windows::Win32::Foundation::HWND::default(), (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0) as u32, &mut list).is_err() {
+                return;
+            }
+            let Some(list) = list else { return };
+            loop {
+                let mut one = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
+                let mut got = 0u32;
+                if list.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+                    break;
+                }
+                let pidl = one[0];
+                let stop = match name_of(f, pidl, SHGDN_FORPARSING) {
+                    Some(key) => visit(pidl, &key),
+                    None => false,
+                };
+                CoTaskMemFree(Some(pidl as *const _));
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Lê o arquivo "$I…" que o Windows guarda ao lado de cada item apagado: data e caminho original.
+    fn info_file(key: &str) -> Option<(i64, String)> {
+        let path = std::path::Path::new(key);
+        let file = path.file_name()?.to_str()?;
+        let rest = file.strip_prefix("$R")?;
+        let bytes = std::fs::read(path.with_file_name(format!("$I{rest}"))).ok()?;
+        if bytes.len() < 24 {
+            return None;
+        }
+        let when = i64::from_le_bytes(bytes[16..24].try_into().ok()?);
+        let version = i64::from_le_bytes(bytes[0..8].try_into().ok()?);
+        let text = if version >= 2 && bytes.len() >= 28 { &bytes[28..] } else { &bytes[24..] };
+        let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        Some((when, String::from_utf16_lossy(&units)))
+    }
+
+    /// Os `max` itens apagados mais recentemente.
+    pub fn recent(max: usize) -> Vec<Deleted> {
+        let Some((_com, f)) = folder() else { return Vec::new() };
+        let mut all: Vec<Deleted> = Vec::new();
+        each(&f, |pidl, key| {
+            // Na lixeira o nome vem com o caminho inteiro: fica só o do arquivo.
+            let full = name_of(&f, pidl, SHGDN_NORMAL).unwrap_or_default();
+            let name = std::path::Path::new(&full).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(full);
+            let (when, original) = info_file(key).unwrap_or((0, String::new()));
+            let from = std::path::Path::new(&original).parent().map(|p| p.display().to_string()).unwrap_or_default();
+            all.push(Deleted { name, from, when, key: key.to_string() });
+            all.len() >= 5000
+        });
+        all.sort_by(|a, b| b.when.cmp(&a.when));
+        all.truncate(max);
+        all
+    }
+
+    /// Restaura o item com esse caminho interno pelo menu do próprio Windows ("undelete").
+    pub fn restore(key: &str) -> bool {
+        let Some((_com, f)) = folder() else { return false };
+        let mut ok = false;
+        each(&f, |pidl, k| {
+            if !k.eq_ignore_ascii_case(key) {
+                return false;
+            }
+            unsafe {
+                let items = [pidl as *const ITEMIDLIST];
+                if let Ok(m) = f.GetUIObjectOf::<IContextMenu>(windows::Win32::Foundation::HWND::default(), &items, None) {
+                    let info = CMINVOKECOMMANDINFO {
+                        cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                        lpVerb: PCSTR(b"undelete\0".as_ptr()),
+                        nShow: 1,
+                        ..Default::default()
+                    };
+                    ok = m.InvokeCommand(&info).is_ok();
+                }
+            }
+            true
+        });
+        ok
+    }
 }
 
 /// A lixeira tem itens? Pede uma consulta nova em segundo plano se a última tiver mais de 20 s.
@@ -142,6 +354,8 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
     const C_EMPTY: usize = 2;
     const C_INFO: usize = 3;
     const C_BIN_SETTINGS: usize = 4;
+    const C_RESTORE: usize = 100;
+    let recent = recent_deleted();
     // Os números da última consulta (uma consulta nova sairia na hora errada: o menu já está aberto).
     let _ = trash_full(owner);
     let (n, bytes) = (TRASH_ITEMS.load(Ordering::Relaxed), TRASH_BYTES.load(Ordering::Relaxed));
@@ -156,6 +370,19 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
         };
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, C_INFO, &HSTRING::from(info));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        // Últimos apagados: clicar restaura para a pasta de origem.
+        if n > 0 && !recent.is_empty() {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, C_INFO, &crate::text::tw("Restaurar (clique no arquivo):"));
+            for (i, d) in recent.iter().enumerate() {
+                let name: String = if d.name.chars().count() > 40 { d.name.chars().take(39).chain(['…']).collect() } else { d.name.clone() };
+                // Pasta de onde saiu (só o nome), para saber para onde ele volta.
+                let folder = std::path::Path::new(&d.from).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| d.from.clone());
+                let label = if folder.is_empty() { format!("{name}\t{}", ago(d.when)) } else { format!("{name}  ({folder})\t{}", ago(d.when)) };
+                let _ = AppendMenuW(menu, MF_STRING, C_RESTORE + i, &HSTRING::from(label));
+                crate::menu::set_icon(menu, C_RESTORE + i, '\u{E7A7}');
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING, C_OPEN, &crate::text::tw("Abrir a lixeira"));
         crate::menu::set_icon(menu, C_OPEN, '\u{E838}');
         let _ = AppendMenuW(menu, if n == 0 { MF_STRING | MF_GRAYED } else { MF_STRING }, C_EMPTY, &crate::text::tw("Esvaziar a lixeira…"));
@@ -182,6 +409,7 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
             });
         }
         C_BIN_SETTINGS => open("ms-settings:storagesense", ""),
+        c if c >= C_RESTORE && c < C_RESTORE + recent.len() => restore(&recent[c - C_RESTORE]),
         _ => {}
     }
 }
@@ -237,5 +465,29 @@ mod tests {
         for (label, file, _, _) in super::PANEL {
             assert_eq!(label.is_empty(), file.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod bin_live {
+    /// Teste manual (só lê): lista os últimos apagados da lixeira deste PC.
+    #[test]
+    #[ignore]
+    fn list_recent() {
+        for d in super::bin::recent(5) {
+            println!("{} | {} | {}", d.name, d.from, super::ago(d.when));
+        }
+    }
+}
+
+#[cfg(test)]
+mod restore_live {
+    /// Teste manual: restaura da lixeira o item cujo nome está em VITRAL_TESTE_RESTAURAR.
+    #[test]
+    #[ignore]
+    fn restore_named() {
+        let want = std::env::var("VITRAL_TESTE_RESTAURAR").unwrap();
+        let d = super::bin::recent(50).into_iter().find(|d| d.name == want).expect("não achei na lixeira");
+        assert!(super::bin::restore(&d.key));
     }
 }
