@@ -529,10 +529,17 @@ impl Launcher {
                     nf += 1;
                 }
             }
+            // "pdfs de ontem", "fotos de dezembro": filtros de tipo, data, tamanho e pasta.
+            let smart = crate::nlsearch::parse(raw.trim(), crate::nlsearch::today());
             if data.ev_on && q.chars().count() >= 2 {
-                let want = raw.trim().to_string();
+                let want = smart.as_ref().map_or_else(|| raw.trim().to_string(), |s| s.everything());
                 let r = data.ev.lock().unwrap();
-                if r.query == want {
+                if r.query == want && smart.is_some() {
+                    // Pedido entendido: vale a ordem do Everything (mais novos primeiro).
+                    for (k, (p, _)) in r.items.iter().take(8usize.saturating_sub(nf)).enumerate() {
+                        v.push((Item::File(p.clone()), 92 - k as u32));
+                    }
+                } else if r.query == want {
                     let mut found: Vec<(u32, &PathBuf)> = r
                         .items
                         .iter()
@@ -549,6 +556,19 @@ impl Launcher {
                     data.ev_gen.set(g);
                     *data.ev_asked.borrow_mut() = want.clone();
                     crate::everything::query(want, g, 40, data.ev.clone(), self.notify, WM_APP_SEARCH_DATA);
+                }
+            } else if let Some(sm) = &smart {
+                // Sem o Everything: confere a lista própria de arquivos (só os do tipo certo leem a data).
+                let files = data.files.lock().unwrap();
+                let mut hits: Vec<(std::time::SystemTime, &PathBuf)> = files
+                    .iter()
+                    .filter(|p| sm.matches(p))
+                    .take(200)
+                    .map(|p| (std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+                    .collect();
+                hits.sort_by(|a, b| b.0.cmp(&a.0));
+                for (k, (_, p)) in hits.into_iter().take(8usize.saturating_sub(nf)).enumerate() {
+                    v.push((Item::File(p.clone()), 92 - k as u32));
                 }
             } else if q.chars().count() >= 2 {
                 let mut found: Vec<(u32, &PathBuf)> = Vec::new();

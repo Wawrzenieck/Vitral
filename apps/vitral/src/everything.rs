@@ -173,3 +173,15 @@ mod tests {
         assert!(!r[0].1);
     }
 }
+
+#[cfg(test)]
+mod live {
+    /// Teste manual (só lê): manda ao Everything aberto a busca de VITRAL_TESTE_EV e mostra quantos achou.
+    #[test]
+    #[ignore]
+    fn smart_query() {
+        let q = std::env::var("VITRAL_TESTE_EV").unwrap();
+        let r = super::run(&q, 5);
+        println!("{q} => {:?}", r.map(|v| v.len()));
+    }
+}
