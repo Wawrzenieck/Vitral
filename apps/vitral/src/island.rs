@@ -237,7 +237,8 @@ pub enum Tab {
     Auto,
     Music,
     Home,
-    Notices,
+    /// Atalhos de links (textos, playlists, vídeos, sites).
+    Links,
     Clips,
     Shelf,
     Controls,
@@ -255,7 +256,7 @@ pub const TAB_H: f32 = 36.0;
 /// Altura de cada linha das listas (avisos, copiados, prateleira, saídas de som).
 pub const LIST_ROW: f32 = 40.0;
 /// Quantas linhas as listas mostram.
-pub const LIST_MAX: usize = 5;
+pub const LIST_MAX: usize = 7;
 
 pub struct Island {
     /// Aba escolhida na ilha aberta (volta a `Auto` quando ela fecha).
@@ -369,7 +370,7 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
         Kind::Expanded => {
             let (w, h) = match c.view {
-                Tab::Notices | Tab::Clips | Tab::Shelf | Tab::Audio => (440.0, 16.0 + c.tab_rows.clamp(1, LIST_MAX) as f32 * LIST_ROW),
+                Tab::Links | Tab::Clips | Tab::Shelf | Tab::Audio => (440.0, 16.0 + c.tab_rows.clamp(1, LIST_MAX) as f32 * LIST_ROW),
                 Tab::Controls => (440.0, 132.0),
                 _ => {
                     let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };

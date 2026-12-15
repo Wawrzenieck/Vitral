@@ -293,8 +293,10 @@ pub struct App {
     google: Option<crate::googlebar::Watcher>,
     toast_read_at: Option<Instant>,
     toast_last: Option<(String, Instant)>,
-    /// Últimas notificações (para a aba de avisos da ilha): (título, texto, quando).
-    notices: Vec<(String, String, Instant)>,
+    /// Atalhos de links da ilha (None = ainda não lidos de `links.txt`).
+    links: Option<Vec<String>>,
+    /// Link copiado (lido no máximo a cada 1,5 s: não abre a área de transferência a cada quadro).
+    copied_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// Saídas de som (lidas ao abrir a aba de som).
     audio_outs: Vec<vitral_system::audio::Output>,
     /// Linha da lista que acabou de ser usada (mostra um ✓ por um instante).
@@ -590,7 +592,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             google: None,
             toast_read_at: None,
             toast_last: None,
-            notices: Vec::new(),
+            links: None,
+            copied_cache: std::cell::RefCell::new(None),
             audio_outs: Vec::new(),
             list_flash: None,
             bright_sent: None,
@@ -1377,7 +1380,7 @@ impl App {
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
                 accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
             });
-            let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness };
+            let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness, glass: (shape, self.params.corner_radius * self.scale) };
             // Conteúdo novo entra subindo um pouquinho enquanto aparece.
             let mut inner = visible;
             if !crate::appearance::reduced_motion() {
@@ -1721,12 +1724,6 @@ impl App {
         self.toast_last = Some((key, Instant::now()));
         let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
-        {
-            let title = if self.flow_fx.privacy || n.title.is_empty() { cut(&n.app, 40) } else if n.app.is_empty() { cut(&n.title, 80) } else { format!("{} · {}", cut(&n.app, 30), cut(&n.title, 70)) };
-            let body = if self.flow_fx.privacy { String::new() } else { cut(&n.body, 120).replace(['\r', '\n'], " ") };
-            self.notices.insert(0, (title, body, Instant::now()));
-            self.notices.truncate(crate::island::LIST_MAX);
-        }
         let popup = if self.flow_fx.privacy {
             // Modo privacidade: só quem mandou, sem o conteúdo.
             let app = if n.app.is_empty() { vitral_core::i18n::tr("Nova notificação").into_owned() } else { cut(&n.app, 40) };
@@ -3256,24 +3253,52 @@ impl App {
         if self.island.kind == Kind::Expanded && !self.island.agents_panel { draw::body(shape, self.scale) } else { shape }
     }
 
+    /// Link (http/https) que está na área de transferência agora, se houver.
+    fn copied_link(&self) -> Option<String> {
+        if let Some((at, v)) = &*self.copied_cache.borrow() {
+            if at.elapsed() < Duration::from_millis(1500) {
+                return v.clone();
+            }
+        }
+        let v = self.read_copied_link();
+        *self.copied_cache.borrow_mut() = Some((Instant::now(), v.clone()));
+        v
+    }
+
+    fn read_copied_link(&self) -> Option<String> {
+        let t = crate::launcher::read_clipboard_text(self.hwnd)?;
+        let t = t.trim();
+        let ok = (t.starts_with("https://") || t.starts_with("http://")) && t.len() < 2048 && !t.contains(char::is_whitespace);
+        ok.then(|| t.to_string())
+    }
+
     /// Linhas da aba de lista aberta.
     fn tab_list(&self) -> Vec<draw::ListItem> {
         use crate::island::{LIST_MAX, Tab};
         use crate::text::glyph;
         let flash = self.list_flash.filter(|(_, t)| t.elapsed() < Duration::from_millis(1400)).map(|(i, _)| i);
-        let item = |i: usize, g: &'static str, title: String, sub: String, on: bool| draw::ListItem { glyph: g, title, sub, on: on || flash == Some(i) };
+        let item = |i: usize, g: &'static str, title: String, sub: String, on: bool| draw::ListItem { glyph: g, title, sub, on: on || flash == Some(i), close: false };
         let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect::<String>();
         match self.island.view() {
-            Tab::Notices => self
-                .notices
-                .iter()
-                .enumerate()
-                .map(|(i, (t, b, at))| {
-                    let ago = at.elapsed().as_secs() / 60;
-                    let when = if ago == 0 { vitral_core::i18n::tr("agora").into_owned() } else { crate::text::trf("há {} min", &ago.to_string()) };
-                    item(i, glyph::BELL, t.clone(), if b.is_empty() { when } else { format!("{when} · {b}") }, false)
-                })
-                .collect(),
+            Tab::Links => {
+                let copied = self.copied_link();
+                let mut v = vec![draw::ListItem {
+                    glyph: glyph::ADD,
+                    title: vitral_core::i18n::tr("Adicionar o link copiado").into_owned(),
+                    sub: match &copied {
+                        Some(u) => link_label(u).0,
+                        None => vitral_core::i18n::tr("Copie um link (texto, playlist, vídeo, site) e clique aqui").into_owned(),
+                    },
+                    on: flash == Some(0),
+                    close: false,
+                }];
+                for (i, u) in self.links.iter().flatten().take(LIST_MAX - 1).enumerate() {
+                    let (title, sub, g) = link_label(u);
+                    v.push(draw::ListItem { glyph: g, title, sub, on: false, close: true });
+                    let _ = i;
+                }
+                v
+            }
             Tab::Clips => self
                 .search
                 .as_ref()
@@ -3310,6 +3335,9 @@ impl App {
                         log::info!("ilha: aba {}", draw::tab_name(b));
                         self.island.tab = t;
                         self.list_flash = None;
+                        if t == Tab::Links && self.links.is_none() {
+                            self.links = Some(load_links());
+                        }
                         if t == Tab::Audio {
                             self.audio_outs = vitral_system::audio::outputs();
                         }
@@ -3324,13 +3352,36 @@ impl App {
         let view = self.island.view();
         match view {
             Tab::Controls => self.drag_controls(x, y, true),
-            Tab::Notices | Tab::Clips | Tab::Shelf | Tab::Audio => {
+            Tab::Links | Tab::Clips | Tab::Shelf | Tab::Audio => {
                 let n = self.tab_list().len();
-                let Some(i) = draw::list_rows(body, self.scale, n).iter().position(|r| draw::hit(r, x, y)) else { return false };
+                let rows = draw::list_rows(body, self.scale, n);
+                let Some(i) = rows.iter().position(|r| draw::hit(r, x, y)) else { return false };
                 match view {
-                    Tab::Notices => {
-                        if i < self.notices.len() {
-                            self.notices.remove(i);
+                    Tab::Links => {
+                        if i == 0 {
+                            *self.copied_cache.borrow_mut() = None;
+                            match self.copied_link() {
+                                Some(u) => {
+                                    let links = self.links.get_or_insert_with(load_links);
+                                    links.retain(|l| *l != u);
+                                    links.insert(0, u.clone());
+                                    links.truncate(30);
+                                    save_links(links);
+                                    log::info!("ilha: link guardado ({})", link_label(&u).0);
+                                    self.list_flash = Some((0, Instant::now()));
+                                }
+                                None => log::info!("ilha: nada de link copiado para guardar"),
+                            }
+                        } else if let Some(u) = self.links.as_ref().and_then(|l| l.get(i - 1)).cloned() {
+                            if draw::hit(&draw::list_close(&rows[i], self.scale), x, y) {
+                                if let Some(l) = &mut self.links {
+                                    l.remove(i - 1);
+                                    save_links(l);
+                                }
+                            } else {
+                                log::info!("ilha: abrindo link {}", link_label(&u).0);
+                                crate::apps::launch(&u);
+                            }
                         }
                     }
                     Tab::Clips => {
@@ -5246,6 +5297,82 @@ unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bit
 const AMBIENT_PX: u32 = 12;
 
 /// Reduz a capa a 12×12 (média de cada bloco) para o fundo imersivo da ilha.
+/// Lê os atalhos de links guardados (um por linha).
+fn load_links() -> Vec<String> {
+    std::fs::read_to_string(vitral_core::paths::data_dir().join("links.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+        .map(String::from)
+        .collect()
+}
+
+fn save_links(links: &[String]) {
+    let path = vitral_core::paths::data_dir().join("links.txt");
+    if let Err(e) = std::fs::write(&path, links.join("\n")) {
+        log::warn!("links: não deu para salvar: {e}");
+    }
+}
+
+/// Nome bonito de um link: (título, detalhe, ícone). Sem internet: só olha o endereço.
+fn link_label(url: &str) -> (String, String, &'static str) {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.trim_start_matches("www.").trim_start_matches("m.").to_lowercase();
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let decode = |s: &str| {
+        let mut out = Vec::new();
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(if b[i] == b'+' { b' ' } else { b[i] });
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).replace(['-', '_'], " ")
+    };
+    let kind = |k: &str| vitral_core::i18n::tr(k).into_owned();
+    let music = "\u{E8D6}";
+    let video = "\u{E714}";
+    let doc = "\u{E8A5}";
+    let web = "\u{E774}";
+    let (what, g) = if host.contains("spotify.com") {
+        (match seg.first().copied() { Some("playlist") => kind("Playlist no Spotify"), Some("album") => kind("Álbum no Spotify"), Some("artist") => kind("Artista no Spotify"), Some("track") => kind("Música no Spotify"), Some("episode" | "show") => kind("Podcast no Spotify"), _ => "Spotify".into() }, music)
+    } else if host.contains("deezer.com") {
+        (if path.contains("playlist") { kind("Playlist no Deezer") } else { "Deezer".into() }, music)
+    } else if host.contains("music.youtube.com") {
+        (if path.contains("playlist") { kind("Playlist no YouTube Music") } else { "YouTube Music".into() }, music)
+    } else if host.contains("youtube.com") || host == "youtu.be" {
+        (if url.contains("list=") { kind("Playlist no YouTube") } else { kind("Vídeo no YouTube") }, video)
+    } else if host.contains("docs.google.com") {
+        (kind("Documento do Google"), doc)
+    } else if host.contains("medium.com") || host.contains("substack.com") || host.contains("notion.") || host.contains("wikipedia.org") {
+        (kind("Texto"), doc)
+    } else {
+        (host.clone(), web)
+    };
+    // Título: o último pedaço do caminho que pareça um nome (não um código).
+    let title = seg
+        .iter()
+        .rev()
+        .map(|s| decode(s))
+        .find(|s| s.chars().filter(|c| c.is_alphabetic()).count() >= 4 && s.contains(' '))
+        .map(|s| s.trim_end_matches(".html").trim().to_string());
+    match title {
+        Some(t) => (t.chars().take(70).collect(), format!("{what} · {host}"), g),
+        None if what == host => (host, url.chars().take(80).collect(), g),
+        None => (what, host, g),
+    }
+}
+
 unsafe fn create_ambient(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bitmap1> {
     let n = AMBIENT_PX;
     let (w, h) = (a.width.max(1), a.height.max(1));

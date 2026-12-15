@@ -88,6 +88,23 @@ struct State {
     generation: u64,
     /// Música para a qual a capa já foi buscada (mesmo que não tenha capa).
     art_for: Option<(String, String, String)>,
+    /// Assinatura da capa atual e da música anterior (o navegador às vezes troca o nome
+    /// antes da imagem: capa igual à anterior com álbum diferente = imagem velha).
+    cur_sig: Option<u64>,
+    prev_sig: Option<u64>,
+    prev_album: String,
+    /// Quantas vezes já tentou de novo a capa desta música.
+    art_tries: u8,
+}
+
+/// Assinatura barata da capa (tamanho + alguns pixels espalhados).
+fn art_sig(a: &Artwork) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((a.width as u64) << 32 | a.height as u64);
+    let step = (a.bgra.len() / 512).max(1);
+    for b in a.bgra.iter().step_by(step) {
+        h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }
 
 /// Tempo máximo para cada pergunta ao Windows (dados da música, capa, comandos).
@@ -507,7 +524,7 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
                         }
                     }
                 }
-                refresh(ctx, sub.as_ref().map(|s| &s.session));
+                refresh(ctx, sub.as_ref().map(|s| &s.session), tx);
             }
             Msg::Cmd(c) => {
                 if let Some(s) = &sub {
@@ -540,7 +557,7 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
     ctx.health.enter(Stage::Idle);
 }
 
-fn refresh(ctx: &Ctx, session: Option<&Session>) {
+fn refresh(ctx: &Ctx, session: Option<&Session>, tx: &Sender<Msg>) {
     let state = &ctx.state;
     let Some(session) = session else {
         let mut s = state.lock().unwrap();
@@ -571,6 +588,9 @@ fn refresh(ctx: &Ctx, session: Option<&Session>) {
         log::info!("música: {} — {} ({}, {})", info.artist, info.title, info.source, if info.playing { "tocando" } else { "pausada" });
         // Mostra o nome na hora; a capa chega logo depois.
         let mut s = state.lock().unwrap();
+        s.prev_album = s.info.as_ref().map(|i| i.album.clone()).unwrap_or_default();
+        s.prev_sig = s.cur_sig.take();
+        s.art_tries = 0;
         s.info = Some(info.clone());
         s.art = None;
         s.generation += 1;
@@ -599,11 +619,33 @@ fn refresh(ctx: &Ctx, session: Option<&Session>) {
     if !ctx.alive() {
         return;
     }
+    // Capa igual à da música anterior (e álbum diferente): o player ainda não trocou a imagem.
+    // Não mostra a velha e tenta de novo daqui a pouco (até 5 vezes; depois aceita).
+    let mut art = art;
+    let mut stale = false;
+    if need_art {
+        let sig = art.as_deref().map(art_sig);
+        let mut s = state.lock().unwrap();
+        let same_album = !info.album.is_empty() && info.album == s.prev_album;
+        if sig.is_some() && sig == s.prev_sig && !same_album && s.art_tries < 5 {
+            s.art_tries += 1;
+            stale = true;
+            art = None;
+            log::info!("música: a capa ainda é a da música anterior; tento de novo ({})", s.art_tries);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(900));
+                let _ = tx.send(Msg::Refresh);
+            });
+        } else {
+            s.cur_sig = sig;
+        }
+    }
     {
         let mut s = state.lock().unwrap();
         s.info = Some(info);
         s.art = art;
-        s.art_for = Some(key);
+        s.art_for = if stale { None } else { Some(key) };
         s.generation += 1;
     }
     ctx.notify();

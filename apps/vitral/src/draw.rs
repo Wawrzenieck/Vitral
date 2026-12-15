@@ -86,6 +86,9 @@ pub struct Extra<'a> {
     /// Volume e brilho para a aba de controles.
     pub volume: Option<(f32, bool)>,
     pub brightness: Option<u32>,
+    /// Forma inteira do vidro (no notch, sobe além da tela) e o raio dos cantos, em px:
+    /// o fundo colorido segue exatamente o vidro, sem sobrar borda cinza.
+    pub glass: (ShapeRect, f32),
 }
 
 /// Uma linha das listas da ilha.
@@ -95,6 +98,14 @@ pub struct ListItem {
     pub sub: String,
     /// Marcada (saída de som atual).
     pub on: bool,
+    /// Tem um "x" para apagar (links).
+    pub close: bool,
+}
+
+/// Botão "x" de uma linha da lista.
+pub fn list_close(row: &D2D_RECT_F, scale: f32) -> D2D_RECT_F {
+    let w = 30.0 * scale;
+    rect(row.right - w - 4.0 * scale, row.top, w, row.bottom - row.top)
 }
 
 /// Botões da fileira de abas.
@@ -108,7 +119,7 @@ fn tab_glyph(b: TabBtn) -> &'static str {
     match b {
         TabBtn::Tab(Tab::Music | Tab::Auto) => glyph::MUSIC,
         TabBtn::Tab(Tab::Home) => "\u{E80F}",
-        TabBtn::Tab(Tab::Notices) => glyph::BELL,
+        TabBtn::Tab(Tab::Links) => "\u{E774}",
         TabBtn::Tab(Tab::Clips) => "\u{E77F}",
         TabBtn::Tab(Tab::Shelf) => "\u{E8B7}",
         TabBtn::Tab(Tab::Controls) => "\u{E9E9}",
@@ -122,7 +133,7 @@ pub fn tab_name(b: TabBtn) -> &'static str {
     match b {
         TabBtn::Tab(Tab::Music | Tab::Auto) => "Música",
         TabBtn::Tab(Tab::Home) => "Início",
-        TabBtn::Tab(Tab::Notices) => "Notificações",
+        TabBtn::Tab(Tab::Links) => "Links",
         TabBtn::Tab(Tab::Clips) => "Copiados",
         TabBtn::Tab(Tab::Shelf) => "Prateleira",
         TabBtn::Tab(Tab::Controls) => "Controles",
@@ -138,7 +149,7 @@ pub fn tab_bar(island: &Island, shape: ShapeRect, scale: f32) -> Vec<(TabBtn, D2
     if island.has_media {
         tabs.push(TabBtn::Tab(Tab::Music));
     }
-    for t in [Tab::Home, Tab::Notices, Tab::Clips, Tab::Shelf, Tab::Controls, Tab::Audio] {
+    for t in [Tab::Home, Tab::Links, Tab::Clips, Tab::Shelf, Tab::Controls, Tab::Audio] {
         tabs.push(TabBtn::Tab(t));
     }
     let (bw, gap, sep) = (s(30.0), s(4.0), s(17.0));
@@ -227,7 +238,12 @@ fn draw_list(c: &Ctx, e: &Extra, body: ShapeRect, empty: &str, accent: [f32; 3])
         }
         text::draw(c.d2d, &c.fonts.icon, c.brush, it.glyph, rect(r.left + c.s(6.0), r.top, c.s(26.0), h));
         let tx = r.left + c.s(38.0);
-        let right = if it.on { r.right - c.s(30.0) } else { r.right - c.s(10.0) };
+        let right = if it.on || it.close { r.right - c.s(34.0) } else { r.right - c.s(10.0) };
+        if it.close && hovered(e, &r) {
+            let x = list_close(&r, c.scale);
+            c.white(if hovered(e, &x) { 0.95 } else { 0.5 });
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, glyph::CLOSE, x);
+        }
         if it.sub.is_empty() {
             c.white(0.93);
             text::draw(c.d2d, &c.fonts.body, c.brush, &it.title, rect(tx, r.top, right - tx, h));
@@ -417,9 +433,13 @@ fn fmt_time(d: std::time::Duration) -> String {
 
 /// Fundo imersivo: as cores da capa espalhadas pela ilha, andando devagar enquanto toca.
 fn ambient(c: &Ctx, m: &MediaView, area: D2D_RECT_F, radius: f32, strength: f32) {
+    // Um pouco maior que o vidro: a borda da janela corta, e não sobra fio cinza no contorno.
+    let grow = c.s(1.5);
+    let area = D2D_RECT_F { left: area.left - grow, top: area.top - grow, right: area.right + grow, bottom: area.bottom + grow };
+    let radius = radius + grow;
     let Some(bmp) = m.ambient else {
         // Sem capa: um véu suave na cor de destaque.
-        c.color(m.accent[0], m.accent[1], m.accent[2], 0.10 * strength);
+        c.color(m.accent[0] * 0.3, m.accent[1] * 0.3, m.accent[2] * 0.3, 0.5 * strength);
         c.fill_round(area, radius);
         return;
     };
@@ -435,12 +455,12 @@ fn ambient(c: &Ctx, m: &MediaView, area: D2D_RECT_F, radius: f32, strength: f32)
             let ox = area.left - (w * zoom - w) * 0.5 + dx;
             let oy = area.top - (h * zoom - h) * 0.5 + dy;
             brush.SetTransform(&Matrix3x2 { m11: kx, m12: 0.0, m21: 0.0, m22: ky, m31: ox, m32: oy });
-            brush.SetOpacity(c.alpha * 0.55 * strength);
+            brush.SetOpacity(c.alpha * 0.92 * strength);
             c.d2d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: radius, radiusY: radius }, &brush);
         }
     }
     // Véu escuro por cima: o texto continua legível com qualquer capa.
-    c.color(0.0, 0.0, 0.0, 0.22 * strength);
+    c.color(0.0, 0.0, 0.0, 0.30 * strength);
     c.fill_round(area, radius);
 }
 
@@ -519,9 +539,10 @@ fn reserved(c: &Ctx, island: &Island) -> f32 {
     island.indicators() as f32 * c.s(22.0) + chip
 }
 
-fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
+fn compact(c: &Ctx, island: &Island, m: &MediaView, e: &Extra, shape: ShapeRect) {
     if m.info.playing {
-        ambient(c, m, rect(shape.x, shape.y, shape.w, shape.h), shape.h * 0.5, 0.55);
+        let (g, r) = e.glass;
+        ambient(c, m, rect(g.x, g.y, g.w, g.h), r, 0.85);
     }
     let cy = shape.y + shape.h * 0.5;
     let a = c.s(24.0);
@@ -1095,7 +1116,7 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
         (Kind::Idle, _) => indicators(c, island, shape),
         (Kind::Compact, _) => {
             match (island.activities().first().copied(), media) {
-                (Some(ActKey::Media), Some(m)) => compact(c, island, m, shape),
+                (Some(ActKey::Media), Some(m)) => compact(c, island, m, e, shape),
                 (Some(ActKey::Media), None) | (None, _) => {}
                 (Some(k), _) => compact_activity(c, island, k, e, shape),
             }
@@ -1111,7 +1132,8 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
         (Kind::Expanded, _) => {
             // Fundo imersivo com as cores da capa em todas as abas enquanto há música.
             if let Some(m) = media.filter(|_| island.has_media) {
-                ambient(c, m, rect(shape.x, shape.y, shape.w, shape.h), island.corner_radius() * c.scale, if m.info.playing { 1.0 } else { 0.6 });
+                let (g, r) = e.glass;
+                ambient(c, m, rect(g.x, g.y, g.w, g.h), r, if m.info.playing { 1.0 } else { 0.7 });
             }
             let accent = media.filter(|_| island.has_media).map_or_else(
                 || {
@@ -1127,7 +1149,7 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
                     expanded_media(c, m, body);
                     activity_list(c, island, media, e, body);
                 }
-                (Tab::Notices, _) => draw_list(c, e, body, "Nenhuma notificação por enquanto", accent),
+                (Tab::Links, _) => draw_list(c, e, body, "", accent),
                 (Tab::Clips, _) => draw_list(c, e, body, "Nada copiado ainda", accent),
                 (Tab::Shelf, _) => draw_list(c, e, body, "Arraste arquivos para a ilha para guardá-los aqui", accent),
                 (Tab::Audio, _) => draw_list(c, e, body, "Nenhuma saída de som encontrada", accent),
@@ -1431,7 +1453,7 @@ mod tests {
     fn activity_views_show_progress_size_and_names() {
         let mut i = Island::new();
         let now = std::time::Instant::now();
-        let e = Extra { now, agents: &[], cursor: None, list: &[], volume: None, brightness: None };
+        let e = Extra { now, agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0) };
         i.start_conversion(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 });
         i.start_conversion(ConvProgress { job: 2, label: "MP4", verb: false, permille: 420 });
         let v = act_view(&i, ActKey::Conv(2), None, &e).unwrap();
@@ -1448,7 +1470,7 @@ mod tests {
         let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, &e).unwrap();
         assert_eq!((v.value.as_str(), v.short.as_str()), ("68%", "68%"));
         assert!(i.add_stopwatch(now));
-        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[], cursor: None, list: &[], volume: None, brightness: None }).unwrap();
+        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0) }).unwrap();
         assert_eq!(v.value, "1:05");
         assert_eq!(pct(4), "1%");
     }
