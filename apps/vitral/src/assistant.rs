@@ -418,7 +418,7 @@ fn open_url(url: &str) -> bool {
     r.0 as isize > 32
 }
 
-fn copy_text(s: &str) -> bool {
+pub(crate) fn copy_text(s: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
     let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {

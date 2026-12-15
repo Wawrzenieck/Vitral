@@ -230,7 +230,38 @@ pub enum Kind {
     Expanded,
 }
 
+/// Abas da ilha aberta (a fileira de ícones no topo).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    /// Escolhe sozinha: música se houver, senão o início.
+    Auto,
+    Music,
+    Home,
+    Notices,
+    Clips,
+    Shelf,
+    Controls,
+    Audio,
+}
+
+impl Default for Tab {
+    fn default() -> Self {
+        Tab::Auto
+    }
+}
+
+/// Altura da fileira de abas (DIP).
+pub const TAB_H: f32 = 36.0;
+/// Altura de cada linha das listas (avisos, copiados, prateleira, saídas de som).
+pub const LIST_ROW: f32 = 40.0;
+/// Quantas linhas as listas mostram.
+pub const LIST_MAX: usize = 5;
+
 pub struct Island {
+    /// Aba escolhida na ilha aberta (volta a `Auto` quando ela fecha).
+    pub tab: Tab,
+    /// Quantas linhas a aba de lista atual tem (decide a altura).
+    pub tab_rows: usize,
     pub w: Spring,
     pub h: Spring,
     pub fade: Spring,
@@ -313,6 +344,9 @@ struct Content {
     chip: bool,
     /// Linhas de atividades na ilha aberta.
     rows: usize,
+    /// Aba mostrada na ilha aberta e quantas linhas a lista dela tem.
+    view: Tab,
+    tab_rows: usize,
 }
 
 fn size_of(kind: Kind, c: Content) -> (f32, f32) {
@@ -334,15 +368,22 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
         Kind::Popup => (320.0, 50.0),
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
         Kind::Expanded => {
-            let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };
-            let (w, h) = if c.media && c.lyrics {
-                (440.0, 246.0)
-            } else if c.media {
-                (440.0, 192.0)
-            } else {
-                (404.0, 124.0 + c.agents.min(3) as f32 * 26.0)
+            let (w, h) = match c.view {
+                Tab::Notices | Tab::Clips | Tab::Shelf | Tab::Audio => (440.0, 16.0 + c.tab_rows.clamp(1, LIST_MAX) as f32 * LIST_ROW),
+                Tab::Controls => (440.0, 132.0),
+                _ => {
+                    let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };
+                    let (w, h) = if c.view == Tab::Music && c.lyrics {
+                        (440.0, 196.0)
+                    } else if c.view == Tab::Music {
+                        (440.0, 146.0)
+                    } else {
+                        (440.0, 124.0 + c.agents.min(3) as f32 * 26.0)
+                    };
+                    (w, h + rows)
+                }
             };
-            (w, h + rows)
+            (w, h + TAB_H)
         }
     }
 }
@@ -351,6 +392,8 @@ impl Island {
     pub fn new() -> Self {
         let (w, h) = size_of(Kind::Idle, Content::default());
         Self {
+            tab: Tab::Auto,
+            tab_rows: 0,
             w: Spring::new(w, 0.42, 0.78).with_epsilon(0.05),
             h: Spring::new(h, 0.42, 0.82).with_epsilon(0.05),
             fade: Spring::new(1.0, 0.22, 1.0).with_epsilon(0.002),
@@ -407,6 +450,17 @@ impl Island {
             primary: None,
             chip: false,
             rows: self.rows().len(),
+            view: self.view(),
+            tab_rows: self.tab_rows,
+        }
+    }
+
+    /// A aba que aparece de verdade (resolve "automática" e música sem nada tocando).
+    pub fn view(&self) -> Tab {
+        match self.tab {
+            Tab::Auto | Tab::Music if self.has_media => Tab::Music,
+            Tab::Auto | Tab::Music => Tab::Home,
+            t => t,
         }
     }
 
@@ -461,7 +515,7 @@ impl Island {
 
     /// Linhas da ilha aberta: as atividades que a parte de cima não mostra.
     pub fn rows(&self) -> Vec<ActKey> {
-        let home = !self.has_media;
+        let home = self.view() != Tab::Music;
         let mut v: Vec<ActKey> = self.activities().into_iter().filter(|k| *k != ActKey::Media && !(home && *k == ActKey::Timer)).collect();
         if !home && self.agents_active() {
             v.insert(v.len().min(MAX_ROWS - 1), ActKey::Agents);
@@ -801,6 +855,9 @@ impl Island {
             let acts = self.activities();
             content.primary = acts.first().copied();
             content.chip = acts.len() > 1;
+        }
+        if kind != Kind::Expanded {
+            self.tab = Tab::Auto;
         }
         let (tw, th) = size_of(kind, content);
         let changed = popup_changed || kind != self.kind || tw != self.w.target || th != self.h.target;

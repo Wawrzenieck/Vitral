@@ -448,3 +448,12 @@ para de vez ao terminar); o microfone usa o reconhecimento de fala do Windows nu
 enquanto ouve. O modo "fixo na área de trabalho" mantém essa janela sempre criada: ainda falta medir quanto
 ela soma (estimativa: poucos MB, como a busca aberta). Primeiro quadro em 1397 ms (recém-compilado).
 CSV: `medicoes/vitral-2026-12-15_19-06-57.csv`.
+
+## 2026-12-15 — Ilha imersiva: abas, player novo e fundo com as cores da capa
+
+Build release novo, música tocando no navegador, ilha usada de verdade (todas as abas abertas e fechadas).
+2 minutos: **13,4 MB de RAM privada** e CPU média perto de 0 (picos de até 7% só nos cliques e na
+animação de abrir). O fundo colorido usa a capa reduzida a 12×12 pixels (576 bytes) esticada pela GPU; a
+barra ondulada e o fundo só andam quando a ilha já redesenha (barrinhas do som ou 1 vez por segundo).
+As listas (avisos, copiados, prateleira, saídas de som) só são montadas com a ilha aberta.
+CSV: `medicoes/vitral-2026-12-15_19-30-18.csv`.

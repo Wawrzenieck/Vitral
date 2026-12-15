@@ -231,7 +231,8 @@ struct Gfx {
     brush: ID2D1SolidColorBrush,
     fonts: Fonts,
     /// Capa atual na placa de vídeo (chave = endereço do Arc da capa).
-    art: Option<(usize, ID2D1Bitmap1)>,
+    /// Capa da música e o "ambiente" dela (a capa reduzida a 12×12, esticada vira o fundo da ilha).
+    art: Option<(usize, ID2D1Bitmap1, Option<ID2D1Bitmap1>)>,
 }
 
 pub struct App {
@@ -292,6 +293,14 @@ pub struct App {
     google: Option<crate::googlebar::Watcher>,
     toast_read_at: Option<Instant>,
     toast_last: Option<(String, Instant)>,
+    /// Últimas notificações (para a aba de avisos da ilha): (título, texto, quando).
+    notices: Vec<(String, String, Instant)>,
+    /// Saídas de som (lidas ao abrir a aba de som).
+    audio_outs: Vec<vitral_system::audio::Output>,
+    /// Linha da lista que acabou de ser usada (mostra um ✓ por um instante).
+    list_flash: Option<(usize, Instant)>,
+    /// Última vez que o brilho foi mandado ao arrastar (evita mandar a cada pixel).
+    bright_sent: Option<Instant>,
     battery_saver: bool,
     dirty: bool,
     bg_dirty: bool,
@@ -581,6 +590,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             google: None,
             toast_read_at: None,
             toast_last: None,
+            notices: Vec::new(),
+            audio_outs: Vec::new(),
+            list_flash: None,
+            bright_sent: None,
             battery_saver: false,
             dirty: true,
             bg_dirty: true,
@@ -1126,6 +1139,14 @@ impl App {
                 wait = Some(wait.map_or(t, |w| w.min(t)));
             }
         }
+        // Ilha aberta com música tocando: o tempo e a barra andam de segundo em segundo.
+        if self.island.kind == Kind::Expanded && self.island.has_media {
+            if let Some(info) = self.media_info.as_ref().filter(|i| i.playing && i.duration.as_secs() > 0) {
+                let frac = info.position_now().as_secs_f64().fract();
+                let t = now + Duration::from_secs_f64((1.0 - frac).max(0.05)) + Duration::from_millis(5);
+                wait = Some(wait.map_or(t, |w| w.min(t)));
+            }
+        }
         // Barrinhas dançando: ~24 quadros por segundo só enquanto a música toca na pílula.
         if self.bars_live() {
             let t = self.last_frame + Duration::from_millis(1000 / BARS_FPS);
@@ -1274,6 +1295,12 @@ impl App {
         };
         let now = Instant::now();
         let levels = self.bars_live().then_some(self.levels);
+        let vol_now = if self.island.kind == Kind::Expanded { self.volume.as_ref().and_then(|v| v.get()) } else { None };
+        let list = if self.island.kind == Kind::Expanded { self.tab_list() } else { Vec::new() };
+        if self.island.tab_rows != list.len() {
+            self.island.tab_rows = list.len();
+            self.dirty = true;
+        }
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
         if live && self.bg_dirty {
@@ -1299,12 +1326,12 @@ impl App {
 
         // Capa nova → bitmap novo (só quando muda de música).
         let art_key = self.media_art.as_ref().map(|a| Arc::as_ptr(a) as usize);
-        if g.art.as_ref().map(|(k, _)| *k) != art_key {
+        if g.art.as_ref().map(|(k, _, _)| *k) != art_key {
             g.art = None;
             if let (Some(a), Some(k)) = (&self.media_art, art_key) {
                 watchdog::busy(watchdog::Ui::Cover);
                 match unsafe { create_bitmap(&g.gpu, a) } {
-                    Ok(b) => g.art = Some((k, b)),
+                    Ok(b) => g.art = Some((k, b, unsafe { create_ambient(&g.gpu, a) }.ok())),
                     Err(e) => log::warn!("capa: não deu para criar o bitmap: {e}"),
                 }
             }
@@ -1343,12 +1370,14 @@ impl App {
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
                 levels,
+                volume: vol_now,
                 info,
-                art: g.art.as_ref().map(|(_, b)| b),
+                art: g.art.as_ref().map(|(_, b, _)| b),
+                ambient: g.art.as_ref().and_then(|(_, _, a)| a.as_ref()),
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
                 accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
             });
-            let extra = draw::Extra { now, agents: self.agents.list() };
+            let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness };
             // Conteúdo novo entra subindo um pouquinho enquanto aparece.
             let mut inner = visible;
             if !crate::appearance::reduced_motion() {
@@ -1692,6 +1721,12 @@ impl App {
         self.toast_last = Some((key, Instant::now()));
         let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
+        {
+            let title = if self.flow_fx.privacy || n.title.is_empty() { cut(&n.app, 40) } else if n.app.is_empty() { cut(&n.title, 80) } else { format!("{} · {}", cut(&n.app, 30), cut(&n.title, 70)) };
+            let body = if self.flow_fx.privacy { String::new() } else { cut(&n.body, 120).replace(['\r', '\n'], " ") };
+            self.notices.insert(0, (title, body, Instant::now()));
+            self.notices.truncate(crate::island::LIST_MAX);
+        }
         let popup = if self.flow_fx.privacy {
             // Modo privacidade: só quem mandou, sem o conteúdo.
             let app = if n.app.is_empty() { vitral_core::i18n::tr("Nova notificação").into_owned() } else { cut(&n.app, 40) };
@@ -3215,12 +3250,157 @@ impl App {
     }
 
     /// Clique na ilha aberta sem música: temporizador.
-    fn click_home(&mut self, x: f32, y: f32) -> bool {
-        if !(self.island.kind == Kind::Expanded && !self.island.has_media) {
+    /// Parte da ilha aberta abaixo das abas (ou a ilha toda no painel de agentes e fechada).
+    fn body_shape(&self) -> vitral_glass::ShapeRect {
+        let shape = self.island.visible(self.win_size().0, self.scale);
+        if self.island.kind == Kind::Expanded && !self.island.agents_panel { draw::body(shape, self.scale) } else { shape }
+    }
+
+    /// Linhas da aba de lista aberta.
+    fn tab_list(&self) -> Vec<draw::ListItem> {
+        use crate::island::{LIST_MAX, Tab};
+        use crate::text::glyph;
+        let flash = self.list_flash.filter(|(_, t)| t.elapsed() < Duration::from_millis(1400)).map(|(i, _)| i);
+        let item = |i: usize, g: &'static str, title: String, sub: String, on: bool| draw::ListItem { glyph: g, title, sub, on: on || flash == Some(i) };
+        let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect::<String>();
+        match self.island.view() {
+            Tab::Notices => self
+                .notices
+                .iter()
+                .enumerate()
+                .map(|(i, (t, b, at))| {
+                    let ago = at.elapsed().as_secs() / 60;
+                    let when = if ago == 0 { vitral_core::i18n::tr("agora").into_owned() } else { crate::text::trf("há {} min", &ago.to_string()) };
+                    item(i, glyph::BELL, t.clone(), if b.is_empty() { when } else { format!("{when} · {b}") }, false)
+                })
+                .collect(),
+            Tab::Clips => self
+                .search
+                .as_ref()
+                .map(|d| d.history.items.iter().take(LIST_MAX).enumerate().map(|(i, c)| item(i, "\u{E77F}", one_line(&c.text), c.app.trim_end_matches(".exe").to_string(), false)).collect())
+                .unwrap_or_default(),
+            Tab::Shelf => self
+                .search
+                .as_ref()
+                .map(|d| {
+                    d.shelf.files.iter().rev().take(LIST_MAX).enumerate().map(|(i, p)| {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let dir = p.parent().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        item(i, "\u{E8A5}", name, dir, false)
+                    }).collect()
+                })
+                .unwrap_or_default(),
+            Tab::Audio => self.audio_outs.iter().take(LIST_MAX).enumerate().map(|(i, o)| item(i, glyph::HEADPHONE, o.name.clone(), o.full.clone(), o.default)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Clique na fileira de abas ou nas abas novas (listas e controles).
+    fn click_tabs(&mut self, x: f32, y: f32) -> bool {
+        use crate::island::Tab;
+        if self.island.kind != Kind::Expanded || self.island.agents_panel {
             return false;
         }
-        let (w, _) = self.win_size();
-        let l = draw::home_layout(self.island.visible(w, self.scale), self.scale, self.island.timer.is_some());
+        let shape = self.island.visible(self.win_size().0, self.scale);
+        for (b, r) in draw::tab_bar(&self.island, shape, self.scale) {
+            if draw::hit(&r, x, y) {
+                match b {
+                    draw::TabBtn::Settings => self.open_preferences(),
+                    draw::TabBtn::Tab(t) => {
+                        log::info!("ilha: aba {}", draw::tab_name(b));
+                        self.island.tab = t;
+                        self.list_flash = None;
+                        if t == Tab::Audio {
+                            self.audio_outs = vitral_system::audio::outputs();
+                        }
+                        self.island.tab_rows = self.tab_list().len();
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+        }
+        let body = draw::body(shape, self.scale);
+        let view = self.island.view();
+        match view {
+            Tab::Controls => self.drag_controls(x, y, true),
+            Tab::Notices | Tab::Clips | Tab::Shelf | Tab::Audio => {
+                let n = self.tab_list().len();
+                let Some(i) = draw::list_rows(body, self.scale, n).iter().position(|r| draw::hit(r, x, y)) else { return false };
+                match view {
+                    Tab::Notices => {
+                        if i < self.notices.len() {
+                            self.notices.remove(i);
+                        }
+                    }
+                    Tab::Clips => {
+                        if let Some(c) = self.search.as_ref().and_then(|d| d.history.items.get(i)) {
+                            if crate::assistant::copy_text(&c.text) {
+                                self.list_flash = Some((i, Instant::now()));
+                            }
+                        }
+                    }
+                    Tab::Shelf => {
+                        if let Some(p) = self.search.as_ref().and_then(|d| d.shelf.files.iter().rev().nth(i)) {
+                            crate::apps::launch(&p.to_string_lossy());
+                        }
+                    }
+                    _ => {
+                        if let Some(o) = self.audio_outs.get(i) {
+                            log::info!("ilha: saída de som {}", o.name);
+                            vitral_system::audio::set_default(&o.id);
+                            self.audio_outs = vitral_system::audio::outputs();
+                        }
+                    }
+                }
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Volume e brilho na aba de controles (clique ou arrastar).
+    fn drag_controls(&mut self, x: f32, y: f32, click: bool) -> bool {
+        let body = self.body_shape();
+        let [(vi, vb, vh), (_, bb, bh)] = draw::controls_layout(body, self.scale);
+        let frac = |b: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F| ((x - b.left) / (b.right - b.left)).clamp(0.0, 1.0);
+        if let Some(v) = &self.volume {
+            if click && draw::hit(&vi, x, y) {
+                if let Some((_, mute)) = v.get() {
+                    v.set_mute(!mute);
+                }
+                self.dirty = true;
+                return true;
+            }
+            if draw::hit(&vh, x, y) {
+                v.set(frac(vb));
+                if v.get().is_some_and(|(_, m)| m) {
+                    v.set_mute(false);
+                }
+                self.dirty = true;
+                return true;
+            }
+        }
+        if draw::hit(&bh, x, y) {
+            let p = (frac(bb) * 100.0).round() as u32;
+            self.brightness = Some(p);
+            // Arrastando: manda no máximo a cada 120 ms (o monitor externo é lento).
+            if click || self.bright_sent.is_none_or(|t| t.elapsed() >= Duration::from_millis(120)) {
+                self.bright_sent = Some(Instant::now());
+                flowapp::set_brightness(p as u8);
+            }
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    fn click_home(&mut self, x: f32, y: f32) -> bool {
+        if !(self.island.kind == Kind::Expanded && self.island.view() == crate::island::Tab::Home) {
+            return false;
+        }
+        let l = draw::home_layout(self.body_shape(), self.scale, self.island.timer.is_some());
         if self.island.stopwatches.len() < crate::island::MAX_STOPWATCHES && draw::hit(&l.stopwatch, x, y) {
             if self.island.add_stopwatch(Instant::now()) {
                 log::info!("cronômetro iniciado ({} rodando)", self.island.stopwatches.len());
@@ -3249,11 +3429,10 @@ impl App {
 
     /// Clique numa linha de atividade da ilha aberta: fixa/solta; o × fecha o cronômetro.
     fn click_activities(&mut self, x: f32, y: f32) -> bool {
-        if self.island.kind != Kind::Expanded || self.island.agents_panel {
+        if self.island.kind != Kind::Expanded || self.island.agents_panel || !matches!(self.island.view(), crate::island::Tab::Music | crate::island::Tab::Home) {
             return false;
         }
-        let (w, _) = self.win_size();
-        let shape = self.island.visible(w, self.scale);
+        let shape = self.body_shape();
         for (key, row, close) in draw::activity_rows(&self.island, shape, self.scale) {
             if let (Some(c), crate::island::ActKey::Stopwatch(id)) = (close, key) {
                 if draw::hit(&c, x, y) {
@@ -3291,11 +3470,29 @@ impl App {
 
     /// Clique na ilha aberta com música: botões, barra de progresso, capa/título.
     fn click_media(&mut self, x: f32, y: f32) -> bool {
-        if !(self.island.kind == Kind::Expanded && self.island.has_media) {
+        if !(self.island.kind == Kind::Expanded && self.island.view() == crate::island::Tab::Music) {
             return false;
         }
-        let (w, _) = self.win_size();
-        let l = draw::media_layout(self.island.visible(w, self.scale), self.scale);
+        let l = draw::media_layout(self.body_shape(), self.scale);
+        // Volume: o ícone liga/desliga o mudo; a barra muda o nível.
+        if let Some(v) = &self.volume {
+            if draw::hit(&l.vol_icon, x, y) {
+                if let Some((_, mute)) = v.get() {
+                    v.set_mute(!mute);
+                }
+                self.dirty = true;
+                return true;
+            }
+            if draw::hit(&l.vol_hit, x, y) {
+                let f = ((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0);
+                v.set(f);
+                if v.get().is_some_and(|(_, m)| m) {
+                    v.set_mute(false);
+                }
+                self.dirty = true;
+                return true;
+            }
+        }
         // Barra de progresso: pula para o ponto clicado.
         if draw::hit(&l.bar_hit, x, y) {
             if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
@@ -3350,7 +3547,7 @@ impl App {
             self.dirty = true;
             return true;
         }
-        if draw::agent_button(&self.island, shape, self.scale).is_some_and(|r| draw::hit(&r, x, y)) {
+        if draw::agent_button(&self.island, self.body_shape(), self.scale).is_some_and(|r| draw::hit(&r, x, y)) {
             self.island.agents_panel = true;
             self.island.agents_page = 0;
             self.dirty = true;
@@ -5045,6 +5242,49 @@ unsafe fn create_bitmap(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bit
     }
 }
 
+/// Lado do "ambiente" da capa: tão pequeno que, esticado com suavização, vira um degradê das cores dela.
+const AMBIENT_PX: u32 = 12;
+
+/// Reduz a capa a 12×12 (média de cada bloco) para o fundo imersivo da ilha.
+unsafe fn create_ambient(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bitmap1> {
+    let n = AMBIENT_PX;
+    let (w, h) = (a.width.max(1), a.height.max(1));
+    let mut px = vec![0u8; (n * n * 4) as usize];
+    for by in 0..n {
+        for bx in 0..n {
+            let (x0, x1) = (bx * w / n, ((bx + 1) * w / n).max(bx * w / n + 1).min(w));
+            let (y0, y1) = (by * h / n, ((by + 1) * h / n).max(by * h / n + 1).min(h));
+            let mut sum = [0u64; 4];
+            let mut count = 0u64;
+            // Pula pixels para não percorrer capas grandes inteiras (o resultado é o mesmo).
+            let step = ((x1 - x0) / 8).max(1);
+            for y in (y0..y1).step_by(step as usize) {
+                for x in (x0..x1).step_by(step as usize) {
+                    let i = ((y * w + x) * 4) as usize;
+                    if let Some(p) = a.bgra.get(i..i + 4) {
+                        for k in 0..4 {
+                            sum[k] += p[k] as u64;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            let o = ((by * n + bx) * 4) as usize;
+            for k in 0..4 {
+                px[o + k] = (sum[k] / count.max(1)) as u8;
+            }
+        }
+    }
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        colorContext: std::mem::ManuallyDrop::new(None),
+    };
+    unsafe { gpu.d2d.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &props) }
+}
+
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.check_fullscreen();
@@ -5280,6 +5520,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.island.set_hovered(true, Instant::now());
                 if a.island.kind == Kind::Expanded {
                     a.dirty = true;
+                    // Arrastando com o botão apertado: volume e brilho seguem o mouse.
+                    if wp.0 & 1 != 0 {
+                        match a.island.view() {
+                            crate::island::Tab::Controls => {
+                                a.drag_controls(x, y, false);
+                            }
+                            crate::island::Tab::Music => {
+                                let l = draw::media_layout(a.body_shape(), a.scale);
+                                if draw::hit(&l.vol_hit, x, y) {
+                                    if let Some(v) = &a.volume {
+                                        v.set(((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 LRESULT(0)
             }
@@ -5293,7 +5550,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
-                if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {

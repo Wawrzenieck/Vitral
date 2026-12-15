@@ -9,7 +9,7 @@ use vitral_media::MediaInfo;
 use vitral_glass::ShapeRect;
 
 use crate::activity::TaskKind;
-use crate::island::{ActKey, CHIP_W, Island, Kind, MAX_ROWS, Popup, ROW_H};
+use crate::island::{ActKey, CHIP_W, Island, Kind, LIST_MAX, LIST_ROW, MAX_ROWS, Popup, ROW_H, TAB_H, Tab};
 use crate::text::{self, Fonts, glyph};
 
 pub struct Ctx<'a> {
@@ -61,6 +61,8 @@ pub struct MediaView<'a> {
     pub info: &'a MediaInfo,
     pub art: Option<&'a ID2D1Bitmap1>,
     pub art_px: f32,
+    /// A capa reduzida a poucos pixels: esticada, vira o fundo colorido da ilha.
+    pub ambient: Option<&'a ID2D1Bitmap1>,
     pub accent: [f32; 3],
     /// Linha da letra cantada agora (se houver letra sincronizada).
     pub line: Option<&'a str>,
@@ -68,6 +70,8 @@ pub struct MediaView<'a> {
     pub next_line: Option<&'a str>,
     /// Altura das três barrinhas (0..1); None = paradas.
     pub levels: Option<[f32; 3]>,
+    /// Volume do Windows (nível, mudo).
+    pub volume: Option<(f32, bool)>,
 }
 
 /// Outras coisas para desenhar além da música.
@@ -75,6 +79,211 @@ pub struct Extra<'a> {
     pub now: std::time::Instant,
     /// Agentes de IA trabalhando: (nome, há quanto tempo).
     pub agents: &'a [crate::agents::Session],
+    /// Onde o mouse está (para o realce das abas e das linhas).
+    pub cursor: Option<(f32, f32)>,
+    /// Linhas da aba de lista aberta (avisos, copiados, prateleira, saídas de som).
+    pub list: &'a [ListItem],
+    /// Volume e brilho para a aba de controles.
+    pub volume: Option<(f32, bool)>,
+    pub brightness: Option<u32>,
+}
+
+/// Uma linha das listas da ilha.
+pub struct ListItem {
+    pub glyph: &'static str,
+    pub title: String,
+    pub sub: String,
+    /// Marcada (saída de som atual).
+    pub on: bool,
+}
+
+/// Botões da fileira de abas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TabBtn {
+    Tab(Tab),
+    Settings,
+}
+
+fn tab_glyph(b: TabBtn) -> &'static str {
+    match b {
+        TabBtn::Tab(Tab::Music | Tab::Auto) => glyph::MUSIC,
+        TabBtn::Tab(Tab::Home) => "\u{E80F}",
+        TabBtn::Tab(Tab::Notices) => glyph::BELL,
+        TabBtn::Tab(Tab::Clips) => "\u{E77F}",
+        TabBtn::Tab(Tab::Shelf) => "\u{E8B7}",
+        TabBtn::Tab(Tab::Controls) => "\u{E9E9}",
+        TabBtn::Tab(Tab::Audio) => glyph::HEADPHONE,
+        TabBtn::Settings => glyph::SETTINGS,
+    }
+}
+
+/// Nome de cada aba (dica ao parar o mouse).
+pub fn tab_name(b: TabBtn) -> &'static str {
+    match b {
+        TabBtn::Tab(Tab::Music | Tab::Auto) => "Música",
+        TabBtn::Tab(Tab::Home) => "Início",
+        TabBtn::Tab(Tab::Notices) => "Notificações",
+        TabBtn::Tab(Tab::Clips) => "Copiados",
+        TabBtn::Tab(Tab::Shelf) => "Prateleira",
+        TabBtn::Tab(Tab::Controls) => "Controles",
+        TabBtn::Tab(Tab::Audio) => "Saída de som",
+        TabBtn::Settings => "Configurações",
+    }
+}
+
+/// Posições dos botões da fileira de abas.
+pub fn tab_bar(island: &Island, shape: ShapeRect, scale: f32) -> Vec<(TabBtn, D2D_RECT_F)> {
+    let s = |v: f32| v * scale;
+    let mut tabs = Vec::with_capacity(9);
+    if island.has_media {
+        tabs.push(TabBtn::Tab(Tab::Music));
+    }
+    for t in [Tab::Home, Tab::Notices, Tab::Clips, Tab::Shelf, Tab::Controls, Tab::Audio] {
+        tabs.push(TabBtn::Tab(t));
+    }
+    let (bw, gap, sep) = (s(30.0), s(4.0), s(17.0));
+    let n = tabs.len() as f32;
+    let total = (n + 1.0) * bw + (n - 1.0) * gap + sep;
+    let mut x = shape.x + (shape.w - total) * 0.5;
+    let y = shape.y + s(6.0);
+    let mut out: Vec<(TabBtn, D2D_RECT_F)> = tabs
+        .into_iter()
+        .map(|t| {
+            let r = rect(x, y, bw, s(26.0));
+            x += bw + gap;
+            (t, r)
+        })
+        .collect();
+    out.push((TabBtn::Settings, rect(x - gap + sep, y, bw, s(26.0))));
+    out
+}
+
+/// Parte da ilha aberta abaixo da fileira de abas.
+pub fn body(shape: ShapeRect, scale: f32) -> ShapeRect {
+    let t = TAB_H * scale;
+    ShapeRect { y: shape.y + t, h: (shape.h - t).max(0.0), ..shape }
+}
+
+/// Linhas das listas (dentro de `body`).
+pub fn list_rows(body: ShapeRect, scale: f32, n: usize) -> Vec<D2D_RECT_F> {
+    let s = |v: f32| v * scale;
+    (0..n.min(LIST_MAX)).map(|i| rect(body.x + s(12.0), body.y + s(4.0) + i as f32 * s(LIST_ROW), body.w - s(24.0), s(LIST_ROW - 4.0))).collect()
+}
+
+/// Aba de controles: (ícone, barra, área de toque) do volume e do brilho.
+pub fn controls_layout(body: ShapeRect, scale: f32) -> [(D2D_RECT_F, D2D_RECT_F, D2D_RECT_F); 2] {
+    let s = |v: f32| v * scale;
+    std::array::from_fn(|i| {
+        let y = body.y + s(16.0) + i as f32 * s(50.0);
+        let icon = rect(body.x + s(18.0), y, s(36.0), s(36.0));
+        let bar = rect(body.x + s(66.0), y + s(15.0), body.w - s(66.0 + 70.0), s(6.0));
+        let hit = rect(bar.left - s(6.0), y, bar.right - bar.left + s(12.0), s(36.0));
+        (icon, bar, hit)
+    })
+}
+
+fn hovered(e: &Extra, r: &D2D_RECT_F) -> bool {
+    e.cursor.is_some_and(|(x, y)| hit(r, x, y))
+}
+
+fn draw_tab_bar(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect, accent: [f32; 3]) {
+    let view = island.view();
+    let bar = tab_bar(island, shape, c.scale);
+    for (b, r) in &bar {
+        let on = matches!(b, TabBtn::Tab(t) if *t == view);
+        if *b == TabBtn::Settings {
+            c.white(0.14);
+            c.fill_round(rect(r.left - c.s(9.0), r.top + c.s(5.0), c.s(1.0), (r.bottom - r.top) - c.s(10.0)), 0.0);
+        }
+        if on || hovered(e, r) {
+            c.white(if on { 0.14 } else { 0.07 });
+            c.fill_round(*r, c.s(9.0));
+        }
+        c.white(if on { 0.98 } else { 0.55 });
+        text::draw(c.d2d, &c.fonts.icon, c.brush, tab_glyph(*b), *r);
+        if on {
+            c.color(accent[0], accent[1], accent[2], 0.95);
+            let cx = (r.left + r.right) * 0.5;
+            c.fill_round(rect(cx - c.s(6.0), r.bottom + c.s(1.5), c.s(12.0), c.s(2.5)), c.s(1.25));
+        }
+    }
+}
+
+/// Aba de lista: avisos, copiados, prateleira ou saídas de som.
+fn draw_list(c: &Ctx, e: &Extra, body: ShapeRect, empty: &str, accent: [f32; 3]) {
+    if e.list.is_empty() {
+        c.white(0.45);
+        text::draw(c.d2d, &c.fonts.body_center, c.brush, empty, rect(body.x, body.y + c.s(4.0), body.w, c.s(LIST_ROW - 4.0)));
+        return;
+    }
+    for (it, r) in e.list.iter().zip(list_rows(body, c.scale, e.list.len())) {
+        let h = r.bottom - r.top;
+        c.white(if hovered(e, &r) { 0.11 } else { 0.055 });
+        c.fill_round(r, c.s(11.0));
+        if it.on {
+            c.color(accent[0], accent[1], accent[2], 0.95);
+        } else {
+            c.white(0.75);
+        }
+        text::draw(c.d2d, &c.fonts.icon, c.brush, it.glyph, rect(r.left + c.s(6.0), r.top, c.s(26.0), h));
+        let tx = r.left + c.s(38.0);
+        let right = if it.on { r.right - c.s(30.0) } else { r.right - c.s(10.0) };
+        if it.sub.is_empty() {
+            c.white(0.93);
+            text::draw(c.d2d, &c.fonts.body, c.brush, &it.title, rect(tx, r.top, right - tx, h));
+        } else {
+            c.white(0.93);
+            text::draw(c.d2d, &c.fonts.body, c.brush, &it.title, rect(tx, r.top + c.s(3.0), right - tx, h * 0.5));
+            c.white(0.5);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &it.sub, rect(tx, r.top + h * 0.5, right - tx, h * 0.5 - c.s(2.0)));
+        }
+        if it.on {
+            c.color(accent[0], accent[1], accent[2], 0.95);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CHECK, rect(right, r.top, c.s(24.0), h));
+        }
+    }
+}
+
+/// Barrinha de nível com bolinha na ponta (volume e brilho).
+fn slider(c: &Ctx, bar: D2D_RECT_F, frac: f32, col: [f32; 3], dim: bool) {
+    let h = bar.bottom - bar.top;
+    c.white(0.14);
+    c.fill_round(bar, h * 0.5);
+    let w = (bar.right - bar.left) * frac.clamp(0.0, 1.0);
+    if dim {
+        c.white(0.35);
+    } else {
+        c.color(col[0], col[1], col[2], 0.95);
+    }
+    c.fill_round(D2D_RECT_F { right: bar.left + w.max(h), ..bar }, h * 0.5);
+    let k = h * 2.2;
+    let (kx, ky) = (bar.left + w, (bar.top + bar.bottom) * 0.5);
+    c.white(0.97);
+    c.fill_round(rect(kx - k * 0.5, ky - k * 0.5, k, k), k * 0.5);
+}
+
+fn draw_controls(c: &Ctx, e: &Extra, body: ShapeRect, accent: [f32; 3]) {
+    let [(vi, vb, _), (bi, bb, _)] = controls_layout(body, c.scale);
+    let pct_r = |b: D2D_RECT_F| rect(b.right + c.s(12.0), b.top - c.s(10.0), c.s(46.0), c.s(26.0));
+    // Volume
+    let (v, mute) = e.volume.unwrap_or((0.0, false));
+    c.white(if mute { 0.06 } else { 0.10 });
+    c.fill_round(vi, c.s(12.0));
+    c.white(0.9);
+    let g = if mute { glyph::MUTE } else if v < 0.01 { glyph::VOL0 } else if v < 0.34 { glyph::VOL1 } else if v < 0.67 { glyph::VOL2 } else { glyph::VOL3 };
+    text::draw(c.d2d, &c.fonts.icon, c.brush, g, vi);
+    slider(c, vb, v, accent, mute || e.volume.is_none());
+    c.white(0.75);
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, &if e.volume.is_some() { format!("{}%", (v * 100.0).round()) } else { "—".into() }, pct_r(vb));
+    // Brilho
+    c.white(0.10);
+    c.fill_round(bi, c.s(12.0));
+    c.white(0.9);
+    text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::BRIGHTNESS, bi);
+    let b = e.brightness.map(|b| b.min(100) as f32 / 100.0);
+    slider(c, bb, b.unwrap_or(0.0), [1.0, 0.82, 0.35], b.is_none());
+    c.white(0.75);
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, &b.map_or("—".into(), |b| format!("{}%", (b * 100.0).round())), pct_r(bb));
 }
 
 /// Posições dos elementos da ilha aberta com música (px).
@@ -93,34 +302,50 @@ pub struct MediaLayout {
     pub next_lyric: D2D_RECT_F,
     /// Área clicável da barra de progresso (maior que a barra, fácil de acertar).
     pub bar_hit: D2D_RECT_F,
+    /// Volume: ícone (mudo), barra e área de toque.
+    pub vol_icon: D2D_RECT_F,
+    pub vol_bar: D2D_RECT_F,
+    pub vol_hit: D2D_RECT_F,
 }
 
+/// Player: capa à esquerda, nome no meio, botões à direita; embaixo o progresso ondulado,
+/// os tempos nas pontas e o volume no meio. `shape` é a parte abaixo das abas.
 pub fn media_layout(shape: ShapeRect, scale: f32) -> MediaLayout {
     let s = |v: f32| v * scale;
     let (x, y, w) = (shape.x, shape.y, shape.w);
-    let pad = s(18.0);
-    let art = s(86.0);
-    let tx = x + pad + art + s(16.0);
-    let tw = x + w - pad - tx;
-    let row = y + pad + art + s(14.0);
-    let time_w = s(40.0);
-    let cy = row + s(38.0);
-    let cx = x + w * 0.5;
+    let pad = s(20.0);
+    let art = rect(x + pad, y + s(6.0), s(76.0), s(76.0));
+    let acy = (art.top + art.bottom) * 0.5;
     let b = s(34.0);
+    let gap = s(4.0);
+    let next = rect(x + w - pad - b, acy - b * 0.5, b, b);
+    let play = rect(next.left - gap - b * 1.15, acy - b * 0.575, b * 1.15, b * 1.15);
+    let prev = rect(play.left - gap - b, acy - b * 0.5, b, b);
+    let tx = art.right + s(14.0);
+    let tw = (prev.left - s(10.0) - tx).max(s(40.0));
+    let row = art.bottom + s(16.0);
+    let bar = rect(x + pad, row, w - 2.0 * pad, s(4.0));
+    let row2 = row + s(14.0);
+    let cx = x + w * 0.5;
+    let vol_icon = rect(cx - s(78.0), row2 - s(2.0), s(20.0), s(20.0));
+    let vol_bar = rect(cx - s(52.0), row2 + s(7.0), s(124.0), s(4.0));
     MediaLayout {
-        art: rect(x + pad, y + pad, art, art),
-        title: rect(tx, y + pad + s(4.0), tw, s(22.0)),
-        artist: rect(tx, y + pad + s(28.0), tw, s(20.0)),
-        source: rect(tx, y + pad + s(52.0), tw, s(18.0)),
-        t_left: rect(x + pad, row, time_w, s(14.0)),
-        bar: rect(x + pad + time_w + s(6.0), row + s(5.0), w - 2.0 * (pad + time_w + s(6.0)), s(4.0)),
-        t_right: rect(x + w - pad - time_w, row, time_w, s(14.0)),
-        prev: rect(cx - b * 1.5 - s(12.0), cy - b * 0.5, b, b),
-        play: rect(cx - b * 0.5, cy - b * 0.5, b, b),
-        next: rect(cx + b * 0.5 + s(12.0), cy - b * 0.5, b, b),
-        lyric: rect(x + pad, cy + b * 0.5 + s(6.0), w - 2.0 * pad, s(24.0)),
-        next_lyric: rect(x + pad, cy + b * 0.5 + s(30.0), w - 2.0 * pad, s(20.0)),
-        bar_hit: rect(x + pad + time_w, row - s(6.0), w - 2.0 * (pad + time_w), s(26.0)),
+        art,
+        title: rect(tx, acy - s(30.0), tw, s(22.0)),
+        artist: rect(tx, acy - s(8.0), tw, s(18.0)),
+        source: rect(tx, acy + s(12.0), tw, s(18.0)),
+        t_left: rect(x + pad, row2, s(60.0), s(16.0)),
+        bar,
+        t_right: rect(x + w - pad - s(60.0), row2, s(60.0), s(16.0)),
+        prev,
+        play,
+        next,
+        lyric: rect(x + pad, row2 + s(24.0), w - 2.0 * pad, s(24.0)),
+        next_lyric: rect(x + pad, row2 + s(48.0), w - 2.0 * pad, s(20.0)),
+        bar_hit: rect(x + pad - s(4.0), row - s(9.0), w - 2.0 * pad + s(8.0), s(22.0)),
+        vol_icon,
+        vol_bar,
+        vol_hit: rect(vol_bar.left - s(6.0), row2 - s(4.0), vol_bar.right - vol_bar.left + s(12.0), s(24.0)),
     }
 }
 
@@ -190,6 +415,57 @@ fn fmt_time(d: std::time::Duration) -> String {
     if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
 }
 
+/// Fundo imersivo: as cores da capa espalhadas pela ilha, andando devagar enquanto toca.
+fn ambient(c: &Ctx, m: &MediaView, area: D2D_RECT_F, radius: f32, strength: f32) {
+    let Some(bmp) = m.ambient else {
+        // Sem capa: um véu suave na cor de destaque.
+        c.color(m.accent[0], m.accent[1], m.accent[2], 0.10 * strength);
+        c.fill_round(area, radius);
+        return;
+    };
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    // Fase lenta tirada da posição da música (anda só tocando, sem relógio extra).
+    let t = if crate::appearance::reduced_motion() { 0.0 } else { m.info.position_now().as_secs_f32() * 0.12 };
+    let zoom = 1.35 + 0.08 * (t * 0.7).sin();
+    let (dx, dy) = (w * 0.10 * t.sin(), h * 0.12 * (t * 0.8).cos());
+    unsafe {
+        if let Ok(brush) = c.d2d.CreateBitmapBrush(bmp, None, None) {
+            let px = 12.0f32;
+            let (kx, ky) = (w * zoom / px, h * zoom / px);
+            let ox = area.left - (w * zoom - w) * 0.5 + dx;
+            let oy = area.top - (h * zoom - h) * 0.5 + dy;
+            brush.SetTransform(&Matrix3x2 { m11: kx, m12: 0.0, m21: 0.0, m22: ky, m31: ox, m32: oy });
+            brush.SetOpacity(c.alpha * 0.55 * strength);
+            c.d2d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: area, radiusX: radius, radiusY: radius }, &brush);
+        }
+    }
+    // Véu escuro por cima: o texto continua legível com qualquer capa.
+    c.color(0.0, 0.0, 0.0, 0.22 * strength);
+    c.fill_round(area, radius);
+}
+
+/// Cor e nome curto do serviço de música (pelo nome do app ou do site).
+fn service(m: &MediaView) -> Option<((f32, f32, f32), &'static str)> {
+    let k = format!("{} {}", m.info.source, m.info.app_id).to_lowercase();
+    if k.contains("spotify") {
+        Some(((0.12, 0.84, 0.38), "Spotify"))
+    } else if k.contains("deezer") {
+        Some(((0.64, 0.40, 1.0), "Deezer"))
+    } else if k.contains("youtube music") || k.contains("music.youtube") || k.contains("ytmusic") {
+        Some(((1.0, 0.18, 0.22), "YouTube Music"))
+    } else if k.contains("youtube") {
+        Some(((1.0, 0.18, 0.18), "YouTube"))
+    } else if k.contains("apple music") || k.contains("applemusic") {
+        Some(((0.98, 0.26, 0.40), "Apple Music"))
+    } else if k.contains("tidal") {
+        Some(((0.85, 0.90, 1.0), "Tidal"))
+    } else if k.contains("soundcloud") {
+        Some(((1.0, 0.45, 0.10), "SoundCloud"))
+    } else {
+        None
+    }
+}
+
 /// Capa do álbum com cantos arredondados (ou um quadrado na cor de destaque).
 fn draw_art(c: &Ctx, m: &MediaView, r: D2D_RECT_F, radius: f32) {
     // Com as barrinhas animadas ligadas, a capa pulsa com o som e ganha um brilho na cor dela.
@@ -244,6 +520,9 @@ fn reserved(c: &Ctx, island: &Island) -> f32 {
 }
 
 fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
+    if m.info.playing {
+        ambient(c, m, rect(shape.x, shape.y, shape.w, shape.h), shape.h * 0.5, 0.55);
+    }
     let cy = shape.y + shape.h * 0.5;
     let a = c.s(24.0);
     draw_art(c, m, rect(shape.x + c.s(6.0), cy - a * 0.5, a, a), a * 0.5);
@@ -265,46 +544,113 @@ fn compact(c: &Ctx, island: &Island, m: &MediaView, shape: ShapeRect) {
     indicators(c, island, shape);
 }
 
+/// Linha ondulada (parte tocada do progresso): anda com a música, fica reta pausada.
+fn wave(c: &Ctx, x0: f32, x1: f32, cy: f32, phase: f32, amp: f32, width: f32) {
+    use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
+    use windows::Win32::Graphics::Direct2D::{D2D1_CAP_STYLE_ROUND, D2D1_STROKE_STYLE_PROPERTIES1, ID2D1Factory1};
+    use windows_core::Interface;
+    use windows_numerics::Vector2;
+    if x1 - x0 < 1.0 {
+        return;
+    }
+    unsafe {
+        let Ok(factory) = c.d2d.GetFactory() else { return };
+        let Ok(geo) = factory.CreatePathGeometry() else { return };
+        let Ok(sink) = geo.Open() else { return };
+        let len = c.s(20.0);
+        let y = |x: f32| cy + amp * ((x - x0) / len * std::f32::consts::TAU - phase).sin();
+        sink.BeginFigure(Vector2 { x: x0, y: y(x0) }, D2D1_FIGURE_BEGIN_HOLLOW);
+        let step = c.s(2.0).max(1.0);
+        let mut x = x0 + step;
+        while x < x1 {
+            sink.AddLine(Vector2 { x, y: y(x) });
+            x += step;
+        }
+        sink.AddLine(Vector2 { x: x1, y: y(x1) });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        let _ = sink.Close();
+        let style = factory.cast::<ID2D1Factory1>().ok().and_then(|f1| {
+            f1.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() }, None).ok()
+        });
+        let style: Option<windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle> = style.and_then(|s| s.cast().ok());
+        c.d2d.DrawGeometry(&geo, c.brush, width, style.as_ref());
+    }
+}
+
 fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     let l = media_layout(shape, c.scale);
-    draw_art(c, m, l.art, c.s(14.0));
-    c.white(0.97);
+    // Sombra macia sob a capa: ela parece flutuar sobre o vidro.
+    let sh = c.s(5.0);
+    c.color(0.0, 0.0, 0.0, 0.30);
+    c.fill_round(rect(l.art.left - sh * 0.3, l.art.top + sh * 0.7, l.art.right - l.art.left + sh * 0.6, l.art.bottom - l.art.top + sh * 0.5), c.s(17.0));
+    draw_art(c, m, l.art, c.s(16.0));
+    // Selo do app no canto da capa (cor do serviço: Spotify, Deezer, YouTube...).
+    let svc = service(m);
+    let col = svc.map_or((m.accent[0], m.accent[1], m.accent[2]), |(col, _)| col);
+    let bs = c.s(24.0);
+    let badge = rect(l.art.right - bs * 0.62, l.art.bottom - bs * 0.62, bs, bs);
+    c.color(0.04, 0.05, 0.06, 0.92);
+    c.fill_round(rect(badge.left - c.s(2.5), badge.top - c.s(2.5), bs + c.s(5.0), bs + c.s(5.0)), c.s(9.5));
+    c.color(col.0 * 0.85, col.1 * 0.85, col.2 * 0.85, 1.0);
+    c.fill_round(badge, c.s(7.5));
+    c.color(0.04, 0.05, 0.06, 0.92);
+    text::draw(c.d2d, &c.fonts.small_icon, c.brush, glyph::MUSIC, badge);
+
+    c.white(0.98);
     let title = if m.info.title.is_empty() { "Sem título" } else { &m.info.title };
     text::draw(c.d2d, &c.fonts.title, c.brush, title, l.title);
-    c.white(0.75);
+    c.white(0.72);
     text::draw(c.d2d, &c.fonts.body, c.brush, &m.info.artist, l.artist);
-    c.color(m.accent[0], m.accent[1], m.accent[2], 0.85);
-    let src = if m.info.album.is_empty() { m.info.source.clone() } else { format!("{} · {}", m.info.source, m.info.album) };
+    let name = svc.map_or(m.info.source.clone(), |(_, n)| n.to_string());
+    let src = if m.info.album.is_empty() { name } else { format!("{name} · {}", m.info.album) };
+    c.color(col.0, col.1, col.2, 0.85);
     text::draw(c.d2d, &c.fonts.small, c.brush, &src, l.source);
 
-    // Progresso.
-    if m.info.duration.as_secs() > 0 {
-        let pos = m.info.position_now();
-        let frac = (pos.as_secs_f32() / m.info.duration.as_secs_f32()).clamp(0.0, 1.0);
-        let h = l.bar.bottom - l.bar.top;
-        c.white(0.2);
-        c.fill_round(l.bar, h * 0.5);
+    // Botões: anterior · tocar/pausar (círculo claro) · próximo, em fila à direita.
+    let btn = |r: D2D_RECT_F, g: &str, on: bool| {
+        c.white(if on { 0.92 } else { 0.28 });
+        text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, r);
+    };
+    btn(l.prev, glyph::PREV, m.info.can_prev);
+    btn(l.next, glyph::NEXT, m.info.can_next);
+    let d = l.play.right - l.play.left;
+    c.white(0.96);
+    c.fill_round(l.play, d * 0.5);
+    c.color(0.05, 0.05, 0.07, 0.95);
+    text::draw(c.d2d, &c.fonts.icon_big, c.brush, if m.info.playing { glyph::PAUSE } else { glyph::PLAY }, l.play);
+
+    // Progresso ondulado: a parte tocada ondula na cor da capa; o resto é uma linha fina.
+    let cy = (l.bar.top + l.bar.bottom) * 0.5;
+    let known = m.info.duration.as_secs() > 0;
+    let pos = m.info.position_now();
+    let frac = if known { (pos.as_secs_f32() / m.info.duration.as_secs_f32()).clamp(0.0, 1.0) } else { 0.0 };
+    let kx = l.bar.left + (l.bar.right - l.bar.left) * frac;
+    c.white(0.16);
+    c.fill_round(rect(kx, cy - c.s(1.5), (l.bar.right - kx).max(0.0), c.s(3.0)), c.s(1.5));
+    if known {
+        let calm = crate::appearance::reduced_motion() || !m.info.playing;
         c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
-        let w = (l.bar.right - l.bar.left) * frac;
-        if w > 0.5 {
-            c.fill_round(D2D_RECT_F { right: l.bar.left + w.max(h), ..l.bar }, h * 0.5);
-        }
-        c.white(0.6);
-        text::draw(c.d2d, &c.fonts.small, c.brush, &fmt_time(pos), l.t_left);
-        let mut tr = l.t_right;
-        tr.left += c.s(6.0);
-        text::draw(c.d2d, &c.fonts.small, c.brush, &fmt_time(m.info.duration), tr);
+        wave(c, l.bar.left, kx - c.s(4.0), cy, pos.as_secs_f32() * 5.0, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
+        // Marcador vertical na posição atual.
+        c.white(0.97);
+        c.fill_round(rect(kx - c.s(2.0), cy - c.s(8.0), c.s(4.0), c.s(16.0)), c.s(2.0));
+        c.white(0.62);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &fmt_time(pos), l.t_left);
+        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("-{}", fmt_time(m.info.duration.saturating_sub(pos))), l.t_right);
     }
 
-    // Botões.
-    let btn = |r: D2D_RECT_F, g: &str, on: bool, big: bool| {
-        c.white(if on { 0.95 } else { 0.35 });
-        let f = if big { &c.fonts.icon_big } else { &c.fonts.icon };
-        text::draw(c.d2d, f, c.brush, g, r);
-    };
-    btn(l.prev, glyph::PREV, m.info.can_prev, false);
-    btn(l.play, if m.info.playing { glyph::PAUSE } else { glyph::PLAY }, true, true);
-    btn(l.next, glyph::NEXT, m.info.can_next, false);
+    // Volume no meio, embaixo do progresso.
+    if let Some((v, mute)) = m.volume {
+        c.white(0.75);
+        let g = if mute { glyph::MUTE } else if v < 0.01 { glyph::VOL0 } else if v < 0.34 { glyph::VOL1 } else if v < 0.67 { glyph::VOL2 } else { glyph::VOL3 };
+        text::draw(c.d2d, &c.fonts.icon, c.brush, g, l.vol_icon);
+        let h = l.vol_bar.bottom - l.vol_bar.top;
+        c.white(0.16);
+        c.fill_round(l.vol_bar, h * 0.5);
+        c.white(if mute { 0.35 } else { 0.92 });
+        let w = (l.vol_bar.right - l.vol_bar.left) * v.clamp(0.0, 1.0);
+        c.fill_round(D2D_RECT_F { right: l.vol_bar.left + w.max(h), ..l.vol_bar }, h * 0.5);
+    }
 
     // Letra: linha atual na cor da capa; a próxima, apagada, logo abaixo.
     if let Some(line) = m.line {
@@ -665,7 +1011,7 @@ pub fn agent_button(island: &Island, shape: ShapeRect, s: f32) -> Option<D2D_REC
             let right = shape.x + shape.w - (12.0 + preceding as f32 * 22.0) * s;
             Some(rect(right - 22.0 * s, shape.y, 22.0 * s, shape.h))
         }
-        Kind::Expanded if !island.has_media => {
+        Kind::Expanded if island.view() == Tab::Home => {
             let top = home_layout(shape, s, island.timer.is_some()).agents_top;
             Some(rect(shape.x + 18.0 * s, top, shape.w - 36.0 * s, (shape.y + shape.h - top).max(0.0)))
         }
@@ -762,13 +1108,35 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
             }
         }
         (Kind::Expanded, _) if island.agents_panel => agent_panel(c, island, e, shape),
-        (Kind::Expanded, Some(m)) if island.has_media => {
-            expanded_media(c, m, shape);
-            activity_list(c, island, media, e, shape);
-        }
         (Kind::Expanded, _) => {
-            home(c, island, e, shape);
-            activity_list(c, island, media, e, shape);
+            // Fundo imersivo com as cores da capa em todas as abas enquanto há música.
+            if let Some(m) = media.filter(|_| island.has_media) {
+                ambient(c, m, rect(shape.x, shape.y, shape.w, shape.h), island.corner_radius() * c.scale, if m.info.playing { 1.0 } else { 0.6 });
+            }
+            let accent = media.filter(|_| island.has_media).map_or_else(
+                || {
+                    let (r, g, b) = crate::appearance::accent();
+                    [r, g, b]
+                },
+                |m| m.accent,
+            );
+            draw_tab_bar(c, island, e, shape, accent);
+            let body = body(shape, c.scale);
+            match (island.view(), media) {
+                (Tab::Music, Some(m)) => {
+                    expanded_media(c, m, body);
+                    activity_list(c, island, media, e, body);
+                }
+                (Tab::Notices, _) => draw_list(c, e, body, "Nenhuma notificação por enquanto", accent),
+                (Tab::Clips, _) => draw_list(c, e, body, "Nada copiado ainda", accent),
+                (Tab::Shelf, _) => draw_list(c, e, body, "Arraste arquivos para a ilha para guardá-los aqui", accent),
+                (Tab::Audio, _) => draw_list(c, e, body, "Nenhuma saída de som encontrada", accent),
+                (Tab::Controls, _) => draw_controls(c, e, body, accent),
+                _ => {
+                    home(c, island, e, body);
+                    activity_list(c, island, media, e, body);
+                }
+            }
         }
     }
 }
@@ -1063,7 +1431,7 @@ mod tests {
     fn activity_views_show_progress_size_and_names() {
         let mut i = Island::new();
         let now = std::time::Instant::now();
-        let e = Extra { now, agents: &[] };
+        let e = Extra { now, agents: &[], cursor: None, list: &[], volume: None, brightness: None };
         i.start_conversion(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 });
         i.start_conversion(ConvProgress { job: 2, label: "MP4", verb: false, permille: 420 });
         let v = act_view(&i, ActKey::Conv(2), None, &e).unwrap();
@@ -1080,7 +1448,7 @@ mod tests {
         let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, &e).unwrap();
         assert_eq!((v.value.as_str(), v.short.as_str()), ("68%", "68%"));
         assert!(i.add_stopwatch(now));
-        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[] }).unwrap();
+        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[], cursor: None, list: &[], volume: None, brightness: None }).unwrap();
         assert_eq!(v.value, "1:05");
         assert_eq!(pct(4), "1%");
     }
