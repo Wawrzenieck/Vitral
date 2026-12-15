@@ -20,6 +20,8 @@ pub enum Cmd {
     Monitor(usize),
     /// Traduz o texto selecionado na janela ativa.
     Translate,
+    /// IA no texto selecionado: o número da ação (`aitext::ACTIONS`); `usize::MAX` = mostrar o menu.
+    AiText(usize),
     /// Liga/desliga "sempre no topo" na janela ativa.
     OnTop,
     /// Transparência da janela ativa (100 = normal).
@@ -145,6 +147,13 @@ const THEME: &[&str] = &["tema", "theme", "modo"];
 const CONVERT: &[&str] = &["converter", "convert", "convertir"];
 const MONITOR: &[&str] = &["monitor", "tela", "screen", "ecran", "pantalla"];
 const TRANSLATE: &[&str] = &["traduzir", "translate", "traducir", "traduire", "tradurre"];
+const AI_SUMMARY: &[&str] = &["resumir", "resuma", "resumo", "summarize", "summary", "resumen", "resumer", "riassumi"];
+const AI_FIX: &[&str] = &["corrigir", "corrija", "revisar", "fix", "proofread", "corregir", "corriger", "correggi"];
+const AI_FORMAL: &[&str] = &["formal", "formalizar"];
+const AI_SHORTER: &[&str] = &["encurtar", "shorten", "acortar", "raccourcir", "accorcia"];
+const AI_REPLY: &[&str] = &["responder", "responda", "reply", "repondre", "rispondi"];
+const AI_EXPLAIN: &[&str] = &["explicar", "explique", "explain", "expliquer", "spiega"];
+const AI_MENU: &[&str] = &["ia", "ai", "ki"];
 const ONTOP: &[&str] = &["topo", "fixar", "ontop", "top", "sempre"];
 const OPACITY: &[&str] = &["transparencia", "opacidade", "opacity", "transparency", "transparente"];
 const AWAKE: &[&str] = &["acordado", "awake", "cafe", "coffee", "despierto"];
@@ -247,6 +256,11 @@ pub fn parse(raw: &str, clip: Option<&str>) -> Vec<Out> {
         }
     } else if is(first, TRANSLATE) {
         out.push(run(Cmd::Translate, tr("Traduzir o texto selecionado").into_owned(), "Abre a tradução no navegador"));
+    } else if let Some(k) = [AI_SUMMARY, AI_FIX, AI_FORMAL, AI_SHORTER, AI_REPLY, AI_EXPLAIN].iter().position(|l| is(first, l)) {
+
+        out.push(run(Cmd::AiText(k), tr(crate::aitext::ACTIONS[k].0).into_owned(), "IA no texto selecionado (Ctrl+Alt+A)"));
+    } else if is(first, AI_MENU) && rest.is_empty() {
+        out.push(run(Cmd::AiText(usize::MAX), tr("IA no texto selecionado").into_owned(), "Resumir, corrigir, responder… (Ctrl+Alt+A)"));
     } else if is(first, ONTOP) && (rest.is_empty() || rest_text.contains("topo") || rest_text.contains("top")) {
         out.push(run(Cmd::OnTop, tr("Sempre no topo").into_owned(), "Liga ou desliga na janela que estava ativa"));
     } else if is(first, OPACITY) {
@@ -846,6 +860,9 @@ mod tests {
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);
         assert_eq!(cmds("traduzir"), vec![Cmd::Translate]);
+        assert_eq!(cmds("resumir"), vec![Cmd::AiText(0)]);
+        assert_eq!(cmds("corrigir"), vec![Cmd::AiText(1)]);
+        assert_eq!(cmds("ia"), vec![Cmd::AiText(usize::MAX)]);
         assert_eq!(cmds("transparência 70"), vec![Cmd::Opacity(70)]);
         assert_eq!(cmds("desligar em 30"), vec![Cmd::PowerIn { minutes: 30, sleep: false }]);
         assert_eq!(cmds("suspender 10 min"), vec![Cmd::PowerIn { minutes: 10, sleep: true }]);

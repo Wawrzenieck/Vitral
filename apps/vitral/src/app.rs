@@ -150,6 +150,8 @@ const HK_GAME_OVERLAY: i32 = 5;
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
 const HK_CONVERT: i32 = 8;
+/// IA no texto selecionado (Ctrl+Alt+A).
+const HK_AI: i32 = 9;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -356,6 +358,10 @@ pub struct App {
     /// Vitral Command: tradução esperando o Ctrl+C, desligar/suspender programado (true = suspender),
     /// "acordado" (None dentro = até mandar parar), janelas que ficaram transparentes e seleção a converter.
     cmd_translate: Option<u32>,
+    /// IA no texto: (número da área de transferência antes, janela de origem, ação).
+    cmd_ai: Option<(u32, HWND, usize)>,
+    /// Janela onde estava o texto (para colar a resposta no lugar).
+    ai_source: HWND,
     cmd_power: Option<bool>,
     cmd_awake: Option<Option<Instant>>,
     cmd_layered: Vec<isize>,
@@ -618,6 +624,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             layout_saved: None,
             pref_undo: Vec::new(),
             cmd_translate: None,
+            cmd_ai: None,
+            ai_source: HWND::default(),
             cmd_power: None,
             cmd_awake: None,
             cmd_layered: Vec::new(),
@@ -2585,6 +2593,16 @@ impl App {
     /// Liga ou desliga o atalho e o item do botão direito do Explorer.
     fn apply_converter(&mut self) {
         let on = self.settings.get_bool("conversor", true);
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT as ALT, MOD_CONTROL as CTRL, MOD_NOREPEAT as NOREP, RegisterHotKey as reg, UnregisterHotKey as unreg};
+            // IA no texto selecionado: o atalho só copia e mostra o menu; nada roda sozinho.
+            let _ = unreg(Some(self.hwnd), HK_AI);
+            if self.settings.get_bool("ia_texto", true) {
+                if let Err(e) = reg(Some(self.hwnd), HK_AI, CTRL | ALT | NOREP, 'A' as u32) {
+                    log::warn!("atalho Ctrl+Alt+A indisponível: {e}");
+                }
+            }
+        }
         unsafe {
             use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
             let _ = UnregisterHotKey(Some(self.hwnd), HK_CONVERT);
@@ -5235,6 +5253,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),
                     HK_CONVERT => a.convert_selection(),
+                    HK_AI => {
+                        let prev = GetForegroundWindow();
+                        a.ai_text_begin(prev, usize::MAX);
+                    }
                     HK_GAME_OVERLAY => a.toggle_game_overlay(),
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
@@ -5292,7 +5314,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     flowapp::TIMER_FLOW_TIME | flowapp::TIMER_FLOW_FX | flowapp::TIMER_FLOW_LAYOUT => a.flow_timer(wp.0),
-                    cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT | cmdapp::TIMER_CMD_SNIP | cmdapp::TIMER_CMD_OCR => a.cmd_timer(wp.0),
+                    cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_AI | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT | cmdapp::TIMER_CMD_SNIP | cmdapp::TIMER_CMD_OCR => a.cmd_timer(wp.0),
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
                     TIMER_GOOGLE => {
                         let _ = KillTimer(Some(hwnd), TIMER_GOOGLE);
@@ -5785,6 +5807,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     b.on_panel_data();
                 }
                 a.sync_desktop_info();
+                LRESULT(0)
+            }
+            m if m == crate::aitext::WM_APP_AI_TEXT => {
+                a.ai_text_done();
                 LRESULT(0)
             }
             m if m == crate::shellitems::WM_APP_TRASH => {

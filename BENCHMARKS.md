@@ -428,3 +428,12 @@ com o vigia de atividades ligado (cópias, instaladores, downloads e bateria dos
 3 minutos com o PC sem uso pesado: **27,3 MB de RAM privada média** (29,5 MB de pico) e
 **0,255% de CPU média** (2,58% de pico). Dentro das metas do núcleo (≤ 40 MB, < 0,5%).
 Primeiro quadro em 1055 ms. CSV: `medicoes/vitral-2026-12-12_16-03-14.csv`.
+
+## 2026-12-15 — Luz noturna, modo que segue o sol, ícones animados, lixeira, busca que entende e IA no texto
+
+Build release novo, Vitral recém-aberto, tudo ligado como no dia a dia (barra, dock, ilha, bandeja, clima,
+uso das IAs). 2 minutos parado: **23,0 MB de RAM privada média** (23,6 MB de pico) e **0,003% de CPU média**
+(0,17% de pico). As novidades não rodam nada parado: a luz noturna confere a cada 2 s junto com o que já
+existia, os ícones só animam por ~1 s depois de uma mudança, a lixeira é avisada pelo próprio Windows e a IA
+só roda quando a pessoa pede (o Claude Code roda fora do Vitral e fecha ao terminar).
+Primeiro quadro em 791 ms. CSV: `medicoes/vitral-2026-12-15_17-23-41.csv`.

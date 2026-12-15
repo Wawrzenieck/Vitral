@@ -564,8 +564,60 @@ fn antigravity(online: bool) -> Vec<Usage> {
 fn run_hidden(exe: &Path, args: &[&str], max_secs: u64) -> Option<String> {
     match hidden_desktop::run(exe, args, home().unwrap_or_else(std::env::temp_dir).as_path(), max_secs) {
         Ok(out) => out,
-        Err(()) => run_no_window(exe, args, max_secs),
+        Err(()) => run_no_window(exe, args, home().unwrap_or_else(std::env::temp_dir).as_path(), max_secs),
     }
+}
+
+/// Pede um texto à IA que a pessoa já tem no PC (Claude Code; se não houver, Codex), sem abrir
+/// janela nenhuma. Só roda quando a pessoa pede. `system` diz o que fazer; `text` é o texto dela.
+/// Err = mensagem curta para mostrar.
+pub fn ask(system: &str, text: &str, max_secs: u64) -> Result<String, String> {
+    // Pasta vazia: a IA não lê projeto nenhum, só o texto mandado.
+    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Vitral").join("ia");
+    let _ = std::fs::create_dir_all(&dir);
+    let run = |exe: &Path, args: &[&str]| match hidden_desktop::run(exe, args, &dir, max_secs) {
+        Ok(out) => out,
+        Err(()) => run_no_window(exe, args, &dir, max_secs),
+    };
+    if let Some(cli) = claude_cli() {
+        let args = [
+            "-p",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--system-prompt",
+            system,
+            text,
+        ];
+        return match run(&cli, &args) {
+            Some(out) if !out.trim().is_empty() && !looks_like_error(&out) => Ok(out.trim().to_string()),
+            Some(out) if !out.trim().is_empty() => Err(out.trim().lines().next().unwrap_or("").chars().take(160).collect()),
+            _ => Err("O Claude não respondeu (confira se o login dele ainda vale)".into()),
+        };
+    }
+    if let Some(cli) = codex_cli() {
+        let answer = dir.join("resposta.txt");
+        let _ = std::fs::remove_file(&answer);
+        let prompt = format!("{system}\n\n---\n{text}");
+        let out_arg = answer.to_string_lossy().into_owned();
+        let args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-o", &out_arg, &prompt];
+        let _ = run(&cli, &args);
+        let got = std::fs::read_to_string(&answer).unwrap_or_default();
+        let _ = std::fs::remove_file(&answer);
+        return if got.trim().is_empty() { Err("O Codex não respondeu".into()) } else { Ok(got.trim().to_string()) };
+    }
+    Err("Nenhuma IA encontrada no PC (instale o Claude Code ou o Codex)".into())
+}
+
+/// Respostas do Claude Code que são avisos, não o texto pedido.
+fn looks_like_error(out: &str) -> bool {
+    let first = out.trim_start().lines().next().unwrap_or("").to_ascii_lowercase();
+    ["invalid api key", "please run /login", "not logged in", "credit balance is too low", "api error", "prompt is too long"].iter().any(|k| first.contains(k))
 }
 
 /// Roda programas numa área de trabalho própria e invisível ("VitralOculto"): toda janela que
@@ -599,8 +651,31 @@ mod hidden_desktop {
         })
     }
 
-    fn quote(a: &str) -> String {
-        if a.is_empty() || a.contains([' ', '\t', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.to_string() }
+    /// Aspas do jeito que os programas do Windows leem (barras antes de aspas contam).
+    pub(super) fn quote(a: &str) -> String {
+        if !a.is_empty() && !a.contains([' ', '\t', '"', '\n', '\r']) {
+            return a.to_string();
+        }
+        let mut s = String::from("\"");
+        let mut slashes = 0usize;
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    s.push_str(&"\\".repeat(slashes * 2 + 1));
+                    s.push('"');
+                    slashes = 0;
+                }
+                _ => {
+                    s.push_str(&"\\".repeat(slashes));
+                    slashes = 0;
+                    s.push(c);
+                }
+            }
+        }
+        s.push_str(&"\\".repeat(slashes * 2));
+        s.push('"');
+        s
     }
 
     /// Err(()) = não deu para usar a área invisível (quem chamou tenta do jeito simples).
@@ -674,13 +749,13 @@ mod hidden_desktop {
 }
 
 /// Do jeito simples: só sem janela (os filhos do programa ainda podem abrir a deles).
-fn run_no_window(exe: &Path, args: &[&str], max_secs: u64) -> Option<String> {
+fn run_no_window(exe: &Path, args: &[&str], cwd: &Path, max_secs: u64) -> Option<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut child = Command::new(exe)
         .args(args)
-        .current_dir(home().unwrap_or_else(std::env::temp_dir))
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1130,5 +1205,32 @@ mod tests {
         assert!(p.at_reset > 150.0 && p.runs_out_at.unwrap() < now + 9000);
         assert!(m[1].pace(now).unwrap().runs_out_at.is_none());
         assert!(to_json(&[], now).starts_with("{\"limits\":["));
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::hidden_desktop::quote;
+
+    #[test]
+    fn windows_quoting() {
+        assert_eq!(quote("abc"), "abc");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(quote("a b"), "\"a b\"");
+        assert_eq!(quote(r#"diz "oi""#), r#""diz \"oi\"""#);
+        assert_eq!(quote(r"C:\pasta \"), r#""C:\pasta \\""#);
+    }
+}
+
+#[cfg(test)]
+mod ask_live {
+    /// Teste manual: pede à IA do PC para corrigir uma frase curta.
+    #[test]
+    #[ignore]
+    fn fix_a_sentence() {
+        let t = std::time::Instant::now();
+        let r = super::ask("Corrija a ortografia e a gramática do texto. Responda só com o texto corrigido.", "eu fui no mercado ontem e comprei \"pão\" e leiti", 60);
+        println!("{:.1} s => {r:?}", t.elapsed().as_secs_f32());
+        assert!(r.is_ok());
     }
 }

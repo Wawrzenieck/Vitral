@@ -23,6 +23,8 @@ pub(super) const TIMER_CMD_CONVERT: usize = 46;
 pub(super) const TIMER_CMD_SNIP: usize = 47;
 /// Espera o OCR terminar (roda numa thread de trabalho).
 pub(super) const TIMER_CMD_OCR: usize = 48;
+/// IA no texto: lê o que o Ctrl+C copiou.
+pub(super) const TIMER_CMD_AI: usize = 54;
 
 fn clip_seq() -> u32 {
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
@@ -162,6 +164,7 @@ impl App {
                     let _ = SetTimer(Some(self.hwnd), TIMER_CMD_TRANSLATE, 350, None);
                 }
             }
+            Cmd::AiText(k) => self.ai_text_begin(prev, k),
             Cmd::OnTop => {
                 if !usable(prev) {
                     return;
@@ -546,6 +549,39 @@ impl App {
         }
     }
 
+    /// IA no texto selecionado: copia a seleção da janela `prev` e, com o texto em mãos, pede a ação
+    /// (ou mostra o menu, se `action` for `usize::MAX`).
+    pub(super) fn ai_text_begin(&mut self, prev: HWND, action: usize) {
+        if !usable(prev) {
+            self.cmd_popup(tr("Selecione um texto antes").into_owned(), tr("Depois aperte Ctrl+Alt+A").into_owned());
+            return;
+        }
+        let before = clip_seq();
+        unsafe {
+            let _ = SetForegroundWindow(prev);
+        }
+        crate::launcher::send_copy();
+        self.cmd_ai = Some((before, prev, action));
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_CMD_AI, 350, None);
+        }
+    }
+
+    /// A IA respondeu: mostra a janela com o resultado.
+    pub(super) fn ai_text_done(&mut self) {
+        let Some((action, r)) = crate::aitext::take() else { return };
+        match r {
+            Ok(text) => {
+                self.island.show_popup(Popup::Agent { name: "IA".into(), working: false, text: tr("Pronto").into_owned() }, Instant::now());
+                crate::aitext::show(self.hwnd, self.ai_source, action, &text);
+            }
+            Err(e) => {
+                self.island.show_popup(Popup::Agent { name: "IA".into(), working: false, text: tr(&e).into_owned() }, Instant::now());
+            }
+        }
+        self.dirty = true;
+    }
+
     pub(super) fn cmd_timer(&mut self, id: usize) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), id);
@@ -562,6 +598,28 @@ impl App {
                 let lang = vitral_core::i18n::current().code().split('-').next().unwrap_or("en").to_string();
                 let url = format!("https://translate.google.com/?sl=auto&tl={lang}&op=translate&text={}", vitral_core::http::encode(&text));
                 crate::apps::launch(&url);
+            }
+            TIMER_CMD_AI => {
+                let Some((before, source, action)) = self.cmd_ai.take() else { return };
+                let text = if clip_seq() != before { crate::launcher::read_clipboard_text(self.hwnd).unwrap_or_default() } else { String::new() };
+                let text: String = text.trim().chars().take(6000).collect();
+                if text.is_empty() {
+                    self.cmd_popup(tr("Selecione um texto antes").into_owned(), tr("Depois aperte Ctrl+Alt+A").into_owned());
+                    return;
+                }
+                let action = if action == usize::MAX {
+                    match crate::aitext::choose(self.hwnd) {
+                        Some(a) => a,
+                        None => return,
+                    }
+                } else {
+                    action
+                };
+                self.ai_source = source;
+                crate::aitext::start(action, text, self.hwnd);
+                let doing = tr(crate::aitext::ACTIONS[action].1).into_owned();
+                self.island.show_popup(Popup::Agent { name: "IA".into(), working: true, text: doing }, Instant::now());
+                self.dirty = true;
             }
             TIMER_CMD_SLEEP => {
                 self.cmd_power = None;

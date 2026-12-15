@@ -9,6 +9,7 @@ mod activity;
 mod shellitems;
 mod sunlight;
 mod nlsearch;
+mod aitext;
 mod annotate;
 mod deskgroups;
 mod vgroups;
