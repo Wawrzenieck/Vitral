@@ -1228,19 +1228,26 @@ impl TopBar {
             let mut x = 8.0;
             // Lupa: o menu Iniciar do Vitral (busca, apps mais usados e energia).
             // Botão direito: menu do sistema.
-            // Engrenagem (primeiro): as Configurações do Vitral.
+            // Casinha (primeiro): vai direto para a área de trabalho (clique de novo para voltar às janelas).
+            let r = rect(x, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Desktop);
+            c.white(0.92);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E80F}", sr(c, rect(x, 0.0, 30.0, bh)));
+            hits.push((Hit::Desktop, r));
+            x += 32.0;
+            // Engrenagem: as Configurações do Vitral.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Settings);
             c.white(0.92);
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E713}", sr(c, rect(x, 0.0, 30.0, bh)));
             hits.push((Hit::Settings, r));
             x += 32.0;
-            // Casinha: vai direto para a área de trabalho (clique de novo para voltar às janelas).
+            // Painel de Controle.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Desktop);
+            hl(c, r, Hit::Panel);
             c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E80F}", sr(c, rect(x, 0.0, 30.0, bh)));
-            hits.push((Hit::Desktop, r));
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E9E9}", sr(c, rect(x, 0.0, 30.0, bh)));
+            hits.push((Hit::Panel, r));
             x += 32.0;
             // Lixeira: com um pontinho quando tem algo dentro.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
@@ -1252,13 +1259,6 @@ impl TopBar {
                 c.fill_round(sr(c, rect(x + 19.0, bh * 0.5 - 8.0, 5.0, 5.0)), c.s(2.5));
             }
             hits.push((Hit::Trash, r));
-            x += 32.0;
-            // Painel de Controle.
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Panel);
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E9E9}", sr(c, rect(x, 0.0, 30.0, bh)));
-            hits.push((Hit::Panel, r));
             x += 32.0;
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Start);
