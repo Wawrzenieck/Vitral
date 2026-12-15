@@ -64,6 +64,8 @@ pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
 const TIMER_FULLSCREEN: usize = 1;
 /// Transição da luz noturna (liga/desliga aos poucos).
 const TIMER_NIGHT: usize = 53;
+/// O assistente fixo some com o Explorer: reabre depois.
+const TIMER_ASSIST_REOPEN: usize = 55;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
 /// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
@@ -152,6 +154,8 @@ const HK_PREFERENCES: i32 = 7;
 const HK_CONVERT: i32 = 8;
 /// IA no texto selecionado (Ctrl+Alt+A).
 const HK_AI: i32 = 9;
+/// Assistente: o primeiro atalho livre de `assistant::KEYS`.
+const HK_ASSIST: i32 = 60;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -759,6 +763,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.apply_window_keys();
             app.sync_rules_hook();
             app.apply_converter();
+            app.apply_assistant();
             app.apply_island_activities();
             app.flow_init();
         }
@@ -845,6 +850,7 @@ enum Owner {
     Switcher,
     Prefs,
     Conv,
+    Assist,
 }
 
 enum Action {
@@ -912,6 +918,11 @@ fn main_loop() -> i32 {
                     if crate::convwheel::dirty() {
                         app.conv_frame();
                     }
+                    if crate::assistant::dirty() {
+                        let t0 = Instant::now();
+                        app.assist_frame();
+                        crate::health::note("Assistente", t0.elapsed());
+                    }
                     if app.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= Instant::now())) {
                         let t0 = Instant::now();
                         app.switcher_frame();
@@ -961,7 +972,18 @@ impl App {
         if self.live() { self.quality } else { Quality::Economia }
     }
 
+    /// Refaz a parte gráfica; o assistente fixo é aberto de novo na placa nova.
     fn init_graphics(&mut self) -> windows_core::Result<()> {
+        let reopen = crate::assistant::is_pinned();
+        crate::assistant::close();
+        let r = self.init_graphics_inner();
+        if r.is_ok() && reopen {
+            self.open_assistant(true);
+        }
+        r
+    }
+
+    fn init_graphics_inner(&mut self) -> windows_core::Result<()> {
         // A barra superior usa a placa de vídeo da ilha: é refeita junto.
         let had_bar = self.topbar.is_some();
         if let Some(mut b) = self.topbar.take() {
@@ -1046,7 +1068,7 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1968,6 +1990,10 @@ impl App {
             r.push(rc);
         }
         owner.resize(r.len(), Owner::Conv);
+        if let Some(rc) = crate::assistant::screen_rect() {
+            r.push(rc);
+        }
+        owner.resize(r.len(), Owner::Assist);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -2718,6 +2744,7 @@ impl App {
             topbar::Request::Browser => self.toggle_browser(),
             topbar::Request::Phone => self.pair_phone(),
             topbar::Request::Preferences => self.open_preferences(),
+            topbar::Request::Assistant => self.toggle_assistant(),
             topbar::Request::TrayOverflow(owner, id, guid, button, point) => {
                 if let Some(tray) = &self.tray
                     && let Some(index) = tray.icons.iter().position(|icon| {
@@ -3853,6 +3880,7 @@ impl App {
             (Action::SearchKey, find_key),
             (Action::AltTab, state(flag("alt_tab_vitral", true))),
             (Action::Converter, state(flag("conversor", true))),
+            (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
             (Action::Browser, "Abrir"),
@@ -3933,6 +3961,125 @@ impl App {
             reduced: crate::appearance::reduced_motion(),
             notch: self.island.notch,
             undo: self.pref_undo.len(),
+        }
+    }
+
+    // ---------- assistente ----------
+
+    /// Liga o atalho do assistente e, no modo fixo, deixa a barra na área de trabalho.
+    fn apply_assistant(&mut self) {
+        use crate::assistant::Mode;
+        let mode = if self.safe_mode { Mode::Off } else { Mode::from_setting(self.settings.get(crate::assistant::KEY)) };
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+            use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
+            let _ = UnregisterHotKey(Some(self.hwnd), HK_ASSIST);
+            crate::assistant::set_key(usize::MAX);
+            if mode != Mode::Off {
+                // O primeiro atalho livre (e que não seja o da busca).
+                let got = crate::assistant::KEYS.iter().enumerate().filter(|(_, k)| k.2 != self.search_key).find(|(_, (m, vk, _))| {
+                    RegisterHotKey(Some(self.hwnd), HK_ASSIST, HOT_KEY_MODIFIERS(*m) | MOD_NOREPEAT, *vk).is_ok()
+                });
+                match got {
+                    Some((i, k)) => {
+                        crate::assistant::set_key(i);
+                        log::info!("assistente: atalho {}", k.2);
+                    }
+                    None => log::warn!("assistente: todos os atalhos já são de outros programas (use a bolinha da barra)"),
+                }
+            }
+        }
+        match mode {
+            Mode::Off => self.close_assistant(),
+            Mode::Shortcut => {
+                if crate::assistant::is_pinned() {
+                    self.close_assistant();
+                }
+            }
+            Mode::Pinned => {
+                if !crate::assistant::is_pinned() {
+                    self.close_assistant();
+                    self.open_assistant(true);
+                }
+            }
+        }
+    }
+
+    fn open_assistant(&mut self, pinned: bool) {
+        let Some(g) = &self.gfx else { return };
+        let target = self.settings.get(crate::assistant::KEY_TARGET).and_then(|v| v.parse().ok()).unwrap_or(0);
+        if let Err(e) = crate::assistant::open(&g.gpu, self.opts.prints, target, pinned) {
+            log::warn!("assistente: não abriu ({e})");
+        }
+        self.sync_regions();
+    }
+
+    fn close_assistant(&mut self) {
+        if crate::assistant::is_open() {
+            crate::assistant::close();
+            self.after_assistant_closed();
+        }
+    }
+
+    fn after_assistant_closed(&mut self) {
+        schedule_trim();
+        if let Some(g) = &self.gfx {
+            g.gpu.trim();
+        }
+        self.sync_regions();
+    }
+
+    /// Atalho ou botão da barra: abre/fecha; fixo, traz para a frente ou devolve ao fundo.
+    fn toggle_assistant(&mut self) {
+        use crate::assistant::Mode;
+        let mode = Mode::from_setting(self.settings.get(crate::assistant::KEY));
+        if mode == Mode::Off || self.safe_mode {
+            return;
+        }
+        if crate::assistant::is_pinned() {
+            crate::assistant::toggle_pinned();
+        } else if crate::assistant::is_open() {
+            self.close_assistant();
+        } else {
+            self.open_assistant(mode == Mode::Pinned);
+            if mode == Mode::Pinned {
+                crate::assistant::toggle_pinned();
+            }
+        }
+    }
+
+    fn on_assistant(&mut self, o: crate::assistant::Outcome) {
+        use crate::assistant::Outcome;
+        match o {
+            Outcome::Closed => {
+                self.after_assistant_closed();
+                // Fixo e fechado sem querer (o Explorer reiniciou): volta daqui a pouco.
+                if crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)) == crate::assistant::Mode::Pinned {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_ASSIST_REOPEN, 1500, None);
+                    }
+                }
+            }
+            Outcome::Copied(name) => {
+                let text = crate::text::trf("pergunta copiada: cole no {} com Ctrl+V", name);
+                self.island.show_popup(Popup::Agent { name: "Assistente".into(), working: false, text }, Instant::now());
+                self.dirty = true;
+            }
+            Outcome::Target(i) => {
+                self.settings.set(crate::assistant::KEY_TARGET, &i.to_string());
+                self.save_settings();
+            }
+        }
+    }
+
+    fn assist_frame(&mut self) {
+        if let Some(g) = &self.gfx {
+            crate::assistant::frame(&g.gpu, self.capture.as_ref(), self.quality);
+        }
+        if !crate::assistant::is_open() {
+            self.after_assistant_closed();
+        } else {
+            self.sync_regions();
         }
     }
 
@@ -4260,6 +4407,17 @@ impl App {
             Converter => {
                 self.toggle_preference("conversor", true);
                 self.apply_converter();
+            }
+            Assistant => {
+                let next = crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).next();
+                self.settings.set(crate::assistant::KEY, next);
+                self.save_settings();
+                self.apply_assistant();
+                if let Some(bar) = &mut self.topbar {
+                    bar.apply_preferences(&self.settings);
+                }
+                self.sync_preferences();
+                return;
             }
             GameOverlay => {
                 self.toggle_preference("faixa_fps", false);
@@ -4775,6 +4933,7 @@ impl App {
         crate::keyhook::stop();
         crate::preferences::close();
         crate::convwheel::close();
+        crate::assistant::close();
         crate::browser::close();
         self.game_overlay.shutdown();
         crate::phone::window::close();
@@ -5006,6 +5165,7 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             crate::preferences::invalidate();
             crate::convwheel::invalidate();
+            crate::assistant::invalidate();
             return LRESULT(0);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
@@ -5013,6 +5173,13 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         if crate::convwheel::hwnd() == Some(hwnd) {
             return crate::convwheel::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::assistant::hwnd() == Some(hwnd) {
+            let (r, out) = crate::assistant::handle(msg, wp, lp);
+            for o in out {
+                a.on_assistant(o);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if a.switcher.as_ref().is_some_and(|s| s.hwnd() == Some(hwnd)) {
             if a.switcher_busy {
@@ -5249,6 +5416,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_TOGGLE => a.toggle_hidden(),
                     HK_QUIT => PostQuitMessage(0),
                     HK_SEARCH => a.toggle_launcher(crate::launcher::Mode::Search),
+                    HK_ASSIST => a.toggle_assistant(),
                     HK_MIC => a.toggle_mic(),
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),
@@ -5308,6 +5476,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_CLOCK => a.dirty = true,
+                    TIMER_ASSIST_REOPEN => {
+                        let _ = KillTimer(Some(hwnd), TIMER_ASSIST_REOPEN);
+                        a.apply_assistant();
+                    }
                     TIMER_NIGHT => {
                         if !a.night.step(&a.settings) {
                             let _ = KillTimer(Some(hwnd), TIMER_NIGHT);
@@ -5674,6 +5846,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if hit(Owner::Prefs) {
                     crate::preferences::mark_bg_dirty();
+                }
+                if hit(Owner::Assist) {
+                    crate::assistant::mark_bg_dirty();
                 }
                 if hit(Owner::Conv) {
                     crate::convwheel::mark_bg_dirty();

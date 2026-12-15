@@ -87,6 +87,7 @@ pub enum Action {
     GameOverlay,
     Browser,
     Converter,
+    Assistant,
     AgentBoard,
     KeepAwake,
     AiUsage,
@@ -234,6 +235,7 @@ const ROW_ALT_TAB: Row = Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de jane
 const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as setas para posicionar janelas.");
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
 const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
+const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse. O atalho aparece ao parar o mouse na bolinha da barra.");
 const ROW_CONVERTER: Row = Row(Action::Converter, "Conversor de arquivos", "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.");
 const ROW_CLIP_AGE: Row = Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado.");
 const ROW_CLIP_IGNORED: Row = Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista.");
@@ -437,6 +439,7 @@ const PAGES: [Page; 21] = [
         section: "Produtividade",
         top: Top::None,
         rows: &[
+            ROW_ASSISTANT,
             ROW_CONVERTER,
             ROW_EXPANDER,
             Row(Action::TextExpanderEdit, "Editar abreviações", "Abre a lista no Bloco de Notas. Salve e ela vale na hora."),
@@ -497,7 +500,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{E765}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_SEARCH_KEY, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER],
+        rows: &[ROW_SEARCH_KEY, ROW_ASSISTANT, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER],
     },
     Page {
         name: "Desempenho",

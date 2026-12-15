@@ -47,6 +47,8 @@ const TIP_DELAY: Duration = Duration::from_millis(550);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Start,
+    /// Bolinha do assistente (quando ligado).
+    Assistant,
     /// Casinha: mostra a área de trabalho.
     Desktop,
     /// Lixeira (botão direito: esvaziar e mais).
@@ -97,6 +99,8 @@ pub enum Request {
     /// Ligar o celular e mostrar o QR Code.
     Phone,
     Preferences,
+    /// Abrir (ou trazer para a frente) o assistente.
+    Assistant,
     TrayOverflow(HWND, u32, Option<windows_core::GUID>, tray::Button, POINT),
 }
 
@@ -331,6 +335,8 @@ pub struct TopBar {
     /// Brilho da tela do notebook (o Windows avisa quando muda).
     pub brightness: Option<u32>,
     stats_on: bool,
+    /// Mostrar a bolinha do assistente ao lado da lupa.
+    assistant_on: bool,
     /// Calendário ampliado, e onde ele abre (o relógio).
     cal_wide: bool,
     cal_anchor: D2D_RECT_F,
@@ -427,6 +433,7 @@ impl TopBar {
             self.pills.clear();
         }
         self.stats_on = settings.get_bool("barra_cpu_memoria", false);
+        self.assistant_on = crate::assistant::Mode::from_setting(settings.get(crate::assistant::KEY)) != crate::assistant::Mode::Off;
         let ai = settings.get_bool("uso_ias", true);
         if self.ai_on != ai {
             self.ai_on = ai;
@@ -480,6 +487,7 @@ impl TopBar {
             volume: None,
             brightness: None,
             stats_on: settings.get_bool("barra_cpu_memoria", false),
+            assistant_on: crate::assistant::Mode::from_setting(settings.get(crate::assistant::KEY)) != crate::assistant::Mode::Off,
             cal_wide: settings.get_bool("calendario_amplo", false),
             cal_anchor: D2D_RECT_F::default(),
             reopen_cal: false,
@@ -1123,6 +1131,7 @@ impl TopBar {
         };
         let (trash_anim, net_anim, bat_anim) = (anim_p(ANIM_TRASH), anim_p(ANIM_NET), anim_p(ANIM_BATTERY));
         let trash_full = crate::shellitems::trash_full(self.hwnd);
+        let assistant_on = self.assistant_on;
         let volume = self.volume;
         let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct, self.net_speed.clone()));
         let weather = if self.weather_on {
@@ -1320,7 +1329,24 @@ impl TopBar {
             c.white(0.92);
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
             hits.push((Hit::Start, r));
-            x += 36.0;
+            x += 32.0;
+            if assistant_on {
+                // Assistente: uma bolinha colorida, a mesma da janela dele.
+                let r = rect(x, 3.0, 30.0, bh - 6.0);
+                hl(c, r, Hit::Assistant);
+                let (cx, cy) = (x + 15.0, bh * 0.5);
+                c.color(0.62, 0.36, 1.0, 0.9);
+                c.fill_round(sr(c, rect(cx - 6.0, cy - 7.0, 12.0, 12.0)), c.s(6.0));
+                c.accent(0.95);
+                c.fill_round(sr(c, rect(cx - 7.0, cy - 5.0, 12.0, 12.0)), c.s(6.0));
+                c.color(0.2, 0.85, 0.95, 0.7);
+                c.fill_round(sr(c, rect(cx - 2.0, cy - 1.0, 8.0, 8.0)), c.s(4.0));
+                c.color(1.0, 1.0, 1.0, 0.6);
+                c.fill_round(sr(c, rect(cx - 4.5, cy - 4.0, 4.0, 2.6)), c.s(1.3));
+                hits.push((Hit::Assistant, r));
+                x += 32.0;
+            }
+            x += 4.0;
             c.white(0.95);
             if name_w >= 24.0 {
                 name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
@@ -1595,6 +1621,13 @@ impl TopBar {
                 let r = self.hits.iter().find(|(x, _)| *x == h).map(|(_, r)| *r);
                 let t = if h == Hit::Trash { crate::shellitems::trash_tip() } else { vitral_core::i18n::tr("Painel de Controle (botão direito: atalhos)").into_owned() };
                 r.map(|r| (t, r))
+            }
+            (Some((Hit::Assistant, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
+                let r = self.hits.iter().find(|(h, _)| *h == Hit::Assistant).map(|(_, r)| *r);
+                r.map(|r| {
+                    let k = crate::assistant::key_name();
+                    (if k.is_empty() { vitral_core::i18n::tr("Assistente").into_owned() } else { crate::text::trf("Assistente ({})", k) }, r)
+                })
             }
             (Some((Hit::Settings, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Settings).map(|(_, r)| *r);
@@ -1940,6 +1973,7 @@ impl TopBar {
     fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
         match h {
         Hit::Start => return Request::Start,
+        Hit::Assistant => return Request::Assistant,
         Hit::Desktop => sys::toggle_desktop(self.hmon),
         Hit::Trash => crate::shellitems::open_trash(),
         Hit::Panel => crate::shellitems::open_control_panel(),
@@ -3006,7 +3040,7 @@ fn bar_edges(width: f32) -> (f32, f32) {
 
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Assistant | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock | Hit::Weather => 3,
         Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,

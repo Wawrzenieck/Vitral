@@ -112,6 +112,7 @@ features = [
     "Media",
     "Data_Pdf",
     "Media_Ocr",
+    "Media_SpeechRecognition",
     "Media_Transcoding",
     "Media_MediaProperties",
     "Graphics_Imaging",

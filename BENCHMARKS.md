@@ -437,3 +437,14 @@ uso das IAs). 2 minutos parado: **23,0 MB de RAM privada média** (23,6 MB de pi
 existia, os ícones só animam por ~1 s depois de uma mudança, a lixeira é avisada pelo próprio Windows e a IA
 só roda quando a pessoa pede (o Claude Code roda fora do Vitral e fecha ao terminar).
 Primeiro quadro em 791 ms. CSV: `medicoes/vitral-2026-12-15_17-23-41.csv`.
+
+## 2026-12-15 — Assistente (Vidro Líquido, voz e 9 destinos)
+
+Build release novo, tudo ligado como no dia a dia, assistente no modo "pelo atalho" (fechado). 2 minutos:
+**25,0 MB de RAM privada média** e **0,23% de CPU média** (3,2% de pico). Não foi um momento parado: a música
+tocava e o dock trocou de monitor algumas vezes; sem uso, o assistente fechado não roda nada (só o atalho fica
+registrado). Aberto, ele usa uma janela de vidro como a busca e anima só enquanto ouve ou pensa (≈30 quadros/s,
+para de vez ao terminar); o microfone usa o reconhecimento de fala do Windows numa thread que só existe
+enquanto ouve. O modo "fixo na área de trabalho" mantém essa janela sempre criada: ainda falta medir quanto
+ela soma (estimativa: poucos MB, como a busca aberta). Primeiro quadro em 1397 ms (recém-compilado).
+CSV: `medicoes/vitral-2026-12-15_19-06-57.csv`.

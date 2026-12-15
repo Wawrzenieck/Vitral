@@ -10,6 +10,8 @@ mod shellitems;
 mod sunlight;
 mod nlsearch;
 mod aitext;
+mod assistant;
+mod voice;
 mod annotate;
 mod deskgroups;
 mod vgroups;
