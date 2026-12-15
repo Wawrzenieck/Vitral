@@ -109,6 +109,9 @@ pub enum Action {
     Theme,
     Mode,
     Accent,
+    NightLight,
+    NightStrength,
+    SunWindows,
     Usage,
     Export,
     Import,
@@ -214,7 +217,7 @@ struct Page {
 const ROW_LANGUAGE: Row = Row(Action::Language, "Idioma", "Português, English, Español, Français, Italiano, Русский, 日本語 ou 简体中文.");
 const ROW_AUTOSTART: Row = Row(Action::Autostart, "Abrir com o Windows", "Inicia o Vitral ao entrar na sua conta.");
 const ROW_THEME: Row = Row(Action::Theme, "Tema", "Preto, Vidro, Vidro Líquido, Acrílico ou Suave.");
-const ROW_MODE: Row = Row(Action::Mode, "Modo claro ou escuro", "Segue o Windows ou fica fixo.");
+const ROW_MODE: Row = Row(Action::Mode, "Modo claro ou escuro", "Fixo, igual ao Windows ou seguindo o sol (claro de dia, escuro à noite).");
 const ROW_DOCK: Row = Row(Action::Dock, "Mostrar o dock", "Exibe seus aplicativos fixados e janelas abertas.");
 const ROW_BAR: Row = Row(Action::Bar, "Mostrar a barra superior", "Acessa som, rede, calendário e produtividade.");
 const ROW_USAGE: Row = Row(Action::Usage, "Central de saúde", "Memória, CPU, histórico de 24 h, aberturas, erros, partes lentas e diagnóstico do vidro.");
@@ -342,6 +345,9 @@ const PAGES: [Page; 21] = [
             ROW_MODE,
             Row(Action::Accent, "Cor de destaque", "Tirada do papel de parede ou a do Windows."),
             Row(Action::Contrast, "Contraste", "Reforça o fundo e as bordas para facilitar a leitura."),
+            Row(Action::SunWindows, "Trocar também o tema do Windows", "No modo \"segue o sol\", os apps e o Windows ficam claros de dia e escuros à noite."),
+            Row(Action::NightLight, "Luz noturna", "Cores mais quentes à noite para cansar menos a vista. Entra e sai aos poucos no pôr e no nascer do sol."),
+            Row(Action::NightStrength, "Força da luz noturna", "Suave, média ou forte. Alguns monitores aceitam só a suave."),
         ],
     },
     Page {

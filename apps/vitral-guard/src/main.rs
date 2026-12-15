@@ -255,6 +255,10 @@ fn main() {
             let _ = CloseHandle(proc);
             // Segurança em primeiro lugar: devolve a barra antes de a nova instância alterar o Explorer.
             let restored = give_back("o Vitral fechou", None);
+            // E as cores normais da tela, se a luz noturna tinha ficado aplicada.
+            if vitral_shell::gamma::reset_if_flagged() {
+                log("cores da tela devolvidas ao normal (luz noturna)");
+            }
             pid = match handoff_target(restored, exit_code, handoff::load(), p) {
                 Some(np) => adopt_restarted(np, guard_ready_msg),
                 None => {

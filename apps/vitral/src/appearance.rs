@@ -372,6 +372,7 @@ pub fn refresh_look(settings: &Settings) {
         match settings.get("modo") {
             Some("claro") => true,
             Some("auto") => windows_light(),
+            Some("sol") => crate::sunlight::is_day(settings),
             _ => false,
         },
         Relaxed,

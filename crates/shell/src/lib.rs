@@ -6,6 +6,7 @@
 //! `%APPDATA%\Vitral\barra.txt`, para o vigia (`vitral-guard.exe`) conseguir devolver a
 //! barra exatamente como estava mesmo se o Vitral fechar de repente.
 
+pub mod gamma;
 pub mod handoff;
 pub mod taskbar;
 pub mod vdesk;

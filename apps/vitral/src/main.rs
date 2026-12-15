@@ -7,6 +7,7 @@
 
 mod activity;
 mod shellitems;
+mod sunlight;
 mod annotate;
 mod deskgroups;
 mod vgroups;
@@ -166,6 +167,8 @@ fn main() {
         log::error!("PANIC: {info}");
         // Nunca deixar o usuário sem barra de tarefas.
         vitral_shell::taskbar::restore();
+        // Nem com a tela amarelada pela luz noturna.
+        vitral_shell::gamma::reset_if_flagged();
         log::logger().flush();
     }));
 

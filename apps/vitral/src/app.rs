@@ -62,6 +62,8 @@ use flowapp::Payload;
 pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
 
 const TIMER_FULLSCREEN: usize = 1;
+/// Transição da luz noturna (liga/desliga aos poucos).
+const TIMER_NIGHT: usize = 53;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
 /// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
@@ -398,6 +400,8 @@ pub struct App {
     pending_taskbar_hide: bool,
     /// Vezes em que o Vitral escondeu a barra de novo depois de o vigia devolvê-la por uma travada curta.
     bar_reclaims: Vec<Instant>,
+    /// Luz noturna do Vitral (cores mais quentes à noite).
+    night: crate::sunlight::NightLight,
     /// O `vitral-guard` já confirmou a passagem de bastão para este processo.
     guard_ready: bool,
     guard: Option<std::process::Child>,
@@ -640,6 +644,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             taskbar_hidden: false,
             pending_taskbar_hide: false,
             bar_reclaims: Vec::new(),
+            night: crate::sunlight::NightLight::new(),
             guard_ready: false,
             guard: None,
             tray_hook: None,
@@ -2045,6 +2050,26 @@ impl App {
             if let Some(d) = &mut self.dock {
                 d.taskbar_hidden = false;
                 d.place();
+            }
+        }
+    }
+
+    /// A cada 2 s: luz noturna e o modo claro/escuro que segue o sol.
+    fn sun_tick(&mut self) {
+        if self.night.tick(&self.settings) {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_NIGHT, 40, None);
+            }
+        }
+        if self.settings.get("modo") == Some("sol") {
+            let day = crate::sunlight::is_day(&self.settings);
+            if day != crate::appearance::light() {
+                log::info!("modo segue o sol: {}", if day { "amanheceu, modo claro" } else { "anoiteceu, modo escuro" });
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+                if self.settings.get_bool("sol_tema_windows", false) {
+                    std::thread::spawn(move || crate::sunlight::set_windows_light(day));
+                }
             }
         }
     }
@@ -3830,7 +3855,10 @@ impl App {
                 v => v.and_then(vitral_core::i18n::Lang::from_code).unwrap_or(vitral_core::i18n::Lang::Pt).native_name(),
             }),
             (Action::Theme, theme_name.as_str()),
-            (Action::Mode, match self.settings.get("modo") { Some("claro") => "Claro", Some("auto") => "Automático", _ => "Escuro" }),
+            (Action::Mode, match self.settings.get("modo") { Some("claro") => "Claro", Some("auto") => "Automático", Some("sol") => "Segue o sol", _ => "Escuro" }),
+            (Action::NightLight, match self.settings.get("luz_noturna") { Some("sol") => "Do pôr ao nascer do sol", Some("sempre") => "Sempre", _ => "Desligada" }),
+            (Action::NightStrength, match self.settings.get("luz_noturna_forca") { Some("suave") => "Suave", Some("forte") => "Forte", _ => "Média" }),
+            (Action::SunWindows, state(flag("sol_tema_windows", false))),
             (Action::Accent, match self.settings.get("destaque") { Some("windows") => "Do Windows", Some("papel") => "Do papel de parede", _ => "Azul" }),
             (Action::Usage, usage.as_str()),
             (Action::Export, "Exportar"),
@@ -4289,6 +4317,32 @@ impl App {
                 self.sync_preferences();
                 return;
             }
+            NightLight | NightStrength | SunWindows => {
+                match action {
+                    NightLight => {
+                        let next = match self.settings.get("luz_noturna") { Some("sol") => "sempre", Some("sempre") => "desligada", _ => "sol" };
+                        self.settings.set("luz_noturna", next);
+                    }
+                    NightStrength => {
+                        let next = match self.settings.get("luz_noturna_forca") { Some("suave") => "media", Some("forte") => "suave", _ => "forte" };
+                        self.settings.set("luz_noturna_forca", next);
+                        // Mesma força, outra cor: aplica já.
+                        self.night.reapply(&self.settings);
+                    }
+                    _ => {
+                        let on = !self.settings.get_bool("sol_tema_windows", false);
+                        self.settings.set("sol_tema_windows", if on { "true" } else { "false" });
+                        if on && self.settings.get("modo") == Some("sol") {
+                            let day = crate::sunlight::is_day(&self.settings);
+                            std::thread::spawn(move || crate::sunlight::set_windows_light(day));
+                        }
+                    }
+                }
+                self.save_settings();
+                self.sun_tick();
+                self.sync_preferences();
+                return;
+            }
             Theme | Mode | Accent => {
                 match action {
                     Theme => {
@@ -4301,8 +4355,12 @@ impl App {
                         self.settings.set("tema", &all[(i + 1) % all.len()]);
                     }
                     Mode => {
-                        let next = match self.settings.get("modo") { Some("claro") => "auto", Some("auto") => "escuro", _ => "claro" };
+                        let next = match self.settings.get("modo") { Some("claro") => "auto", Some("auto") => "sol", Some("sol") => "escuro", _ => "claro" };
                         self.settings.set("modo", next);
+                        if next == "sol" && self.settings.get_bool("sol_tema_windows", false) {
+                            let day = crate::sunlight::is_day(&self.settings);
+                            std::thread::spawn(move || crate::sunlight::set_windows_light(day));
+                        }
                     }
                     _ => {
                         let next = match self.settings.get("destaque") { Some("windows") => "papel", Some("papel") => "azul", _ => "windows" };
@@ -4679,6 +4737,7 @@ impl App {
     }
 
     fn finish(&mut self) -> i32 {
+        self.night.off();
         crate::keyhook::stop();
         crate::preferences::close();
         crate::convwheel::close();
@@ -5109,6 +5168,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     b.place(&g.gpu);
                 }
                 a.flow_display_changed();
+                a.night.reapply(&a.settings);
                 LRESULT(0)
             }
             WM_TIMECHANGE => {
@@ -5121,6 +5181,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
                     a.flow_clock_changed();
+                    a.night.reapply(&a.settings);
                 }
                 if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
@@ -5176,6 +5237,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if let Some(d) = a.dock.as_mut() {
                             d.check_overlap();
                         }
+                        a.sun_tick();
                         if a.settings.get("monitor") == Some("mouse") {
                             a.follow_mouse();
                         }
@@ -5208,6 +5270,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_CLOCK => a.dirty = true,
+                    TIMER_NIGHT => {
+                        if !a.night.step(&a.settings) {
+                            let _ = KillTimer(Some(hwnd), TIMER_NIGHT);
+                        }
+                    }
                     flowapp::TIMER_FLOW_TIME | flowapp::TIMER_FLOW_FX | flowapp::TIMER_FLOW_LAYOUT => a.flow_timer(wp.0),
                     cmdapp::TIMER_CMD_TRANSLATE | cmdapp::TIMER_CMD_SLEEP | cmdapp::TIMER_CMD_AWAKE | cmdapp::TIMER_CMD_CONVERT | cmdapp::TIMER_CMD_SNIP | cmdapp::TIMER_CMD_OCR => a.cmd_timer(wp.0),
                     TIMER_GAME_OVERLAY => a.update_game_overlay(),
@@ -5745,6 +5812,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.pending_taskbar_hide = false;
                     log::info!("o Windows está encerrando a sessão");
                     crate::stickies::close_all();
+                    a.night.off();
                     if a.taskbar_hidden {
                         a.unhook_tray();
                         vitral_shell::taskbar::restore();
