@@ -1147,6 +1147,24 @@ impl Dock {
         out
     }
 
+    /// Corpo do dock em repouso (início, comprimento), sem a ampliação do mouse.
+    fn rest_body_span(&self) -> (f32, f32) {
+        let (w, _) = self.win_dip();
+        if self.full_bar && !self.mini_now() {
+            return (0.0, w);
+        }
+        let sep = self.separator_after();
+        let mut total = PAD * 2.0 - GAP;
+        for (i, it) in self.items.iter().enumerate() {
+            total += (self.ic() + GAP) * it.appear.target.max(it.appear.value);
+            if sep == Some(i) {
+                total += SEP_W;
+            }
+        }
+        let total = total.max(self.ic() + PAD * 2.0);
+        ((w - total) * 0.5, total)
+    }
+
     /// Posições atuais: (centro x, tamanho) de cada ícone e o corpo (x, largura).
     fn layout(&self) -> (Vec<(f32, f32)>, f32, f32) {
         let (w, _) = self.win_dip();
@@ -1919,19 +1937,35 @@ impl Dock {
         }
         let ov = unsafe {
             let fg = GetForegroundWindow();
-            let mut r = RECT::default();
-            let mut ov = false;
-            if !fg.is_invalid() && apps::is_app_window(fg, self.own_pid) && !IsIconic(fg).as_bool() && GetWindowRect(fg, &mut r).is_ok() {
-                // Área que o dock ocupa aparecendo (do corpo até a borda da tela).
-                let (bu, _, bw, bh) = self.body_logical();
-                let (_, lh) = self.win_dip();
-                let (x, y, w, h) = self.phys_rect(bu, lh - bh - BOTTOM, bw, bh + BOTTOM);
-                let sc = self.scale;
-                let (left, top) = (self.win_rect.left + (x * sc) as i32, self.win_rect.top + (y * sc) as i32);
-                let (right, bottom) = (left + (w * sc) as i32, top + (h * sc) as i32);
-                ov = r.bottom > top && r.top < bottom && r.right > left && r.left < right;
+            if fg.is_invalid() {
+                return;
             }
-            ov
+            if !apps::is_app_window(fg, self.own_pid) {
+                // Área de trabalho na frente: nada encosta. Outras janelas que não são de app
+                // (avisos, menus, a barra do Windows, as do próprio Vitral) não mudam nada:
+                // antes, cada aviso que roubava a frente fazia o dock aparecer e sumir de novo.
+                if !matches!(apps::class_name(fg).as_str(), "Progman" | "WorkerW") {
+                    return;
+                }
+                false
+            } else {
+                let mut r = RECT::default();
+                if IsIconic(fg).as_bool() || GetWindowRect(fg, &mut r).is_err() {
+                    false
+                } else {
+                    // Área do dock em repouso (sem a onda de ampliação e sem o deslize de esconder),
+                    // do corpo até a borda da tela: a resposta não muda com o próprio dock se mexendo.
+                    let (u, w) = self.rest_body_span();
+                    let bh = self.body_h();
+                    let (_, lh) = self.win_dip();
+                    let (x, y, w, h) = self.phys_rect(u, lh - bh - BOTTOM, w, bh + BOTTOM);
+                    let sc = self.scale;
+                    let (left, top) = (self.win_rect.left + (x * sc) as i32, self.win_rect.top + (y * sc) as i32);
+                    let (right, bottom) = (left + (w * sc) as i32, top + (h * sc) as i32);
+                    // Margem de 2 px para não piscar quando a janela só encosta na divisa.
+                    r.bottom > top + 2 && r.top < bottom - 2 && r.right > left + 2 && r.left < right - 2
+                }
+            }
         };
         if ov != self.overlap {
             self.overlap = ov;

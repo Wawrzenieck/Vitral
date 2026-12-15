@@ -505,7 +505,35 @@ pub enum Button {
     Hover,
 }
 
+/// Até quando não repassar nada ao Explorer (ele demorou a responder há pouco).
+static EXPLORER_SLOW_UNTIL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 /// Repassa a mensagem ao Explorer e devolve a resposta dele.
+///
+/// Roda na thread da interface: com vários apps mexendo nos ícones ao mesmo tempo e o Explorer
+/// ocupado, esperas longas somadas faziam o Vitral parecer travado (e o vigia devolvia a barra).
+/// Por isso espera pouco e, se o Explorer demorar, para de repassar por 3 s.
+unsafe fn forward_icon(wp: WPARAM, lp: LPARAM) -> Option<isize> {
+    let now = std::time::Instant::now();
+    if EXPLORER_SLOW_UNTIL.lock().ok().and_then(|g| *g).is_some_and(|t| now < t) {
+        return None;
+    }
+    let explorer = vitral_shell::taskbar::explorer_tray()?;
+    let mut res = 0usize;
+    unsafe {
+        let ok = SendMessageTimeoutW(explorer, WM_COPYDATA, wp, lp, SMTO_ABORTIFHUNG, 400, Some(&mut res));
+        if ok.0 == 0 {
+            if let Ok(mut g) = EXPLORER_SLOW_UNTIL.lock() {
+                *g = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            }
+            log::debug!("bandeja: o Explorer demorou a responder; pausando o repasse por 3 s");
+            return None;
+        }
+        Some(res as isize)
+    }
+}
+
+/// Repassa ao Explorer o resto (barras de app, posição de ícone): espera mais, sem pausa.
 unsafe fn forward(wp: WPARAM, lp: LPARAM) -> Option<isize> {
     let explorer = vitral_shell::taskbar::explorer_tray()?;
     let mut res = 0usize;
@@ -526,7 +554,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         match (cds.dwData, tray) {
             (1, Some(t)) => {
                 let ours = t.on_notify(data);
-                let theirs = forward(wp, lp);
+                let theirs = forward_icon(wp, lp);
                 LRESULT(theirs.unwrap_or(ours as isize))
             }
             (3, Some(t)) => {

@@ -49,6 +49,10 @@ enum Hit {
     Start,
     /// Casinha: mostra a área de trabalho.
     Desktop,
+    /// Lixeira (botão direito: esvaziar e mais).
+    Trash,
+    /// Painel de Controle (botão direito: atalhos dele).
+    Panel,
     /// Engrenagem: Configurações do Vitral.
     Settings,
     Lang,
@@ -1029,7 +1033,7 @@ impl TopBar {
         };
         let width = w / s;
         let (left_edge, right_edge) = bar_edges(width);
-        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - 84.0).max(0.0));
+        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - 148.0).max(0.0));
         let clock = if width >= 1050.0 {
             format!("{}  {:02}:{:02}", vitral_core::i18n::short_date(t.wDayOfWeek as usize, t.wDay as u32, t.wMonth as u32), t.wHour, t.wMinute)
         } else {
@@ -1237,6 +1241,24 @@ impl TopBar {
             c.white(0.92);
             text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E80F}", sr(c, rect(x, 0.0, 30.0, bh)));
             hits.push((Hit::Desktop, r));
+            x += 32.0;
+            // Lixeira: com um pontinho quando tem algo dentro.
+            let r = rect(x, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Trash);
+            c.white(0.92);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E74D}", sr(c, rect(x, 0.0, 30.0, bh)));
+            if crate::shellitems::trash_full(self.hwnd) {
+                c.color(0.36, 0.72, 1.0, 1.0);
+                c.fill_round(sr(c, rect(x + 19.0, bh * 0.5 - 8.0, 5.0, 5.0)), c.s(2.5));
+            }
+            hits.push((Hit::Trash, r));
+            x += 32.0;
+            // Painel de Controle.
+            let r = rect(x, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Panel);
+            c.white(0.92);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E9E9}", sr(c, rect(x, 0.0, 30.0, bh)));
+            hits.push((Hit::Panel, r));
             x += 32.0;
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Start);
@@ -1502,6 +1524,11 @@ impl TopBar {
             (Some((Hit::Desktop, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Desktop).map(|(_, r)| *r);
                 r.map(|r| (vitral_core::i18n::tr("Mostrar a área de trabalho").into_owned(), r))
+            }
+            (Some((h @ (Hit::Trash | Hit::Panel), since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
+                let r = self.hits.iter().find(|(x, _)| *x == h).map(|(_, r)| *r);
+                let t = if h == Hit::Trash { "Lixeira (botão direito: esvaziar)" } else { "Painel de Controle (botão direito: atalhos)" };
+                r.map(|r| (vitral_core::i18n::tr(t).into_owned(), r))
             }
             (Some((Hit::Settings, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Settings).map(|(_, r)| *r);
@@ -1786,6 +1813,15 @@ impl TopBar {
                     }
                     Some((Hit::More, r)) if msg == WM_LBUTTONUP => req = self.open_overflow(r, gpu, tray),
                     Some((Hit::Start, r)) if msg == WM_RBUTTONUP => self.system_menu(r),
+                    Some((h @ (Hit::Trash | Hit::Panel), r)) if msg == WM_RBUTTONUP => {
+                        let x = self.win.rect.left + (r.left * s) as i32;
+                        let y = self.win.rect.top + (r.bottom * s) as i32 + (4.0 * s) as i32;
+                        if h == Hit::Trash {
+                            crate::shellitems::trash_menu(self.hwnd, x, y);
+                        } else {
+                            crate::shellitems::control_menu(self.hwnd, x, y);
+                        }
+                    }
                     Some((h, r)) if msg == WM_LBUTTONUP => req = self.activate_hit(h, r, gpu),
                     _ if msg == WM_RBUTTONUP => req = self.menu(settings),
                     _ => {}
@@ -1828,6 +1864,8 @@ impl TopBar {
         match h {
         Hit::Start => return Request::Start,
         Hit::Desktop => sys::toggle_desktop(self.hmon),
+        Hit::Trash => crate::shellitems::open_trash(),
+        Hit::Panel => crate::shellitems::open_control_panel(),
         Hit::Settings => return Request::Preferences,
         Hit::Desk(i) => {
             if let Some((_, cur)) = self.desks {
@@ -2868,7 +2906,7 @@ fn bar_edges(width: f32) -> (f32, f32) {
 
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Desktop | Hit::Settings | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock | Hit::Weather => 3,
         Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,

@@ -396,6 +396,8 @@ pub struct App {
     taskbar_hidden: bool,
     /// Aguardando o `vitral-guard` devolver a barra e confirmar este PID antes de esconder de novo.
     pending_taskbar_hide: bool,
+    /// Vezes em que o Vitral escondeu a barra de novo depois de o vigia devolvê-la por uma travada curta.
+    bar_reclaims: Vec<Instant>,
     /// O `vitral-guard` já confirmou a passagem de bastão para este processo.
     guard_ready: bool,
     guard: Option<std::process::Child>,
@@ -637,6 +639,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             regions: Vec::new(),
             taskbar_hidden: false,
             pending_taskbar_hide: false,
+            bar_reclaims: Vec::new(),
             guard_ready: false,
             guard: None,
             tray_hook: None,
@@ -2044,6 +2047,21 @@ impl App {
                 d.place();
             }
         }
+    }
+
+    /// O vigia devolveu a barra durante uma travada curta e o Vitral já voltou a responder:
+    /// esconde de novo (no máximo 6 vezes por hora; depois disso deixa a barra à mostra).
+    fn reclaim_taskbar(&mut self) {
+        let now = Instant::now();
+        self.bar_reclaims.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+        if self.bar_reclaims.len() >= 6 || !self.settings.get_bool("esconder_barra", true) {
+            log::warn!("o vigia devolveu a barra várias vezes na última hora; ela fica à mostra até o Vitral abrir de novo");
+            self.on_bar_returned();
+            return;
+        }
+        self.bar_reclaims.push(now);
+        log::info!("o vigia devolveu a barra durante uma travada curta; o Vitral já responde: escondendo de novo");
+        self.set_taskbar_hidden(true);
     }
 
     fn on_dock_request(&mut self, req: dock::Request) {
@@ -5153,6 +5171,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     TIMER_FULLSCREEN => {
                         a.check_fullscreen();
+                        // Janela maximizada ou redimensionada sem arrastar (Win+seta, clique duplo no título):
+                        // o modo inteligente do dock confere a cada 2 s.
+                        if let Some(d) = a.dock.as_mut() {
+                            d.check_overlap();
+                        }
                         if a.settings.get("monitor") == Some("mouse") {
                             a.follow_mouse();
                         }
@@ -5173,8 +5196,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         if a.taskbar_hidden && TASKBAR_HIDING.load(Ordering::Acquire) == 0 {
                             if !vitral_shell::taskbar::state_file().exists() {
-                                // O vigia devolveu a barra (Vitral travou um pouco ou atalho de emergência).
-                                a.on_bar_returned();
+                                // O vigia devolveu a barra porque o Vitral demorou a responder (o atalho de
+                                // emergência avisa por mensagem própria). Já respondendo: esconde de novo.
+                                a.reclaim_taskbar();
                             } else {
                                 // O Explorer às vezes mostra a barra sozinho: esconde de novo.
                                 watchdog::busy(watchdog::Ui::Taskbar);

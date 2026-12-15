@@ -183,7 +183,7 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn class_name(h: HWND) -> String {
+pub fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -744,6 +744,25 @@ fn premultiply_if_needed(px: &mut [u8]) {
     }
 }
 
+/// Pede ao Windows para abrir algo, numa thread à parte.
+///
+/// O ShellExecute pode demorar segundos (apps da loja, atalhos de sites, disco acordando):
+/// na thread da interface isso congelava dock, barra e ilha, e o vigia achava que o Vitral
+/// tinha travado. Devolve o código do Windows (<= 32 = não abriu) para quem quiser registrar.
+pub fn shell_async(verb: &'static str, file: String, params: String, on_done: impl FnOnce(isize) + Send + 'static) {
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let p = HSTRING::from(params.as_str());
+        let params = if params.is_empty() { PCWSTR::null() } else { PCWSTR(p.as_ptr()) };
+        let r = ShellExecuteW(None, &HSTRING::from(verb), &HSTRING::from(file.as_str()), params, PCWSTR::null(), SW_SHOWNORMAL);
+        on_done(r.0 as isize);
+        if com {
+            CoUninitialize();
+        }
+    });
+}
+
 /// Abre o app (atalho, executável ou app da loja).
 pub fn launch(target: &str) {
     if target.is_empty() {
@@ -754,27 +773,25 @@ pub fn launch(target: &str) {
         Some((f, rest)) => (f, rest.split_once('?').map_or(rest, |r| r.0)),
         None => (target, ""),
     };
-    unsafe {
-        let args = HSTRING::from(args);
-        let params = if args.is_empty() { PCWSTR::null() } else { PCWSTR(args.as_ptr()) };
-        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(file), params, PCWSTR::null(), SW_SHOWNORMAL);
-        if (r.0 as isize) <= 32 {
-            log::warn!("dock: o Windows não abriu {target} (código {})", r.0 as isize);
+    let t = target.to_string();
+    shell_async("open", file.to_string(), args.to_string(), move |r| {
+        if r <= 32 {
+            log::warn!("dock: o Windows não abriu {t} (código {r})");
         }
-    }
+    });
 }
 
 /// Abre arquivos com um programa (arquivo solto em cima do app no dock).
 pub fn open_with(program: &str, files: &[std::path::PathBuf]) {
     let args: Vec<String> = files.iter().map(|f| format!("\"{}\"", f.display())).collect();
-    let args = HSTRING::from(args.join(" "));
+    let args = args.join(" ");
     log::info!("dock: abrindo {} arquivo(s) com {program}", files.len());
-    unsafe {
-        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(program), &args, PCWSTR::null(), SW_SHOWNORMAL);
-        if (r.0 as isize) <= 32 {
-            log::warn!("dock: o Windows não abriu os arquivos com {program} (código {})", r.0 as isize);
+    let p = program.to_string();
+    shell_async("open", program.to_string(), args.to_string(), move |r| {
+        if r <= 32 {
+            log::warn!("dock: o Windows não abriu os arquivos com {p} (código {r})");
         }
-    }
+    });
 }
 
 /// Dá para abrir como administrador? (Apps da loja não aceitam.)
@@ -789,12 +806,11 @@ pub fn launch_as_admin(target: &str) {
         return;
     }
     log::info!("dock: abrindo como administrador {target}");
-    unsafe {
-        let r = ShellExecuteW(None, w!("runas"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-        if (r.0 as isize) <= 32 {
-            log::info!("dock: não abriu como administrador (cancelado ou recusado, código {})", r.0 as isize);
+    shell_async("runas", target.to_string(), String::new(), |r| {
+        if r <= 32 {
+            log::info!("dock: não abriu como administrador (cancelado ou recusado, código {r})");
         }
-    }
+    });
 }
 
 /// Mostra o arquivo do app no Explorador (selecionado).
@@ -802,10 +818,7 @@ pub fn show_in_folder(target: &str) {
     if target.is_empty() || target.to_ascii_lowercase().starts_with("shell:") {
         return;
     }
-    let args = format!("/select,\"{target}\"");
-    unsafe {
-        let _ = ShellExecuteW(None, w!("open"), w!("explorer.exe"), &HSTRING::from(args), PCWSTR::null(), SW_SHOWNORMAL);
-    }
+    shell_async("open", "explorer.exe".into(), format!("/select,\"{target}\""), |_| {});
 }
 
 /// Traz a janela para a frente (desminimiza se preciso).
