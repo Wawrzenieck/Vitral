@@ -20,6 +20,55 @@ static TRASH_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Última consulta (para não perguntar ao Windows a cada quadro).
 static LAST_QUERY: Mutex<Option<Instant>> = Mutex::new(None);
 static QUERYING: AtomicBool = AtomicBool::new(false);
+/// Janela que recebe "a lixeira mudou" (a principal do Vitral).
+static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Mensagem: wParam 0 = o Windows avisou que a lixeira mudou; 1 = a contagem nova chegou.
+pub const WM_APP_TRASH: u32 = WM_APP + 66;
+
+fn notify_done() {
+    let h = NOTIFY.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_TRASH, windows::Win32::Foundation::WPARAM(1), Default::default());
+        }
+    }
+}
+
+/// Pede ao Windows para avisar quando a lixeira mudar (apagar um arquivo, esvaziar, restaurar):
+/// assim o ícone anima na hora, sem ficar perguntando.
+pub fn watch(main: HWND) -> Option<u32> {
+    use windows::Win32::UI::Shell::{
+        CSIDL_BITBUCKET, SHCNE_ALLEVENTS, SHCNRF_InterruptLevel, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister,
+        SHGetSpecialFolderLocation,
+    };
+    NOTIFY.store(main.0 as isize, Ordering::Relaxed);
+    unsafe {
+        let pidl = SHGetSpecialFolderLocation(None, CSIDL_BITBUCKET as i32).ok()?;
+        let entry = SHChangeNotifyEntry { pidl, fRecursive: true.into() };
+        let id = SHChangeNotifyRegister(main, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, WM_APP_TRASH, 1, &entry);
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
+        (id != 0).then_some(id)
+    }
+}
+
+/// O Windows avisou que a lixeira mudou: consulta de novo em segundo plano (avisos em rajada
+/// viram uma consulta só).
+pub fn changed() {
+    invalidate();
+    if QUERYING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(mut g) = LAST_QUERY.lock() {
+        *g = Some(Instant::now());
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(250));
+        query_now();
+        QUERYING.store(false, Ordering::Release);
+        notify_done();
+    });
+}
 
 /// Consulta a lixeira agora (bloqueia: use fora da thread da interface).
 fn query_now() -> (u64, u64) {
@@ -40,19 +89,22 @@ pub fn trash_full(bar: HWND) -> bool {
         if let Ok(mut g) = LAST_QUERY.lock() {
             *g = Some(Instant::now());
         }
-        let before = TRASH_FULL.load(Ordering::Relaxed);
-        let bar = bar.0 as isize;
+        let _ = bar;
+        let before = TRASH_ITEMS.load(Ordering::Relaxed);
         std::thread::spawn(move || {
             let (n, _) = query_now();
             QUERYING.store(false, Ordering::Release);
-            if (n > 0) != before {
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(bar as *mut _)), WM_NULL, Default::default(), Default::default());
-                }
+            if n != before {
+                notify_done();
             }
         });
     }
     TRASH_FULL.load(Ordering::Relaxed)
+}
+
+/// Quantos itens a lixeira tinha na última consulta.
+pub fn trash_count() -> u64 {
+    TRASH_ITEMS.load(Ordering::Relaxed)
 }
 
 /// Força a próxima consulta (depois de esvaziar, por exemplo).
@@ -121,15 +173,12 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
         C_OPEN => open_trash(),
         C_EMPTY => {
             log::info!("barra: esvaziar a lixeira (o Windows pede confirmação)");
-            let bar = owner.0 as isize;
             std::thread::spawn(move || {
                 // Sem dono: a confirmação do Windows não pode prender a thread da interface.
                 let _ = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), 0) };
                 invalidate();
                 query_now();
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(bar as *mut _)), WM_NULL, Default::default(), Default::default());
-                }
+                notify_done();
             });
         }
         C_BIN_SETTINGS => open("ms-settings:storagesense", ""),

@@ -323,6 +323,10 @@ pub struct TopBar {
     desks: Option<(usize, usize)>,
     pub net: NetState,
     pub battery: Option<(bool, u8)>,
+    /// Pequenas animações dos ícones (lixeira, Wi-Fi, bateria): o que foi visto por último
+    /// e quando cada uma começou. Só rodam por um instante depois de uma mudança.
+    icon_seen: IconSeen,
+    icon_anim: [Option<(Instant, u8)>; 3],
     pub volume: Option<(f32, bool)>,
     /// Brilho da tela do notebook (o Windows avisa quando muda).
     pub brightness: Option<u32>,
@@ -471,6 +475,8 @@ impl TopBar {
             desk_note: None,
             net: NetState::default(),
             battery: None,
+            icon_seen: IconSeen::default(),
+            icon_anim: [None; 3],
             volume: None,
             brightness: None,
             stats_on: settings.get_bool("barra_cpu_memoria", false),
@@ -939,6 +945,9 @@ impl TopBar {
                 self.dirty = true;
             }
         }
+        if self.icon_anim.iter().flatten().any(|(t, _)| now.duration_since(*t).as_millis() < 1300) {
+            self.dirty = true;
+        }
         if self.dirty || self.panel.as_ref().is_some_and(|p| p.dirty) {
             return Some(now);
         }
@@ -1085,6 +1094,35 @@ impl TopBar {
         };
         let net = self.net.clone();
         let battery = self.battery;
+        // Animações curtas dos ícones quando algo muda (nada roda parado).
+        let seen = IconSeen {
+            started: true,
+            trash: crate::shellitems::trash_count(),
+            online: net.kind != NetKind::None && net.internet,
+            charging: battery.is_some_and(|(c, _)| c),
+        };
+        if self.icon_seen.started && seen != self.icon_seen && !crate::appearance::reduced_motion() {
+            if seen.trash > self.icon_seen.trash {
+                self.icon_anim[ANIM_TRASH] = Some((now, TRASH_IN));
+            } else if seen.trash == 0 && self.icon_seen.trash > 0 {
+                self.icon_anim[ANIM_TRASH] = Some((now, TRASH_EMPTY));
+            }
+            if seen.online && !self.icon_seen.online {
+                self.icon_anim[ANIM_NET] = Some((now, 0));
+            }
+            if seen.charging && !self.icon_seen.charging {
+                self.icon_anim[ANIM_BATTERY] = Some((now, 0));
+            }
+        }
+        self.icon_seen = seen;
+        let anim_p = |i: usize| -> Option<(f32, u8)> {
+            self.icon_anim[i].and_then(|(t, k)| {
+                let p = now.duration_since(t).as_secs_f32() * 1000.0 / ANIM_MS[i];
+                (p < 1.0).then_some((p, k))
+            })
+        };
+        let (trash_anim, net_anim, bat_anim) = (anim_p(ANIM_TRASH), anim_p(ANIM_NET), anim_p(ANIM_BATTERY));
+        let trash_full = crate::shellitems::trash_full(self.hwnd);
         let volume = self.volume;
         let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct, self.net_speed.clone()));
         let weather = if self.weather_on {
@@ -1252,11 +1290,28 @@ impl TopBar {
             // Lixeira: com um pontinho quando tem algo dentro.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Trash);
+            // Recebeu algo: um papelzinho cai dentro e a lixeira dá um pulinho.
+            // Esvaziou: ela chacoalha.
+            let (mut dx, mut dy) = (0.0f32, 0.0f32);
+            match trash_anim {
+                Some((p, TRASH_IN)) => {
+                    if p < 0.55 {
+                        let q = ease_out(p / 0.55);
+                        c.color(0.36, 0.72, 1.0, 1.0 - q * 0.6);
+                        c.fill_round(sr(c, rect(x + 12.0, 1.0 + q * (cy - 5.0), 6.0, 6.0)), c.s(1.5));
+                    } else {
+                        let q = (p - 0.55) / 0.45;
+                        dy = -(q * std::f32::consts::PI).sin() * 2.5;
+                    }
+                }
+                Some((p, _)) => dx = (p * std::f32::consts::PI * 6.0).sin() * 2.5 * (1.0 - p),
+                None => {}
+            }
             c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E74D}", sr(c, rect(x, 0.0, 30.0, bh)));
-            if crate::shellitems::trash_full(self.hwnd) {
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E74D}", sr(c, rect(x + dx, dy, 30.0, bh)));
+            if trash_full {
                 c.color(0.36, 0.72, 1.0, 1.0);
-                c.fill_round(sr(c, rect(x + 19.0, bh * 0.5 - 8.0, 5.0, 5.0)), c.s(2.5));
+                c.fill_round(sr(c, rect(x + 19.0 + dx, bh * 0.5 - 8.0 + dy, 5.0, 5.0)), c.s(2.5));
             }
             hits.push((Hit::Trash, r));
             x += 32.0;
@@ -1370,7 +1425,12 @@ impl TopBar {
                 let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
                 c.white(0.9);
                 text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{pct}%"), sr(c, rect(r.left, 0.0, 38.0, bh)));
-                draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), pct as f32 / 100.0, col, charging);
+                // Começou a carregar: a carga enche de baixo até o nível atual.
+                let frac = match bat_anim {
+                    Some((p, _)) => pct as f32 / 100.0 * ease_out(p).max(0.08),
+                    None => pct as f32 / 100.0,
+                };
+                draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), frac, col, charging);
                 hits.push((Hit::Battery, r));
                 x -= bw + 2.0;
                 }
@@ -1396,6 +1456,12 @@ impl TopBar {
             let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Net);
             let (g, a) = match net.kind {
+                // Acabou de conectar: as ondas acendem uma a uma.
+                NetKind::Wifi if net_anim.is_some() => {
+                    let p = net_anim.map_or(1.0, |(p, _)| p);
+                    let g = match (p * 4.0) as u32 { 0 => "\u{E872}", 1 => "\u{E873}", 2 => "\u{E874}", _ => glyph::WIFI };
+                    (g, 0.6 + 0.32 * ease_out(p))
+                }
                 NetKind::Wifi => (glyph::WIFI, if net.internet { 0.92 } else { 0.5 }),
                 NetKind::Ethernet => (glyph::ETHERNET, if net.internet { 0.92 } else { 0.5 }),
                 NetKind::Cellular => (glyph::CELL, 0.92),
@@ -2896,6 +2962,29 @@ impl Info {
             Info::Stats => Hit::Stats,
         }
     }
+}
+
+/// Estado dos ícones na última vez que a barra desenhou (para animar só nas mudanças).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct IconSeen {
+    started: bool,
+    trash: u64,
+    online: bool,
+    charging: bool,
+}
+
+/// Qual animação: lixeira recebeu algo, lixeira esvaziou, Wi-Fi conectou, bateria começou a carregar.
+const ANIM_TRASH: usize = 0;
+const ANIM_NET: usize = 1;
+const ANIM_BATTERY: usize = 2;
+const TRASH_IN: u8 = 0;
+const TRASH_EMPTY: u8 = 1;
+const ANIM_MS: [f32; 3] = [900.0, 1100.0, 1200.0];
+
+/// Saída suave (começa rápido e assenta).
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
 }
 
 /// Junta os itens da barra em grupos (cápsulas de vidro soltas).

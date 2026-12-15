@@ -192,6 +192,18 @@ fn fmt_time(d: std::time::Duration) -> String {
 
 /// Capa do álbum com cantos arredondados (ou um quadrado na cor de destaque).
 fn draw_art(c: &Ctx, m: &MediaView, r: D2D_RECT_F, radius: f32) {
+    // Com as barrinhas animadas ligadas, a capa pulsa com o som e ganha um brilho na cor dela.
+    let r = match m.levels.filter(|_| m.info.playing) {
+        Some(l) => {
+            let p = ((l[0] + l[1] + l[2]) / 3.0 - 0.18).max(0.0) / 0.82;
+            let grow = (r.right - r.left) * 0.06 * p;
+            let glow = c.s(2.0) + c.s(3.0) * p;
+            c.color(m.accent[0], m.accent[1], m.accent[2], 0.12 + 0.3 * p);
+            c.fill_round(rect(r.left - glow, r.top - glow, r.right - r.left + glow * 2.0, r.bottom - r.top + glow * 2.0), radius + glow);
+            rect(r.left - grow * 0.5, r.top - grow * 0.5, r.right - r.left + grow, r.bottom - r.top + grow)
+        }
+        None => r,
+    };
     if let Some(bmp) = m.art {
         unsafe {
             if let Ok(brush) = c.d2d.CreateBitmapBrush(bmp, None, None) {

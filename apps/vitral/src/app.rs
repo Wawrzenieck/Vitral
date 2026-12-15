@@ -402,6 +402,8 @@ pub struct App {
     bar_reclaims: Vec<Instant>,
     /// Luz noturna do Vitral (cores mais quentes à noite).
     night: crate::sunlight::NightLight,
+    /// Aviso do Windows quando a lixeira muda (só com a barra superior ligada).
+    trash_watch: Option<u32>,
     /// O `vitral-guard` já confirmou a passagem de bastão para este processo.
     guard_ready: bool,
     guard: Option<std::process::Child>,
@@ -645,6 +647,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             pending_taskbar_hide: false,
             bar_reclaims: Vec::new(),
             night: crate::sunlight::NightLight::new(),
+            trash_watch: None,
             guard_ready: false,
             guard: None,
             tray_hook: None,
@@ -1134,7 +1137,7 @@ impl App {
     fn bars_live(&self) -> bool {
         self.bars_on
             && !crate::appearance::reduced_motion()
-            && self.island.kind == Kind::Compact
+            && matches!(self.island.kind, Kind::Compact | Kind::Expanded)
             && self.island.has_media
             && self.media_info.as_ref().is_some_and(|i| i.playing)
             && self.volume.is_some()
@@ -1316,7 +1319,12 @@ impl App {
                 accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
             });
             let extra = draw::Extra { now, agents: self.agents.list() };
-            draw::content(&ctx, &self.island, view.as_ref(), &extra, visible);
+            // Conteúdo novo entra subindo um pouquinho enquanto aparece.
+            let mut inner = visible;
+            if !crate::appearance::reduced_motion() {
+                inner.y += (1.0 - ctx.alpha) * 5.0 * self.scale;
+            }
+            draw::content(&ctx, &self.island, view.as_ref(), &extra, inner);
             d2d.PopAxisAlignedClip();
             let end = d2d.EndDraw(None, None);
             d2d.SetTarget(None);
@@ -2133,6 +2141,9 @@ impl App {
                 b.search_key = self.search_key;
                 self.topbar = Some(b);
                 self.start_tray();
+                if self.trash_watch.is_none() {
+                    self.trash_watch = crate::shellitems::watch(self.hwnd);
+                }
                 if self.prod.is_none() && self.settings.get_bool("produtividade", true) {
                     let mut p = crate::prod::Prod::new(&self.settings, self.hwnd);
                     if self.opts.demo.is_none() {
@@ -2165,6 +2176,11 @@ impl App {
             }
             self.tray = None;
             self.net = None;
+            if let Some(id) = self.trash_watch.take() {
+                unsafe {
+                    let _ = windows::Win32::UI::Shell::SHChangeNotifyDeregister(id);
+                }
+            }
             if let Some(mut p) = self.prod.take() {
                 p.save_store();
             }
@@ -5769,6 +5785,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     b.on_panel_data();
                 }
                 a.sync_desktop_info();
+                LRESULT(0)
+            }
+            m if m == crate::shellitems::WM_APP_TRASH => {
+                if wp.0 == 1 {
+                    if let Some(b) = &mut a.topbar {
+                        b.dirty = true;
+                    }
+                } else {
+                    crate::shellitems::changed();
+                }
                 LRESULT(0)
             }
             m if m == topbar::WM_APP_PANEL_DATA => {

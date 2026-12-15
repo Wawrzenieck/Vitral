@@ -809,6 +809,11 @@ impl Island {
             self.fade.value = 0.0;
             self.fade.velocity = 0.0;
             self.fade.target = 1.0;
+        } else if kind == Kind::Popup && popup_changed {
+            // Um aviso da fila substitui outro: troca com um esmaecer curto em vez de pular.
+            self.fade.value = self.fade.value.min(0.3);
+            self.fade.velocity = 0.0;
+            self.fade.target = 1.0;
         }
         self.w.target = tw;
         self.h.target = th;
