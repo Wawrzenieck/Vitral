@@ -466,3 +466,12 @@ tudo no mesmo passe (sem textura nem passe a mais). As molas da ilha ficaram um 
 o conteúdo esmaece ao trocar de aba e o tracinho da aba desliza; nada disso roda parado.
 A aba Notas usa a caixa de texto já existente e as notas da produtividade (sem memória nova relevante).
 CSV: `medicoes/vitral-2026-12-15_22-21-35.csv`.
+
+## 2026-12-16 — Dock abre janelas com mais firmeza, celular com mais funções, Explorer travado não trava o Vitral
+
+Build release novo, uso normal. 2 minutos: **22,4 MB de RAM privada média** e **0,003% de CPU média**.
+Dock: animações novas (onda ao abrir, pulos que diminuem e pousam suaves, "pop" quando a janela chega,
+aperto com mola) só rodam durante a animação. Celular: o PC monta um retrato pequeno (texto JSON) só quando
+a página pede, a cada 2 s com a aba aberta; desligado continua 0 MB. A checagem "Explorer respondendo?"
+custa uma mensagem por segundo com limite de 250 ms.
+CSV: `medicoes/vitral-2026-12-16_00-09-59.csv`.

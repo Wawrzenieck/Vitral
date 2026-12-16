@@ -359,6 +359,9 @@ pub struct App {
     phone_tasks: Vec<crate::activity::Task>,
     /// Aparelhos que conversaram com o PC desde que o celular ligou.
     phone_devices: Vec<(std::net::IpAddr, String)>,
+    /// Apps e janelas da última lista mandada ao celular (ele só pode agir nesses).
+    phone_apps: Vec<String>,
+    phone_wins: Vec<isize>,
     /// Vitral Flow: regras, liga/desliga geral, efeitos valendo e a regra aberta no editor.
     flow: crate::flow::Flow,
     flow_on: bool,
@@ -638,6 +641,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             scan_tasks: Vec::new(),
             phone_tasks: Vec::new(),
             phone_devices: Vec::new(),
+            phone_apps: Vec::new(),
+            phone_wins: Vec::new(),
             flow: crate::flow::Flow::load(),
             flow_on: false,
             flow_fx: Default::default(),
@@ -1798,6 +1803,50 @@ impl App {
         log::info!("celular: chave trocada");
     }
 
+    /// Retrato do PC para o celular: música, volume, brilho, apps e janelas do dock.
+    fn phone_state(&mut self) {
+        use crate::phone::esc;
+        let Some(p) = &self.phone else { return };
+        let mut j = String::from("{\"ok\":true");
+        match &self.media_info {
+            Some(m) if !(m.title.is_empty() && m.artist.is_empty()) => {
+                j.push_str(&format!(
+                    ",\"media\":{{\"t\":{},\"a\":{},\"s\":{},\"p\":{},\"pos\":{},\"dur\":{}}}",
+                    esc(&m.title),
+                    esc(&m.artist),
+                    esc(&m.source),
+                    m.playing,
+                    m.position_now().as_secs(),
+                    m.duration.as_secs()
+                ));
+            }
+            _ => j.push_str(",\"media\":null"),
+        }
+        if let Some((v, m)) = self.volume.as_ref().and_then(|v| v.get()) {
+            j.push_str(&format!(",\"vol\":{},\"mute\":{}", (v * 100.0).round() as u32, m));
+        }
+        if let Some(b) = self.brightness {
+            j.push_str(&format!(",\"bright\":{b}"));
+        }
+        self.phone_apps.clear();
+        self.phone_wins.clear();
+        j.push_str(",\"apps\":[");
+        if let Some(d) = &self.dock {
+            for (k, (name, launch, wins)) in d.phone_list().into_iter().enumerate() {
+                if k > 0 {
+                    j.push(',');
+                }
+                let ws: Vec<String> = wins.iter().map(|(h, t)| format!("[{h},{}]", esc(t))).collect();
+                j.push_str(&format!("{{\"n\":{},\"w\":[{}]}}", esc(&name), ws.join(",")));
+                self.phone_apps.push(launch);
+                self.phone_wins.extend(wins.iter().map(|(h, _)| *h));
+            }
+        }
+        j.push_str("],\"dock\":");
+        j.push_str(if self.dock.is_some() { "true}" } else { "false}" });
+        p.set_state(j);
+    }
+
     fn phone_message(&mut self, wp: usize) {
         match wp {
             crate::phone::window::CMD_NEW_KEY => self.new_phone_key(),
@@ -1826,6 +1875,52 @@ impl App {
                     self.dirty = true;
                     continue;
                 }
+                crate::phone::Event::WantState => {
+                    self.phone_state();
+                    continue;
+                }
+                crate::phone::Event::Launch(i) => {
+                    if let Some(target) = self.phone_apps.get(i).cloned() {
+                        log::info!("celular: abrindo app {i}");
+                        crate::apps::launch(&target);
+                    }
+                    continue;
+                }
+                crate::phone::Event::Window(h, action) => {
+                    if self.phone_wins.contains(&h) {
+                        let hw = HWND(h as *mut _);
+                        match action.as_str() {
+                            "focus" => crate::apps::activate(hw),
+                            "min" => crate::apps::minimize(hw),
+                            "close" => crate::apps::close(hw),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                crate::phone::Event::Volume(v) => {
+                    if let Some(w) = &self.volume {
+                        w.set(v as f32 / 100.0);
+                    }
+                    continue;
+                }
+                crate::phone::Event::Mute => {
+                    if let Some(w) = &self.volume {
+                        let muted = w.get().is_some_and(|(_, m)| m);
+                        w.set_mute(!muted);
+                    }
+                    continue;
+                }
+                crate::phone::Event::Brightness(v) => {
+                    self.brightness = Some(v);
+                    flowapp::set_brightness(v as u8);
+                    self.dirty = true;
+                    continue;
+                }
+                crate::phone::Event::Power(k) => match phone_power(&k) {
+                    Some(t) => t,
+                    None => continue,
+                },
                 crate::phone::Event::Link(url) => {
                     crate::apps::launch(&url);
                     let short: String = url.split("://").nth(1).unwrap_or(&url).chars().take(48).collect();
@@ -6063,8 +6158,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 // O vigia devolveu a barra porque o Vitral demorou a responder (o atalho de
                                 // emergência avisa por mensagem própria). Já respondendo: esconde de novo.
                                 a.reclaim_taskbar();
-                            } else {
+                            } else if vitral_shell::taskbar::explorer_responsive() {
                                 // O Explorer às vezes mostra a barra sozinho: esconde de novo.
+                                // (Travado, esperar por ele travaria o Vitral junto: fica para o próximo giro.)
                                 watchdog::busy(watchdog::Ui::Taskbar);
                                 vitral_shell::taskbar::rehide_windows();
                                 a.ensure_guard();
@@ -6112,6 +6208,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_BAR => {
+                        watchdog::busy(watchdog::Ui::Bar);
+                        // Áreas de trabalho e espaço reservado são perguntas ao Explorer: com ele travado,
+                        // pula este segundo em vez de travar junto (a barra do Windows voltaria pelo vigia).
+                        let explorer_ok = vitral_shell::taskbar::explorer_responsive();
                         if let Some(t) = &mut a.tray {
                             let pruned = t.prune();
                             if !t.is_first() {
@@ -6129,11 +6229,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         if let Some(b) = &mut a.topbar {
                             b.tick();
-                            b.check_desks();
+                            if explorer_ok {
+                                watchdog::busy(watchdog::Ui::Desks);
+                                b.check_desks();
+                                watchdog::busy(watchdog::Ui::Bar);
+                            }
                         }
                         a.desk_popup();
                         if let Some(b) = &mut a.topbar {
-                            b.check_reserved();
+                            if explorer_ok {
+                                b.check_reserved();
+                            }
                             b.refresh_ai();
                             b.refresh_dev();
                             for (name, text) in b.take_ai_alerts() {
@@ -6689,5 +6795,45 @@ fn switch_to(h: HWND) {
             let _ = ShowWindowAsync(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         }
+    }
+}
+
+/// Energia pelo celular. Desligar e reiniciar esperam 30 s (dá para cancelar pelo celular
+/// ou com "shutdown /a"); devolve o aviso para a ilha.
+fn phone_power(kind: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let shutdown = |args: &[&str]| {
+        let _ = std::process::Command::new("shutdown.exe").args(args).creation_flags(0x0800_0000).spawn();
+    };
+    match kind {
+        "screen" => {
+            // Desliga o monitor (volta ao mexer no mouse ou no teclado).
+            unsafe {
+                let _ = PostMessageW(Some(HWND_BROADCAST), WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2));
+            }
+            None
+        }
+        "sleep" => {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                unsafe {
+                    let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+                }
+            });
+            Some(vitral_core::i18n::tr("O computador vai dormir").into_owned())
+        }
+        "restart" => {
+            shutdown(&["/r", "/t", "30"]);
+            Some(vitral_core::i18n::tr("O computador vai reiniciar em 30 s (cancele pelo celular)").into_owned())
+        }
+        "shutdown" => {
+            shutdown(&["/s", "/t", "30"]);
+            Some(vitral_core::i18n::tr("O computador vai desligar em 30 s (cancele pelo celular)").into_owned())
+        }
+        "cancel" => {
+            shutdown(&["/a"]);
+            Some(vitral_core::i18n::tr("Desligamento cancelado").into_owned())
+        }
+        _ => None,
     }
 }

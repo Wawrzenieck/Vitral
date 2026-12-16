@@ -105,7 +105,7 @@ fn post(cmd: usize) {
     }
 }
 
-fn send_dummy() {
+pub(crate) fn send_dummy() {
     let k = |up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(VK_DUMMY), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, dwExtraInfo: MARK, ..Default::default() } },

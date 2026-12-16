@@ -56,6 +56,19 @@ pub enum Event {
     Progress(u64, String, u16),
     /// Link que o celular mandou abrir no navegador do PC.
     Link(String),
+    /// O celular quer saber o que está tocando, volume, brilho e apps abertos.
+    WantState,
+    /// Abrir o app número `i` da última lista mandada.
+    Launch(usize),
+    /// Janela da última lista: "focus", "min" ou "close".
+    Window(isize, String),
+    /// Volume (0..=100) ou mudo.
+    Volume(u32),
+    Mute,
+    /// Brilho (0..=100).
+    Brightness(u32),
+    /// "screen", "sleep", "restart", "shutdown" ou "cancel".
+    Power(String),
 }
 
 pub struct Phone {
@@ -63,6 +76,8 @@ pub struct Phone {
     pub url: String,
     /// Textos do PC esperando o celular buscar.
     outbox: Arc<Mutex<Vec<String>>>,
+    /// Último retrato do PC (JSON) para o celular.
+    state: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     events: Receiver<Event>,
@@ -119,8 +134,10 @@ impl Phone {
         let flag = stop.clone();
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let out2 = outbox.clone();
+        let state = Arc::new(Mutex::new(String::from("{\"ok\":true}")));
+        let state2 = state.clone();
         let thread = std::thread::Builder::new().name("celular".into()).stack_size(256 * 1024).spawn(move || {
-            let mut server = Server { keys: Keys::new(&secret), seen: HashMap::new(), known: Vec::new(), uploads: HashMap::new(), tx, owner, outbox: out2, clip_ok: HashMap::new() };
+            let mut server = Server { keys: Keys::new(&secret), seen: HashMap::new(), known: Vec::new(), uploads: HashMap::new(), tx, owner, outbox: out2, state: state2, clip_ok: HashMap::new() };
             for stream in listener.incoming() {
                 if flag.load(Ordering::Relaxed) {
                     break;
@@ -138,7 +155,7 @@ impl Phone {
             log::info!("celular: servidor parado");
         })?;
         log::info!("celular: esperando na porta {port}");
-        Ok(Self { port, url, outbox, stop, thread: Some(thread), events })
+        Ok(Self { port, url, outbox, state, stop, thread: Some(thread), events })
     }
 
     /// Guarda um texto para o celular buscar (a página confere a cada 3 s enquanto aberta).
@@ -147,6 +164,11 @@ impl Phone {
         if o.len() < 50 {
             o.push(s.chars().take(20_000).collect());
         }
+    }
+
+    /// Novo retrato do PC (JSON com "ok":true) para o celular.
+    pub fn set_state(&self, json: String) {
+        *self.state.lock().unwrap() = json;
     }
 
     /// Endereço sem a chave, para mostrar na tela.
@@ -198,6 +220,7 @@ struct Server {
     tx: Sender<Event>,
     owner: isize,
     outbox: Arc<Mutex<Vec<String>>>,
+    state: Arc<Mutex<String>>,
     /// Até quando cada aparelho pode pegar a área de transferência do PC sem perguntar.
     clip_ok: HashMap<IpAddr, Instant>,
 }
@@ -310,6 +333,40 @@ impl Server {
             }
             "scroll" => {
                 remote::scroll(num("dy") as i32);
+                remote::hscroll(num("dx") as i32);
+                ok()
+            }
+            "state" => {
+                // Responde com o último retrato e pede um novo (o celular pergunta a cada 2 s).
+                self.notify(Event::WantState);
+                pack(&self.state.lock().unwrap().clone(), &[])
+            }
+            "launch" => {
+                self.notify(Event::Launch(num("i") as usize));
+                ok()
+            }
+            "win" => {
+                self.notify(Event::Window(num("h") as isize, text("a")));
+                ok()
+            }
+            "vol" => {
+                self.notify(Event::Volume(num("v").clamp(0.0, 100.0) as u32));
+                ok()
+            }
+            "mute" => {
+                self.notify(Event::Mute);
+                ok()
+            }
+            "bright" => {
+                self.notify(Event::Brightness(num("v").clamp(0.0, 100.0) as u32));
+                ok()
+            }
+            "power" => {
+                let k = text("k");
+                if matches!(k.as_str(), "screen" | "sleep" | "restart" | "shutdown" | "cancel") {
+                    log::info!("celular: energia: {k}");
+                    self.notify(Event::Power(k));
+                }
                 ok()
             }
             "type" => {

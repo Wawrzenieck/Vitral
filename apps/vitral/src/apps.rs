@@ -827,11 +827,29 @@ pub fn activate(h: HWND) {
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }
-        if !SetForegroundWindow(h).as_bool() {
-            // Plano B: o Windows às vezes recusa; mostrar de novo costuma bastar.
-            let _ = ShowWindowAsync(h, SW_SHOW);
-            let _ = SetForegroundWindow(h);
+        if in_front(h) {
+            return;
         }
+        // O Windows só deixa trazer janelas para a frente quem recebeu a última tecla/clique.
+        // Uma tecla vazia (que ninguém usa) nos devolve esse direito; aí tenta de novo.
+        crate::keyhook::send_dummy();
+        if in_front(h) {
+            return;
+        }
+        // Último recurso: o mesmo pedido que o Alt+Tab faz (também restaura se ainda estiver minimizada).
+        SwitchToThisWindow(h, true);
+        if GetForegroundWindow() != h {
+            log::info!("dock: o Windows não deixou trazer a janela para a frente");
+        }
+    }
+}
+
+/// Pede para trazer `h` para a frente e confere se ela (ou uma janela dela) ficou mesmo na frente.
+fn in_front(h: HWND) -> bool {
+    unsafe {
+        let _ = SetForegroundWindow(h);
+        let fg = GetForegroundWindow();
+        fg == h || (!fg.is_invalid() && GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER))
     }
 }
 

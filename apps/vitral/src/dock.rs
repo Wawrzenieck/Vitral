@@ -204,6 +204,11 @@ fn all_apps_item(icon: f32) -> Item {
     it
 }
 
+/// Duração de cada pulinho do ícone enquanto o app abre.
+const BOUNCE_HOP: f32 = 0.42;
+/// Duração da onda que sai do ícone ao abrir.
+const RIPPLE: Duration = Duration::from_millis(700);
+
 struct Item {
     app: AppRef,
     pinned: bool,
@@ -224,6 +229,10 @@ struct Item {
     attention: bool,
     /// Não lidas (do título da janela); 0 = sem número.
     badge: u32,
+    /// Escala do ícone ao apertar/soltar (mola com um pouco de balanço).
+    press: Spring,
+    /// Onda que sai do ícone ao abrir o app.
+    ripple: Option<Instant>,
 }
 
 impl Item {
@@ -244,6 +253,8 @@ impl Item {
             bounce_start: Instant::now(),
             attention: false,
             badge: 0,
+            press: Spring::new(1.0, 0.26, 0.5).with_epsilon(0.002),
+            ripple: None,
         }
     }
     fn removing(&self) -> bool {
@@ -982,7 +993,16 @@ impl Dock {
                 .max()
                 .unwrap_or(0);
             if !it.windows.is_empty() {
-                it.bounce_until = None;
+                // A janela chegou: o pulinho termina no próximo pouso (sem "teleportar" para o chão)
+                // e o ícone dá um "pop" curto de confirmação.
+                if let Some(until) = it.bounce_until {
+                    let t = it.bounce_start.elapsed().as_secs_f32();
+                    let land = it.bounce_start + Duration::from_secs_f32((t / BOUNCE_HOP).ceil().max(1.0) * BOUNCE_HOP);
+                    if land < until {
+                        it.bounce_until = Some(land);
+                        it.press.velocity += 1.6;
+                    }
+                }
                 if it.removing() {
                     it.appear.target = 1.0;
                 }
@@ -1286,7 +1306,9 @@ impl Dock {
 
     fn animating(&self) -> bool {
         !self.hide.is_settled()
-            || self.items.iter().any(|i| !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some())
+            || self.items.iter().any(|i| {
+                !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some() || !i.press.is_settled() || i.ripple.is_some()
+            })
     }
 
     /// Quando acordar: None = dormir até chegar mensagem.
@@ -1452,13 +1474,21 @@ impl Dock {
         self.update_targets();
         let reduced_motion = crate::appearance::reduced_motion();
         if reduced_motion { self.hide.snap(self.hide.target); } else { self.hide.step(dt); }
-        for it in &mut self.items {
+        let held = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
+        for (idx, it) in self.items.iter_mut().enumerate() {
+            it.press.target = if held == Some(idx) { 0.86 } else { 1.0 };
+            if it.ripple.is_some_and(|t| t.elapsed() > RIPPLE) {
+                it.ripple = None;
+            }
             if reduced_motion {
                 it.size.snap(it.size.target);
                 it.appear.snap(it.appear.target);
+                it.press.snap(it.press.target);
+                it.ripple = None;
             } else {
                 it.size.step(dt);
                 it.appear.step(dt);
+                it.press.step(dt);
             }
             if reduced_motion || it.bounce_until.is_some_and(|t| now >= t) {
                 it.bounce_until = None;
@@ -1709,9 +1739,15 @@ impl Dock {
                 }
                 let mut bottom = body_bottom - pad;
                 if let (Some(until), false) = (it.bounce_until, mini) {
+                    // Pulos que vão ficando mais baixos; cada pulo é uma parábola (sobe rápido,
+                    // fica um instante no alto, desce acelerando) e sempre termina no chão.
                     let t = now.duration_since(it.bounce_start).as_secs_f32();
-                    let left = until.saturating_duration_since(now).as_secs_f32();
-                    bottom -= (t * std::f32::consts::PI * 2.4).sin().abs() * 16.0 * (left / 4.0).min(1.0);
+                    if now < until {
+                        let hop = (t / BOUNCE_HOP).floor();
+                        let p = t / BOUNCE_HOP - hop;
+                        let height = 18.0 * 0.80f32.powf(hop).max(0.35);
+                        bottom -= 4.0 * p * (1.0 - p) * height;
+                    }
                 }
                 let mut x = *cx;
                 let dragged = self.dragging == Some(i);
@@ -1723,10 +1759,24 @@ impl Dock {
                 }
                 // Apertado: o ícone encolhe um pouquinho (resposta ao clique).
                 let down = pressed == Some(i);
-                let sz = size * if down { 0.86 } else { 1.0 };
+                let sz = size * it.press.value.clamp(0.7, 1.25);
                 let cy = bottom - size * 0.5;
                 let r = map.px(x - sz * 0.5, cy - sz * 0.5, sz, sz);
                 let alpha = it.appear.value.clamp(0.0, 1.0) * if dragged { 0.85 } else { 1.0 } * fade;
+                // Onda de "abrindo": dois anéis que crescem e somem a partir do ícone.
+                if let (Some(t0), false) = (it.ripple, mini) {
+                    let (ex, ey) = map.pt_px(x, cy);
+                    for k in 0..2 {
+                        let p = ((now.saturating_duration_since(t0).as_secs_f32() - k as f32 * 0.16) / RIPPLE.as_secs_f32()).clamp(0.0, 1.0);
+                        if p <= 0.0 || p >= 1.0 {
+                            continue;
+                        }
+                        let e = 1.0 - (1.0 - p).powi(3);
+                        let rad = (size * 0.5 + size * 0.42 * e) * s;
+                        ctx.white(0.30 * (1.0 - p) * fade);
+                        d2d.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { x: ex, y: ey }, radiusX: rad, radiusY: rad }, &g.brush, (2.0 - 1.2 * p) * s, None);
+                    }
+                }
                 // Sombra macia embaixo do ícone (três elipses sobrepostas fazem o desfoque).
                 if !mini && sz > 12.0 {
                     let (ex, ey) = map.pt_px(x, bottom - 0.5);
@@ -1986,11 +2036,24 @@ impl Dock {
         }
     }
 
+    /// Apps do dock para o celular: nome, como abrir e janelas (identificador e título).
+    pub fn phone_list(&self) -> Vec<(String, String, Vec<(isize, String)>)> {
+        self.items
+            .iter()
+            .filter(|i| !is_all_apps(i) && i.minis.is_empty() && !i.empty_group && !i.removing())
+            .map(|i| {
+                let wins = i.windows.iter().map(|h| (h.0 as isize, self.cache.get(&(h.0 as isize)).map(|w| w.title.clone()).unwrap_or_default())).collect();
+                (i.app.name.clone(), i.app.launch.clone(), wins)
+            })
+            .collect()
+    }
+
     fn launch(&mut self, i: usize) {
         let Some(it) = self.items.get_mut(i) else { return };
         apps::launch(&it.app.launch);
         it.bounce_start = Instant::now();
-        it.bounce_until = Some(Instant::now() + Duration::from_secs(4));
+        it.bounce_until = Some(Instant::now() + Duration::from_secs_f32(BOUNCE_HOP * 8.0));
+        it.ripple = Some(Instant::now());
         self.dirty = true;
     }
 
@@ -2004,7 +2067,10 @@ impl Dock {
             self.launch(i);
             return;
         }
+        // Uma janela que acabou de minimizar ainda pode constar como "a da frente": aí o clique
+        // tem que trazê-la de volta, não minimizar de novo.
         let fg = unsafe { GetForegroundWindow() };
+        let fg = if unsafe { IsIconic(fg).as_bool() } { HWND::default() } else { fg };
         let wins = it.windows.clone();
         match wins.iter().position(|h| *h == fg) {
             Some(_) if wins.len() == 1 => apps::minimize(fg),
@@ -2015,6 +2081,7 @@ impl Dock {
         if let Some(it) = self.items.get_mut(i) {
             it.attention = false;
         }
+        self.dirty = true;
     }
 
     /// Mensagens da janela do dock. Devolve o que a ilha precisa fazer.

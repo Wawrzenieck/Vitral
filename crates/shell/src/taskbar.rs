@@ -98,6 +98,17 @@ pub fn is_explorer(h: HWND) -> bool {
 }
 
 /// A barra principal do Explorer (não a do Vitral).
+/// O Explorer está respondendo? Pergunta à barra dele com um limite de 250 ms; travado, a
+/// resposta é na hora (sem esperar). Quem conversa com o Explorer a cada segundo (áreas de
+/// trabalho, espaço reservado, esconder a barra) confere isto antes, para não travar junto.
+pub fn explorer_responsive() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL};
+    use windows::Win32::Foundation::WPARAM;
+    let Some(h) = explorer_tray() else { return true };
+    let mut out = 0usize;
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, Some(&mut out)).0 != 0 }
+}
+
 pub fn explorer_tray() -> Option<HWND> {
     let mut prev: Option<HWND> = None;
     loop {

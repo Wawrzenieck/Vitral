@@ -8,44 +8,82 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Vitral</title>
 <style>
-:root { --bg:#0c0e13; --card:rgba(255,255,255,.07); --line:rgba(255,255,255,.10); --text:#eef1f6; --dim:#9aa3b2; --accent:#8cc8ff; --bad:#ff8a8a; }
+:root { --bg:#0b0d12; --card:rgba(255,255,255,.065); --line:rgba(255,255,255,.10); --hi:rgba(255,255,255,.16); --text:#eef1f6; --dim:#9aa3b2; --accent:#8cc8ff; --accent2:#b59cff; --bad:#ff8a8a; --ok:#5fd38a; }
 * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-body { background:radial-gradient(120% 60% at 50% -10%, #1d2a44 0%, var(--bg) 60%); overscroll-behavior:none; }
-header { padding:calc(14px + env(safe-area-inset-top)) 18px 6px; display:flex; align-items:center; gap:10px; }
-header .dot { width:10px; height:10px; border-radius:50%; background:#666; flex:none; }
-header .dot.on { background:#5fd38a; box-shadow:0 0 10px #5fd38a; }
-header h1 { font-size:20px; margin:0; font-weight:650; flex:1; }
+body { background:radial-gradient(110% 55% at 15% -10%, #1d2a48 0%, transparent 60%), radial-gradient(90% 50% at 100% 0%, #2a1f45 0%, transparent 55%), var(--bg); background-attachment:fixed; overscroll-behavior:none; }
+header { padding:calc(14px + env(safe-area-inset-top)) 18px 4px; display:flex; align-items:center; gap:10px; }
+header .dot { width:10px; height:10px; border-radius:50%; background:#666; flex:none; transition:background .3s, box-shadow .3s; }
+header .dot.on { background:var(--ok); box-shadow:0 0 10px var(--ok); }
+header h1 { font-size:20px; margin:0; font-weight:650; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 header small { color:var(--dim); }
-main { padding:8px 14px calc(96px + env(safe-area-inset-bottom)); }
+main { padding:6px 14px calc(100px + env(safe-area-inset-bottom)); }
 section { display:none; }
-section.on { display:block; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:14px; margin:10px 0; backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); }
-.card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 10px; font-weight:600; }
+section.on { display:block; animation:enter .28s cubic-bezier(.2,.8,.2,1); }
+@keyframes enter { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+.card { position:relative; background:linear-gradient(180deg, rgba(255,255,255,.085), rgba(255,255,255,.045)); border:1px solid var(--line); border-radius:22px; padding:14px; margin:10px 0; backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); box-shadow:inset 0 1px 0 var(--hi), 0 8px 24px rgba(0,0,0,.25); }
+.card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.09em; color:var(--dim); margin:0 0 10px; font-weight:600; }
 .row { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
 .row.two { grid-template-columns:1fr 1fr; }
-.row.four { grid-template-columns:repeat(4,1fr); }
-button { font:inherit; color:var(--text); background:rgba(255,255,255,.09); border:1px solid var(--line); border-radius:16px; padding:16px 8px; min-height:56px; touch-action:manipulation; }
-button:active { background:rgba(140,200,255,.28); transform:scale(.97); }
+.row.four { grid-template-columns:repeat(4,1fr); gap:8px; }
+button { font:inherit; color:var(--text); background:rgba(255,255,255,.08); border:1px solid var(--line); border-radius:16px; padding:14px 8px; min-height:54px; touch-action:manipulation; transition:transform .12s, background .2s; box-shadow:inset 0 1px 0 rgba(255,255,255,.07); }
+button:active { background:rgba(140,200,255,.28); transform:scale(.95); }
 button.big { font-size:24px; }
 button.accent { background:rgba(140,200,255,.18); border-color:rgba(140,200,255,.4); }
-input[type=text], textarea { width:100%; font:inherit; color:var(--text); background:rgba(0,0,0,.25); border:1px solid var(--line); border-radius:14px; padding:12px; }
+button.warn { color:#ffd2a8; }
+button.danger { color:var(--bad); }
+.tile { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; font-size:12px; color:var(--dim); padding:10px 4px; min-height:66px; }
+.tile b { font-size:21px; font-weight:400; color:var(--text); line-height:1; }
+input[type=text], input[type=url], textarea { width:100%; font:inherit; color:var(--text); background:rgba(0,0,0,.25); border:1px solid var(--line); border-radius:14px; padding:12px; }
 textarea { min-height:110px; resize:vertical; }
-#pad { height:46vh; border-radius:22px; background:rgba(255,255,255,.05); border:1px solid var(--line); touch-action:none; display:flex; align-items:center; justify-content:center; color:var(--dim); text-align:center; padding:20px; user-select:none; -webkit-user-select:none; }
+/* Tocando agora */
+#np .src { display:inline-block; font-size:11px; letter-spacing:.06em; text-transform:uppercase; padding:3px 9px; border-radius:20px; background:rgba(140,200,255,.15); color:var(--accent); margin-bottom:8px; }
+#np .t { font-size:19px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#np .a { color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-height:1.4em; }
+.prog { height:5px; border-radius:3px; background:rgba(255,255,255,.12); margin:12px 0 4px; overflow:hidden; }
+.prog i { display:block; height:100%; width:0; border-radius:3px; background:linear-gradient(90deg, var(--accent), var(--accent2)); transition:width .9s linear; }
+.times { display:flex; justify-content:space-between; font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+.ctl { display:grid; grid-template-columns:1fr 1.25fr 1fr; gap:12px; align-items:center; margin-top:8px; }
+.ctl button { border-radius:50px; }
+.ctl .play { min-height:68px; font-size:28px; background:linear-gradient(180deg, rgba(140,200,255,.35), rgba(140,200,255,.18)); border-color:rgba(140,200,255,.5); }
+/* Controles deslizantes */
+.slide { display:flex; align-items:center; gap:12px; margin:6px 0; }
+.slide span { width:30px; text-align:center; font-size:20px; }
+.slide em { width:40px; text-align:right; font-style:normal; color:var(--dim); font-variant-numeric:tabular-nums; font-size:14px; }
+input[type=range] { -webkit-appearance:none; appearance:none; flex:1; height:34px; background:transparent; margin:0; }
+input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:linear-gradient(90deg, var(--accent) var(--p,50%), rgba(255,255,255,.14) var(--p,50%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:26px; height:26px; border-radius:50%; background:#fff; margin-top:-9px; box-shadow:0 2px 8px rgba(0,0,0,.4); }
+input[type=range]::-moz-range-track { height:8px; border-radius:4px; background:rgba(255,255,255,.14); }
+input[type=range]::-moz-range-progress { height:8px; border-radius:4px; background:var(--accent); }
+input[type=range]::-moz-range-thumb { width:26px; height:26px; border:0; border-radius:50%; background:#fff; }
+.mutebtn { min-height:40px; width:52px; padding:6px; border-radius:14px; }
+.mutebtn.on { background:rgba(255,138,138,.2); border-color:rgba(255,138,138,.4); }
+#pad { height:44vh; border-radius:24px; background:radial-gradient(80% 60% at 50% 40%, rgba(140,200,255,.08), rgba(255,255,255,.03)); border:1px solid var(--line); touch-action:none; display:flex; align-items:center; justify-content:center; color:var(--dim); text-align:center; padding:20px; user-select:none; -webkit-user-select:none; font-size:14px; }
 .file { display:flex; align-items:center; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
 .file:first-child { border-top:0; }
 .file .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .file .size { color:var(--dim); font-size:13px; }
 .file button { min-height:40px; padding:8px 14px; }
+/* Apps */
+.app { border-top:1px solid var(--line); padding:8px 0; }
+.app:first-child { border-top:0; }
+.app .head { display:flex; align-items:center; gap:12px; }
+.app .ic { width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:18px; flex:none; box-shadow:inset 0 1px 0 rgba(255,255,255,.25); }
+.app .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.app .nm small { display:block; font-weight:400; color:var(--dim); font-size:12px; }
+.app .head button { min-height:40px; padding:6px 14px; font-size:14px; }
+.win { display:flex; align-items:center; gap:8px; margin:6px 0 0 52px; }
+.win .wt { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); font-size:14px; }
+.win button { min-height:36px; min-width:40px; padding:4px 10px; border-radius:12px; font-size:15px; }
 .bar { height:8px; border-radius:4px; background:rgba(255,255,255,.08); overflow:hidden; margin-top:10px; display:none; }
 .bar i { display:block; height:100%; width:0; background:var(--accent); }
 .msg { color:var(--dim); font-size:14px; margin-top:8px; min-height:1.2em; }
 .msg.bad { color:var(--bad); }
-nav { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:6px; border-radius:24px; background:rgba(20,24,32,.78); border:1px solid var(--line); backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px); }
-nav button { border:0; background:transparent; min-height:52px; padding:6px 2px; font-size:13px; color:var(--dim); border-radius:18px; }
+nav { position:fixed; left:10px; right:10px; bottom:calc(10px + env(safe-area-inset-bottom)); display:grid; grid-template-columns:repeat(5,1fr); gap:4px; padding:6px; border-radius:26px; background:rgba(20,24,32,.72); border:1px solid var(--line); backdrop-filter:blur(24px) saturate(1.4); -webkit-backdrop-filter:blur(24px) saturate(1.4); box-shadow:inset 0 1px 0 var(--hi), 0 10px 30px rgba(0,0,0,.4); }
+nav button { border:0; background:transparent; min-height:52px; padding:6px 2px; font-size:12px; color:var(--dim); border-radius:20px; box-shadow:none; }
 nav button b { display:block; font-size:20px; font-weight:400; color:var(--text); }
-nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
-#lock { position:fixed; inset:0; display:none; align-items:center; justify-content:center; padding:30px; text-align:center; background:var(--bg); }
+nav button.on { background:rgba(140,200,255,.18); color:var(--text); }
+#lock { position:fixed; inset:0; display:none; align-items:center; justify-content:center; padding:30px; text-align:center; background:var(--bg); z-index:5; }
 #lock.on { display:flex; }
 </style>
 </head>
@@ -54,26 +92,75 @@ nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
 <header><span class="dot" id="dot"></span><h1 id="title">Vitral</h1><small id="state">conectando…</small></header>
 <main>
 <section id="t-ctl" class="on">
-  <div class="card"><h2>Mídia</h2>
-    <div class="row"><button class="big" data-k="prev">⏮</button><button class="big accent" data-k="playpause">⏯</button><button class="big" data-k="next">⏭</button></div>
+  <div class="card" id="np">
+    <span class="src" id="np-src">Mídia</span>
+    <div class="t" id="np-t">Nada tocando</div>
+    <div class="a" id="np-a"></div>
+    <div class="prog" id="np-prog"><i></i></div>
+    <div class="times"><span id="np-pos"></span><span id="np-dur"></span></div>
+    <div class="ctl"><button class="big" data-k="prev">⏮</button><button class="play" data-k="playpause" id="np-play">⏯</button><button class="big" data-k="next">⏭</button></div>
   </div>
-  <div class="card"><h2>Volume</h2>
-    <div class="row"><button class="big" data-k="voldown">−</button><button data-k="mute">Mudo</button><button class="big" data-k="volup">+</button></div>
+  <div class="card"><h2>Som e tela</h2>
+    <div class="slide"><span>🔊</span><input type="range" id="vol" min="0" max="100" value="50"><em id="vol-v">—</em><button class="mutebtn" id="mute">🔇</button></div>
+    <div class="slide"><span>☀</span><input type="range" id="bright" min="0" max="100" value="50"><em id="bright-v">—</em></div>
+  </div>
+  <div class="card"><h2>Atalhos</h2>
+    <div class="row four">
+      <button class="tile" data-k="copy"><b>⎘</b>Copiar</button>
+      <button class="tile" data-k="paste"><b>📋</b>Colar</button>
+      <button class="tile" data-k="undo"><b>↶</b>Desfazer</button>
+      <button class="tile" data-k="redo"><b>↷</b>Refazer</button>
+      <button class="tile" data-k="fullscreen"><b>⛶</b>Tela cheia</button>
+      <button class="tile" data-k="newtab"><b>＋</b>Nova aba</button>
+      <button class="tile" data-k="closetab"><b>✕</b>Fechar aba</button>
+      <button class="tile" data-k="reopentab"><b>⟲</b>Reabrir aba</button>
+      <button class="tile" data-k="zoomout"><b>－</b>Zoom −</button>
+      <button class="tile" data-k="zoomin"><b>＋</b>Zoom +</button>
+      <button class="tile" data-k="print"><b>📷</b>Print</button>
+      <button class="tile" data-k="save"><b>💾</b>Salvar</button>
+    </div>
   </div>
   <div class="card"><h2>Apresentação</h2>
-    <div class="row"><button class="big" data-k="left">◀</button><button data-k="f5">Começar</button><button class="big" data-k="right">▶</button></div>
+    <div class="row four"><button class="big" data-k="left">◀</button><button data-k="f5">Começar</button><button data-k="black">Tela preta</button><button class="big" data-k="right">▶</button></div>
   </div>
   <div class="card"><h2>Computador</h2>
-    <div class="row"><button data-k="desktop">Área de trabalho</button><button data-k="alttab">Trocar janela</button><button data-k="lock">Bloquear</button></div>
+    <div class="row four">
+      <button class="tile" data-k="desktop"><b>▭</b>Área de trabalho</button>
+      <button class="tile" data-k="alttab"><b>⇆</b>Trocar janela</button>
+      <button class="tile" data-k="taskview"><b>⊞</b>Ver janelas</button>
+      <button class="tile" data-k="explorer"><b>📁</b>Arquivos</button>
+      <button class="tile" data-k="snapleft"><b>◧</b>Metade esq.</button>
+      <button class="tile" data-k="maximize"><b>□</b>Maximizar</button>
+      <button class="tile" data-k="snapright"><b>◨</b>Metade dir.</button>
+      <button class="tile" data-k="close"><b>✕</b>Fechar janela</button>
+    </div>
+  </div>
+  <div class="card"><h2>Energia</h2>
+    <div class="row four">
+      <button class="tile" data-k="lock"><b>🔒</b>Bloquear</button>
+      <button class="tile" data-p="screen"><b>◐</b>Apagar tela</button>
+      <button class="tile warn" data-p="sleep"><b>☾</b>Dormir</button>
+      <button class="tile warn" data-p="restart"><b>↻</b>Reiniciar</button>
+    </div>
+    <div class="row two" style="margin-top:8px"><button class="danger" data-p="shutdown">Desligar</button><button data-p="cancel">Cancelar desligar</button></div>
+    <div class="msg" id="pmsg"></div>
   </div>
 </section>
 <section id="t-mouse">
-  <div id="pad">Deslize para mover · toque para clicar<br>dois dedos: rolar · toque com dois dedos: botão direito</div>
+  <div id="pad">Deslize para mover · toque para clicar<br>dois dedos: rolar · toque com dois dedos: botão direito<br>toque com três dedos: botão do meio</div>
   <div class="row" style="margin-top:10px"><button data-c="l">Esquerdo</button><button data-c="d">Duplo</button><button data-c="r">Direito</button></div>
+  <div class="card"><h2>Velocidade do ponteiro</h2>
+    <div class="slide"><span>🐢</span><input type="range" id="speed" min="5" max="30" value="14"><span>🐇</span></div>
+  </div>
   <div class="card"><h2>Teclado</h2>
     <input type="text" id="typed" placeholder="Digite e toque em Enviar" autocomplete="off">
     <div class="row four" style="margin-top:10px"><button class="accent" id="send-type">Enviar</button><button data-k="enter">Enter</button><button data-k="back">Apagar</button><button data-k="esc">Esc</button></div>
+    <div class="row four" style="margin-top:8px"><button data-k="tab">Tab</button><button data-k="up">▲</button><button data-k="selectall">Tudo</button><button data-k="pgup">Pág ▲</button>
+      <button data-k="left">◀</button><button data-k="down">▼</button><button data-k="right">▶</button><button data-k="pgdn">Pág ▼</button></div>
   </div>
+</section>
+<section id="t-apps">
+  <div class="card"><h2>Apps do dock</h2><div id="apps"><div class="msg">Carregando…</div></div></div>
 </section>
 <section id="t-files">
   <div class="card"><h2>Do computador (prateleira)</h2><div id="list"><div class="msg">Carregando…</div></div>
@@ -85,13 +172,13 @@ nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
     <button class="accent" style="width:100%" id="send-files">Escolher fotos ou arquivos</button>
     <div class="bar" id="ubar"><i></i></div><div class="msg" id="umsg">Fotos e vídeos vão para Imagens › Vitral (celular); o resto para Downloads › Vitral (celular).</div>
   </div>
-</section>
-<section id="t-text">
   <div class="card"><h2>Área de transferência</h2>
     <textarea id="clip" placeholder="Escreva ou cole um texto"></textarea>
     <div class="row two" style="margin-top:10px"><button class="accent" id="to-pc">Copiar no PC</button><button id="from-pc">Pegar do PC</button></div>
     <div class="msg" id="cmsg"></div>
   </div>
+</section>
+<section id="t-text">
   <div class="card"><h2>Abrir um link no PC</h2>
     <input type="url" id="link" placeholder="https://…" autocomplete="off">
     <button class="accent" style="width:100%;margin-top:10px" id="open-link">Abrir no navegador do PC</button>
@@ -105,7 +192,8 @@ nav button.on { background:rgba(140,200,255,.16); color:var(--text); }
 <nav>
   <button class="on" data-t="t-ctl"><b>⏯</b>Controle</button>
   <button data-t="t-mouse"><b>☝</b>Mouse</button>
+  <button data-t="t-apps"><b>▦</b>Apps</button>
   <button data-t="t-files"><b>⇅</b>Arquivos</button>
-  <button data-t="t-text"><b>✎</b>Texto</button>
+  <button data-t="t-text"><b>🔗</b>Links</button>
 </nav>
 <script>

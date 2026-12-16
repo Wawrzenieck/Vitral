@@ -24,12 +24,14 @@ pub enum Ui {
     DrawDock,
     DrawBar,
     DrawPanels,
+    Desks,
+    Bar,
 }
 
 impl Ui {
     fn from_u8(v: u8) -> Self {
         use Ui::*;
-        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock, Foreground, Timers, Taskbar, DrawIsland, DrawDock, DrawBar, DrawPanels].get(v as usize).copied().unwrap_or(Messages)
+        [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock, Foreground, Timers, Taskbar, DrawIsland, DrawDock, DrawBar, DrawPanels, Desks, Bar].get(v as usize).copied().unwrap_or(Messages)
     }
 
     fn label(self) -> &'static str {
@@ -51,6 +53,8 @@ impl Ui {
             Ui::DrawDock => "desenhando o dock",
             Ui::DrawBar => "desenhando a barra",
             Ui::DrawPanels => "desenhando painéis",
+            Ui::Desks => "lendo as áreas de trabalho",
+            Ui::Bar => "atualizando a barra superior",
         }
     }
 }

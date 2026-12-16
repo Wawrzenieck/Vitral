@@ -17,7 +17,7 @@ fn send(inputs: &[INPUT]) {
 fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let mut flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
     // Setas, Home/End etc. são teclas "estendidas".
-    if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE | VK_LWIN) {
+    if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE | VK_LWIN | VK_SNAPSHOT) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT {
@@ -52,6 +52,31 @@ pub fn key(name: &str) {
         "back" => &[VK_BACK],
         "f5" => &[VK_F5],
         "desktop" => &[VK_LWIN, VK_D],
+        "home" => &[VK_HOME],
+        "end" => &[VK_END],
+        "pgup" => &[VK_PRIOR],
+        "pgdn" => &[VK_NEXT],
+        "black" => &[VK_B],
+        "copy" => &[VK_CONTROL, VK_C],
+        "paste" => &[VK_CONTROL, VK_V],
+        "cut" => &[VK_CONTROL, VK_X],
+        "undo" => &[VK_CONTROL, VK_Z],
+        "redo" => &[VK_CONTROL, VK_Y],
+        "selectall" => &[VK_CONTROL, VK_A],
+        "save" => &[VK_CONTROL, VK_S],
+        "fullscreen" => &[VK_F11],
+        "newtab" => &[VK_CONTROL, VK_T],
+        "closetab" => &[VK_CONTROL, VK_W],
+        "reopentab" => &[VK_CONTROL, VK_SHIFT, VK_T],
+        "nexttab" => &[VK_CONTROL, VK_TAB],
+        "zoomin" => &[VK_CONTROL, VK_OEM_PLUS],
+        "zoomout" => &[VK_CONTROL, VK_OEM_MINUS],
+        "print" => &[VK_LWIN, VK_SNAPSHOT],
+        "taskview" => &[VK_LWIN, VK_TAB],
+        "explorer" => &[VK_LWIN, VK_E],
+        "snapleft" => &[VK_LWIN, VK_LEFT],
+        "snapright" => &[VK_LWIN, VK_RIGHT],
+        "maximize" => &[VK_LWIN, VK_UP],
         "alttab" => &[VK_MENU, VK_TAB],
         "close" => &[VK_MENU, VK_F4],
         "lock" => {
@@ -83,6 +108,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
 pub fn click(button: &str) {
     match button {
         "r" => send(&[mouse(MOUSEEVENTF_RIGHTDOWN, 0), mouse(MOUSEEVENTF_RIGHTUP, 0)]),
+        "m" => send(&[mouse(MOUSEEVENTF_MIDDLEDOWN, 0), mouse(MOUSEEVENTF_MIDDLEUP, 0)]),
         "d" => send(&[
             mouse(MOUSEEVENTF_LEFTDOWN, 0),
             mouse(MOUSEEVENTF_LEFTUP, 0),
@@ -95,6 +121,13 @@ pub fn click(button: &str) {
 
 pub fn scroll(dy: i32) {
     send(&[mouse(MOUSEEVENTF_WHEEL, (-dy * 4).clamp(-1200, 1200))]);
+}
+
+/// Rolagem para os lados (dois dedos deslizando na horizontal).
+pub fn hscroll(dx: i32) {
+    if dx != 0 {
+        send(&[mouse(MOUSEEVENTF_HWHEEL, (dx * 4).clamp(-1200, 1200))]);
+    }
 }
 
 /// Digita o texto como se fosse no teclado (qualquer idioma, inclusive emoji).
