@@ -475,3 +475,10 @@ aperto com mola) só rodam durante a animação. Celular: o PC monta um retrato 
 a página pede, a cada 2 s com a aba aberta; desligado continua 0 MB. A checagem "Explorer respondendo?"
 custa uma mensagem por segundo com limite de 250 ms.
 CSV: `medicoes/vitral-2026-12-16_00-09-59.csv`.
+
+## 2026-12-16 — Busca das configurações mais esperta e notas da ilha com rolagem
+
+Build release novo, uso normal. 2 minutos: **22,8 MB de RAM privada média** e **0,007% de CPU média**.
+A busca só roda enquanto se digita nas Configurações (lista fixa de sinônimos, sem memória nova);
+a rolagem das notas só redesenha ao mexer a rodinha.
+CSV: `medicoes/vitral-2026-12-16_00-22-26.csv`.

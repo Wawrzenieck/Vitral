@@ -487,6 +487,7 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Espaço em disco e limpeza", "Espace disque et nettoyage", "Spazio su disco e pulizia", "Место на диске и очистка", "ディスク容量とクリーンアップ"),
     ("Lixeira (botão direito: esvaziar)", "Corbeille (clic droit : vider)", "Cestino (clic destro: svuota)", "Корзина (правый щелчок: очистить)", "ごみ箱（右クリック：空にする）"),
     ("Painel de Controle (botão direito: atalhos)", "Panneau de configuration (clic droit : raccourcis)", "Pannello di controllo (clic destro: scorciatoie)", "Панель управления (правый щелчок: ярлыки)", "コントロール パネル（右クリック：ショートカット）"),
+    ("{} notas · role para ver todas", "{} notes · faites défiler pour tout voir", "{} note · scorri per vederle tutte", "Заметок: {} · прокрутите, чтобы увидеть все", "メモ {} 件 · スクロールですべて表示"),
     ("O computador vai dormir", "L’ordinateur va se mettre en veille", "Il computer andrà in sospensione", "Компьютер переходит в спящий режим", "パソコンをスリープします"),
     ("O computador vai reiniciar em 30 s (cancele pelo celular)", "L’ordinateur redémarrera dans 30 s (annulez depuis le téléphone)", "Il computer si riavvierà tra 30 s (annulla dal telefono)", "Компьютер перезагрузится через 30 с (отмена с телефона)", "30 秒後に再起動します（スマホから取り消せます）"),
     ("O computador vai desligar em 30 s (cancele pelo celular)", "L’ordinateur s’éteindra dans 30 s (annulez depuis le téléphone)", "Il computer si spegnerà tra 30 s (annulla dal telefono)", "Компьютер выключится через 30 с (отмена с телефона)", "30 秒後にシャットダウンします（スマホから取り消せます）"),

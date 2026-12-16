@@ -299,6 +299,8 @@ pub struct App {
     note_edit: Option<crate::textedit::TextEdit>,
     note_id: Option<u64>,
     note_focus: bool,
+    /// Quantas notas da lista ficaram para cima (rodinha do mouse sobre a lista).
+    note_scroll: usize,
     /// Link copiado (lido no máximo a cada 1,5 s: não abre a área de transferência a cada quadro).
     copied_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// Saídas de som (lidas ao abrir a aba de som).
@@ -603,6 +605,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             note_edit: None,
             note_id: None,
             note_focus: false,
+            note_scroll: 0,
             copied_cache: std::cell::RefCell::new(None),
             audio_outs: Vec::new(),
             list_flash: None,
@@ -1423,6 +1426,25 @@ impl App {
                     let dip = draw::rect(bx.left / s, bx.top / s, (bx.right - bx.left) / s, (bx.bottom - bx.top) / s);
                     let hover = self.cursor.is_some_and(|(x, y)| draw::hit(&bx, x, y));
                     ed.draw(&ctx, &g.gpu.dwrite, &g.fonts.body, dip, self.note_focus, hover);
+                }
+                // Barrinha de rolagem da lista de notas (só quando há mais notas do que cabem).
+                if let Some(p) = &self.prod {
+                    let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
+                    let rows = crate::island::NOTE_ROWS;
+                    if others > rows {
+                        let (_, below) = draw::notes_layout(draw::body(inner, self.scale), self.scale);
+                        let s = self.scale;
+                        let top = below.y + (6.0 + crate::island::LIST_ROW) * s;
+                        let h = rows as f32 * crate::island::LIST_ROW * s - 8.0 * s;
+                        let thumb = (h * rows as f32 / others as f32).max(14.0 * s);
+                        let max = (others - rows) as f32;
+                        let y = top + (h - thumb) * (self.note_scroll as f32 / max).min(1.0);
+                        let x = below.x + below.w - 6.0 * s;
+                        ctx.color(1.0, 1.0, 1.0, 0.10);
+                        ctx.fill_round(draw::rect(x, top, 3.0 * s, h), 1.5 * s);
+                        ctx.color(1.0, 1.0, 1.0, 0.45);
+                        ctx.fill_round(draw::rect(x, y, 3.0 * s, thumb), 1.5 * s);
+                    }
                 }
             }
             d2d.PopAxisAlignedClip();
@@ -3410,14 +3432,16 @@ impl App {
         match self.island.view() {
             Tab::Notes => {
                 let Some(p) = &self.prod else { return Vec::new() };
+                let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
                 let mut v = vec![draw::ListItem {
                     glyph: glyph::ADD,
                     title: vitral_core::i18n::tr("Nova nota").into_owned(),
-                    sub: String::new(),
+                    // Com mais notas do que cabem: quantas existem e que a rodinha rola a lista.
+                    sub: if others > crate::island::NOTE_ROWS { crate::text::trf("{} notas · role para ver todas", &(others + 1).to_string()) } else { String::new() },
                     on: false,
                     close: false,
                 }];
-                for n in p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).take(crate::island::NOTE_ROWS) {
+                for n in p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).skip(self.note_scroll).take(crate::island::NOTE_ROWS) {
                     let first = n.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
                     let rest: String = n.text.lines().skip_while(|l| l.trim() != first).skip(1).collect::<Vec<_>>().join(" ");
                     v.push(draw::ListItem { glyph: "\u{E70B}", title: one_line(first), sub: one_line(&rest), on: false, close: true });
@@ -3562,8 +3586,32 @@ impl App {
         }
     }
 
+    /// Rola a lista de notas uma linha (só com o mouse sobre ela). Devolve se tratou a rodinha.
+    fn scroll_notes(&mut self, down: bool) -> bool {
+        if self.island.kind != Kind::Expanded || self.island.agents_panel || self.island.view() != crate::island::Tab::Notes {
+            return false;
+        }
+        let Some(p) = &self.prod else { return false };
+        let (w, _) = self.win_size();
+        let visible = self.island.visible(w, self.scale);
+        let (bx, below) = draw::notes_layout(draw::body(visible, self.scale), self.scale);
+        let Some((x, y)) = self.cursor else { return false };
+        if y < bx.bottom || y > below.y + below.h || x < below.x || x > below.x + below.w {
+            return false;
+        }
+        let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
+        let max = others.saturating_sub(crate::island::NOTE_ROWS);
+        let next = if down { (self.note_scroll + 1).min(max) } else { self.note_scroll.saturating_sub(1) };
+        if next != self.note_scroll {
+            self.note_scroll = next;
+            self.dirty = true;
+        }
+        true
+    }
+
     /// Abre a aba de notas com a nota mais recente na caixa.
     fn open_notes(&mut self) {
+        self.note_scroll = 0;
         let ed = self.note_edit.get_or_insert_with(|| crate::textedit::TextEdit::new("Escreva uma nota…", true));
         match self.prod.as_ref().and_then(|p| p.store.notes.first()) {
             Some(n) if self.note_id.is_none() || self.note_id == Some(n.id) => {
@@ -3649,7 +3697,7 @@ impl App {
         let rows = draw::list_rows(below, self.scale, n);
         let Some(i) = rows.iter().position(|r| draw::hit(r, x, y)) else { return false };
         self.commit_note();
-        let others: Vec<u64> = self.prod.as_ref().map(|p| p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).take(crate::island::NOTE_ROWS).map(|n| n.id).collect()).unwrap_or_default();
+        let others: Vec<u64> = self.prod.as_ref().map(|p| p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).skip(self.note_scroll).take(crate::island::NOTE_ROWS).map(|n| n.id).collect()).unwrap_or_default();
         if i == 0 {
             // Nova nota: caixa vazia, já pronta para digitar.
             self.finish_note();
@@ -6010,6 +6058,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_MOUSEWHEEL => {
                 if a.island.agents_panel {
                     a.page_agents((((wp.0 >> 16) & 0xffff) as i16) < 0);
+                    return LRESULT(0);
+                }
+                // Rodinha sobre a lista de notas: rola as notas (em vez de mudar o volume).
+                if a.scroll_notes((((wp.0 >> 16) & 0xffff) as i16) < 0) {
                     return LRESULT(0);
                 }
                 // Shift + rodinha: troca a atividade que aparece na frente.

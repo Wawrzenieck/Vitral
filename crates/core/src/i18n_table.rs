@@ -506,6 +506,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Espaço em disco e limpeza", "Disk space and cleanup", "Espacio en disco y limpieza", "磁盘空间和清理"),
     ("Lixeira (botão direito: esvaziar)", "Recycle Bin (right-click: empty)", "Papelera (clic derecho: vaciar)", "回收站（右键：清空）"),
     ("Painel de Controle (botão direito: atalhos)", "Control Panel (right-click: shortcuts)", "Panel de control (clic derecho: accesos)", "控制面板（右键：快捷方式）"),
+    ("{} notas · role para ver todas", "{} notes · scroll to see all", "{} notas · desplaza para ver todas", "{} 条笔记 · 滚动查看全部"),
     ("O computador vai dormir", "The computer is going to sleep", "El ordenador se va a suspender", "电脑即将睡眠"),
     ("O computador vai reiniciar em 30 s (cancele pelo celular)", "The computer will restart in 30 s (cancel from the phone)", "El ordenador se reiniciará en 30 s (cancela desde el móvil)", "电脑将在 30 秒后重启（可在手机上取消）"),
     ("O computador vai desligar em 30 s (cancele pelo celular)", "The computer will shut down in 30 s (cancel from the phone)", "El ordenador se apagará en 30 s (cancela desde el móvil)", "电脑将在 30 秒后关机（可在手机上取消）"),

@@ -594,26 +594,149 @@ impl Snapshot {
 /// Resultados da busca: (página, linha), sem repetir a mesma opção. Cada palavra da busca
 /// precisa aparecer no título, na explicação ou no nome da página (em português ou no idioma
 /// atual, sem diferença de acentos e maiúsculas).
+#[cfg(test)]
 fn search_rows(query: &str) -> Vec<(usize, &'static Row)> {
+    search_rows_with(query, &|_| String::new())
+}
+
+/// Palavras do dia a dia que levam ao nome usado nas configurações (já sem acentos).
+const SYNONYMS: &[(&str, &[&str])] = &[
+    ("wifi", &["rede", "internet", "conexao"]),
+    ("internet", &["rede", "wifi", "conexao"]),
+    ("som", &["volume", "audio", "fone"]),
+    ("audio", &["som", "volume"]),
+    ("fone", &["audio", "som"]),
+    ("bateria", &["energia", "economia"]),
+    ("cor", &["tema", "destaque", "cores"]),
+    ("cores", &["tema", "destaque"]),
+    ("escuro", &["tema", "preto"]),
+    ("claro", &["tema"]),
+    ("transparencia", &["vidro", "transparente"]),
+    ("transparente", &["vidro"]),
+    ("blur", &["vidro", "desfoque"]),
+    ("desfoque", &["vidro"]),
+    ("teclado", &["atalho", "tecla"]),
+    ("tecla", &["atalho"]),
+    ("hotkey", &["atalho"]),
+    ("telefone", &["celular"]),
+    ("phone", &["celular"]),
+    ("musica", &["midia", "player", "letra"]),
+    ("player", &["midia", "musica"]),
+    ("inicializar", &["iniciar", "windows"]),
+    ("memoria", &["desempenho", "ram"]),
+    ("ram", &["desempenho", "memoria"]),
+    ("lento", &["desempenho", "economia"]),
+    ("travando", &["desempenho", "diagnostico"]),
+    ("notificacao", &["aviso", "notificacoes"]),
+    ("notificacoes", &["avisos", "aviso"]),
+    ("ia", &["inteligencia", "assistente", "agentes"]),
+    ("chatgpt", &["inteligencia", "assistente"]),
+    ("gemini", &["inteligencia", "assistente"]),
+    ("claude", &["inteligencia", "assistente", "agentes"]),
+    ("relogio", &["hora", "data"]),
+    ("hora", &["relogio"]),
+    ("wallpaper", &["parede"]),
+    ("fundo", &["parede"]),
+    ("print", &["captura", "prints"]),
+    ("captura", &["print"]),
+    ("lingua", &["idioma"]),
+    ("tela", &["monitor", "monitores"]),
+    ("taskbar", &["barra"]),
+    ("notch", &["ilha"]),
+    ("animacao", &["movimento", "animacoes"]),
+    ("animacoes", &["movimento"]),
+    ("clipboard", &["transferencia"]),
+    ("copiados", &["transferencia"]),
+];
+
+/// Distância de edição até 1 (uma letra trocada, sobrando ou faltando)?
+fn one_typo(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Greater => i += 1,
+            std::cmp::Ordering::Less => j += 1,
+            std::cmp::Ordering::Equal => {
+                // Duas letras vizinhas trocadas ("vidor" → "vidro") contam como um erro só.
+                if i + 1 < a.len() && a[i] == b[j + 1] && a[i + 1] == b[j] {
+                    i += 1;
+                    j += 1;
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    edits + (a.len() - i) + (b.len() - j) <= 1
+}
+
+/// Pontos de uma palavra da busca num texto (0 = não achou): inteira > sinônimo > com um erro de digitação.
+fn word_score(w: &str, hay: &str) -> f32 {
+    if hay.contains(w) {
+        return 1.0;
+    }
+    if SYNONYMS.iter().any(|(k, alts)| *k == w && alts.iter().any(|a| hay.contains(a))) {
+        return 0.6;
+    }
+    // Um erro de digitação, em palavras de 4 letras ou mais (também no começo de uma palavra maior).
+    if w.chars().count() >= 4
+        && hay.split(|c: char| !c.is_alphanumeric()).any(|t| {
+            let n = w.chars().count();
+            one_typo(w, t) || (t.chars().count() > n && one_typo(w, &t.chars().take(n).collect::<String>()))
+        })
+    {
+        return 0.4;
+    }
+    0.0
+}
+
+/// Busca com o valor atual de cada opção ("Ctrl+Shift+Espaço", "Ligado"...) e em ordem de
+/// relevância: o título vale mais que o nome da página, que vale mais que a explicação.
+fn search_rows_with(query: &str, value: &dyn Fn(Action) -> String) -> Vec<(usize, &'static Row)> {
     let words: Vec<String> = crate::command::plain(query).split_whitespace().map(str::to_string).collect();
     if words.is_empty() {
         return Vec::new();
     }
     let mut seen: Vec<Action> = Vec::new();
-    let mut out = Vec::new();
+    let mut out: Vec<(f32, usize, &'static Row)> = Vec::new();
     for (i, page) in PAGES.iter().enumerate() {
         for row in page.rows {
             if seen.contains(&row.0) {
                 continue;
             }
-            let hay = crate::command::plain(&format!("{} {} {} {} {} {}", row.1, row.2, page.name, tr(row.1), tr(row.2), tr(page.name)));
-            if words.iter().all(|w| hay.contains(w.as_str())) {
+            let title = crate::command::plain(&format!("{} {}", row.1, tr(row.1)));
+            let name = crate::command::plain(&format!("{} {}", page.name, tr(page.name)));
+            let rest = crate::command::plain(&format!("{} {} {}", row.2, tr(row.2), value(row.0)));
+            let mut total = 0.0;
+            for w in &words {
+                let best = (word_score(w, &title) * 4.0).max(word_score(w, &name) * 3.0).max(word_score(w, &rest) * 2.0);
+                if best <= 0.0 {
+                    total = -1.0;
+                    break;
+                }
+                total += best;
+            }
+            if total > 0.0 {
                 seen.push(row.0);
-                out.push((i, row));
+                out.push((total, i, row));
             }
         }
     }
-    out
+    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    out.into_iter().map(|(_, i, r)| (i, r)).collect()
 }
 
 /// Itens da lista lateral: (página, ou None para o título de uma seção; seção; y desde o topo
@@ -928,7 +1051,7 @@ impl Prefs {
 
     fn rows(&self) -> Vec<RowView> {
         if self.results() {
-            return search_rows(self.query())
+            return search_rows_with(self.query(), &|a| self.snapshot.text(a).to_string())
                 .into_iter()
                 .map(|(page, r)| RowView {
                     post: r.0.id(),
@@ -1900,5 +2023,19 @@ mod tests {
         // O nome da página também conta.
         assert!(search_rows("privacidade").iter().any(|(_, r)| r.0 == Action::PrintVisible));
         assert!(search_rows("").is_empty());
+    }
+
+    #[test]
+    fn search_understands_everyday_words_and_typos() {
+        // Sinônimo: "transparencia" leva ao vidro.
+        assert!(search_rows("transparencia").iter().any(|(_, r)| r.0 == Action::GlassDock));
+        // Um erro de digitação ainda acha.
+        assert!(search_rows("vidor dock").iter().any(|(_, r)| r.0 == Action::GlassDock));
+        // O título vem antes de quem só cita a palavra na explicação.
+        let hits = search_rows("dock");
+        assert!(hits.first().is_some_and(|(_, r)| crate::command::plain(r.1).contains("dock")));
+        assert!(super::one_typo("celualr", "celular"));
+        assert!(!super::one_typo("clr", "celular"));
+        assert!(super::one_typo("celuar", "celular"));
     }
 }
