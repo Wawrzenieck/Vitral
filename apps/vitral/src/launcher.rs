@@ -357,6 +357,8 @@ pub struct Launcher {
     anim_at: Instant,
     /// Letras do índice A–Z que têm apps: (primeiro app com a letra, área).
     letter_hits: Vec<(usize, D2D_RECT_F)>,
+    /// Fonte dos nomes da grade, que quebra em até duas linhas (criada uma vez, na escala da tela).
+    name_fmt: Option<(f32, windows::Win32::Graphics::DirectWrite::IDWriteTextFormat)>,
 }
 
 /// Jeitos de abrir um app da grade.
@@ -427,6 +429,7 @@ impl Launcher {
             hl: None,
             anim_at: Instant::now(),
             letter_hits: Vec::new(),
+            name_fmt: None,
         };
         l.rebuild(data);
         Ok(l)
@@ -961,6 +964,13 @@ impl Launcher {
         let hint = self.hint.clone().unwrap_or_else(|| "Enter abre  ·  Ctrl+Shift+Enter como administrador  ·  Ctrl+Enter mostra o arquivo  ·  botão direito: mais opções  ·  Esc fecha".to_string());
         let count = if loading { String::new() } else { crate::text::trf("{} apps", &total.to_string()) };
         let t_open = self.opened.elapsed().as_secs_f32();
+        if self.name_fmt.as_ref().is_none_or(|(sc, _)| *sc != s) {
+            use windows::Win32::Graphics::DirectWrite::*;
+            self.name_fmt = text::format(&gpu.dwrite, w!("Segoe UI"), DWRITE_FONT_WEIGHT_NORMAL, 12.5 * s, DWRITE_TEXT_ALIGNMENT_CENTER)
+                .and_then(|f| unsafe { f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP) }.map(|_| (s, f)))
+                .ok();
+        }
+        let name_fmt = self.name_fmt.as_ref().map(|(_, f)| f.clone());
         let dw = gpu.dwrite.clone();
         let icons = &self.icons;
         let edit = &mut self.edit;
@@ -1028,7 +1038,7 @@ impl Launcher {
                 // Nome em até duas linhas.
                 let short: String = if name.chars().count() > 30 { name.chars().take(29).collect::<String>() + "…" } else { name.clone() };
                 cc.white(if *i == sel { 1.0 } else { 0.88 });
-                text::draw(c.d2d, &c.fonts.body_center, c.brush, &short, sr(rect(r.left + 6.0, r.top + 9.0 + GICON + 7.0, CELL_W - 12.0, 36.0)));
+                text::draw(c.d2d, name_fmt.as_ref().unwrap_or(&c.fonts.body_center), c.brush, &short, sr(rect(r.left + 6.0, r.top + 9.0 + GICON + 6.0, CELL_W - 12.0, 34.0)));
             }
             unsafe { c.d2d.PopAxisAlignedClip() };
             let track = CELL_H * GRID_ROWS as f32 - 8.0;
@@ -1056,7 +1066,7 @@ impl Launcher {
                     } else {
                         c.white(if target.is_some() { 0.5 } else { 0.15 });
                     }
-                    text::draw(c.d2d, &c.fonts.small, c.brush, &ch.to_string(), sr(rect(lx + 7.0 - if ch == 'M' || ch == 'W' { 1.5 } else { 0.0 }, r.top + (lh - 15.0) * 0.5, 16.0, 15.0)));
+                    text::draw(c.d2d, &c.fonts.button, c.brush, &ch.to_string(), sr(rect(lx + 2.0, r.top + (lh - 16.0) * 0.5, 18.0, 16.0)));
                     if let Some(t) = target {
                         letter_hits.push((t, r));
                     }

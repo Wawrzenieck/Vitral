@@ -205,6 +205,8 @@ fn all_apps_item(icon: f32) -> Item {
 }
 
 /// Duração de cada pulinho do ícone enquanto o app abre.
+/// Tempo para a etiqueta com o nome do app aparecer.
+const LABEL_FADE: Duration = Duration::from_millis(140);
 const BOUNCE_HOP: f32 = 0.42;
 /// Duração da onda que sai do ícone ao abrir.
 const RIPPLE: Duration = Duration::from_millis(700);
@@ -319,6 +321,8 @@ pub struct Dock {
     pub dirty: bool,
     /// Rodinha sobre um app: (app, próxima janela da vez) para alternar entre as janelas dele.
     wheel_cycle: Option<(usize, usize)>,
+    /// Desde quando o mouse está sobre este app (a etiqueta com o nome aparece suave).
+    label_since: Option<(usize, Instant)>,
     pub bg_dirty: bool,
     last_bg: Instant,
     last_frame: Instant,
@@ -495,6 +499,7 @@ impl Dock {
                 appbar: false,
                 dirty: true,
                 wheel_cycle: None,
+                label_since: None,
                 bg_dirty: true,
                 last_bg: Instant::now() - Duration::from_secs(1),
                 last_frame: Instant::now(),
@@ -1312,6 +1317,7 @@ impl Dock {
             || self.items.iter().any(|i| {
                 !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some() || !i.press.is_settled() || i.ripple.is_some()
             })
+            || self.label_since.is_some_and(|(_, t)| t.elapsed() < LABEL_FADE)
     }
 
     /// Quando acordar: None = dormir até chegar mensagem.
@@ -1625,6 +1631,17 @@ impl Dock {
         let body_bottom = self.body_bottom();
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
+        match (hover, self.label_since) {
+            (Some(i), Some((j, _))) if i == j => {}
+            // Passando de um app para o vizinho, a etiqueta não pisca: só troca o nome.
+            (Some(i), Some(_)) => self.label_since = Some((i, now - LABEL_FADE)),
+            (Some(i), None) => self.label_since = Some((i, now)),
+            // No vão entre dois ícones a etiqueta some, mas o próximo nome entra sem esperar.
+            (None, _) if self.mouse.is_some() => {}
+            (None, _) => self.label_since = None,
+        }
+        let label_t = self.label_since.map_or(1.0, |(_, t)| (now.duration_since(t).as_secs_f32() / LABEL_FADE.as_secs_f32()).clamp(0.0, 1.0));
+        let label_t = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 - (1.0 - label_t).powi(3) };
         let fg = self.foreground;
         let body_h = self.body_h();
         // Fora do monitor de casa (sem captura de lá) e em tela cheia: vidro sem captura.
@@ -1847,7 +1864,7 @@ impl Dock {
                     None => {
                         ctx.color(0.35, 0.38, 0.45, 0.9 * bmp_alpha);
                         ctx.fill_round(r, sz * 0.22 * s);
-                        ctx.white(0.9 * bmp_alpha);
+                        ctx.color(1.0, 1.0, 1.0, 0.92 * bmp_alpha);
                         let letter: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                         text::draw(d2d, if mini { &g.fonts.small } else { &g.fonts.title }, &g.brush, &letter, r);
                     }
@@ -1864,8 +1881,9 @@ impl Dock {
                     ctx.fill_round(rect(bx - s, by - s, w + 2.0 * s, d + 2.0 * s), d * 0.5 + s);
                     ctx.color(0.93, 0.23, 0.21, fade);
                     ctx.fill_round(rect(bx, by, w, d), d * 0.5);
-                    ctx.white(fade);
-                    text::draw(d2d, &g.fonts.small, &g.brush, &label, rect(bx, by, w, d));
+                    // Número sempre branco e centralizado na bolinha.
+                    ctx.color(1.0, 1.0, 1.0, fade);
+                    text::draw(d2d, &g.fonts.button, &g.brush, &label, rect(bx, by, w, d));
                 }
                 // Indicador de aberto: pontinhos (um por janela, até 3); o app em foco ganha um traço
                 // mais longo e claro; laranja quando pede atenção.
@@ -1907,7 +1925,15 @@ impl Dock {
                             l.GetMetrics(&mut m).map(|_| m.width / s)
                         })
                         .unwrap_or(label.chars().count() as f32 * 7.2);
-                    let tw = (text_w + 26.0).clamp(44.0, if side { SIDE_LABEL + 40.0 } else { 360.0 });
+                    let max_w = if side { SIDE_LABEL + 40.0 } else { 360.0 };
+                    // Nome comprido demais: corta com "…" em vez de vazar da etiqueta.
+                    let label = if text_w + 26.0 > max_w {
+                        let keep = ((label.chars().count() as f32) * (max_w - 40.0) / text_w).floor().max(4.0) as usize;
+                        format!("{}…", label.chars().take(keep).collect::<String>().trim_end())
+                    } else {
+                        label
+                    };
+                    let tw = (text_w + 26.0).clamp(44.0, max_w);
                     let th = 26.0;
                     // Ao lado do ícone, do lado de dentro da tela (embaixo dele no mini dock).
                     let (ax, ay) = map.to_phys(*cx, body_bottom - pad - size - 10.0);
@@ -1920,14 +1946,25 @@ impl Dock {
                     };
                     let lx = lx.clamp(4.0, (pw - tw - 4.0).max(4.0));
                     let top = top.clamp(2.0, (ph - th - 2.0).max(2.0));
+                    // Aparece suave e sobe uns pixels, em direção ao lado de dentro da tela.
+                    let rise = (1.0 - label_t) * 5.0;
+                    let (lx, top) = match pedge {
+                        _ if mini => (lx, top - rise),
+                        Edge::Bottom => (lx, top + rise),
+                        Edge::Top => (lx, top - rise),
+                        Edge::Left => (lx - rise, top),
+                        Edge::Right => (lx + rise, top),
+                    };
+                    let fade = fade * label_t;
                     ctx.color(0.0, 0.0, 0.0, 0.20 * fade);
                     ctx.fill_round(rect((lx - 1.0) * s, (top + 1.5) * s, (tw + 2.0) * s, th * s), 10.0 * s);
                     ctx.color(0.07, 0.08, 0.10, 0.90 * fade);
                     let lr = rect(lx * s, top * s, tw * s, th * s);
                     ctx.fill_round(lr, 9.0 * s);
-                    ctx.white(0.12 * fade);
+                    // A etiqueta é sempre escura: contorno e texto claros também no tema claro.
+                    ctx.color(1.0, 1.0, 1.0, 0.12 * fade);
                     d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: lr, radiusX: 9.0 * s, radiusY: 9.0 * s }, &g.brush, 1.0, None);
-                    ctx.white(0.96 * fade);
+                    ctx.color(1.0, 1.0, 1.0, 0.96 * fade);
                     text::draw(d2d, &g.fonts.button, &g.brush, &label, lr);
                 }
             }

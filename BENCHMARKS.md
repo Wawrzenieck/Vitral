@@ -489,3 +489,9 @@ Build release, uso normal, grade fechada. Duas medições de 2 minutos: **22,9 M
 de 1,7% numa amostra; as outras quase todas em zero) e **23,7 MB / 0,013%**.
 A grade só anima enquanto está aberta e para de redesenhar quando a rolagem e o destaque assentam.
 CSV: `medicoes/vitral-2026-12-16_00-38-08.csv`, `medicoes/vitral-2026-12-16_00-40-28.csv`.
+
+## 2026-12-16 — Acabamento do dock, da ilha e da grade
+
+Build release, uso normal. 2 minutos: **23,1 MB de RAM privada média** e **0,032% de CPU média**.
+A etiqueta com o nome no dock anima por 140 ms e para; a fonte dos nomes da grade é criada uma vez.
+CSV: `medicoes/vitral-2026-12-16_00-50-20.csv`.

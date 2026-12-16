@@ -663,7 +663,8 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     let d = l.play.right - l.play.left;
     c.white(0.96);
     c.fill_round(l.play, d * 0.5);
-    c.color(0.05, 0.05, 0.07, 0.95);
+    // Símbolo na cor oposta à do círculo (no tema claro o círculo fica escuro).
+    if crate::appearance::light() { c.color(1.0, 1.0, 1.0, 0.97) } else { c.color(0.05, 0.05, 0.07, 0.95) }
     text::draw(c.d2d, &c.fonts.icon_big, c.brush, if m.info.playing { glyph::PAUSE } else { glyph::PLAY }, l.play);
 
     // Progresso ondulado: a parte tocada ondula na cor da capa; o resto é uma linha fina.
