@@ -813,6 +813,27 @@ pub fn launch_as_admin(target: &str) {
     });
 }
 
+/// Arquivo de um app do menu Iniciar (`shell:AppsFolder\<ID>`), quando é um programa comum.
+/// O ID costuma ser uma pasta conhecida + caminho ("{GUID}\pasta\app.exe") ou o caminho
+/// inteiro; apps da Microsoft Store não têm arquivo (devolve None).
+pub fn apps_folder_path(id: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CLSIDFromString;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    let p = if id.starts_with('{') {
+        let (guid, rest) = id.split_once('}')?;
+        let g = unsafe { CLSIDFromString(&windows_core::HSTRING::from(format!("{guid}}}"))) }.ok()?;
+        let folder = unsafe { SHGetKnownFolderPath(&g, KF_FLAG_DEFAULT, None) }.ok()?;
+        let s = unsafe { folder.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(folder.0 as *const _)) };
+        std::path::PathBuf::from(s?).join(rest.trim_start_matches('\\'))
+    } else if id.len() > 3 && id.as_bytes()[1] == b':' {
+        std::path::PathBuf::from(id)
+    } else {
+        return None;
+    };
+    p.is_file().then_some(p)
+}
+
 /// Mostra o arquivo do app no Explorador (selecionado).
 pub fn show_in_folder(target: &str) {
     if target.is_empty() || target.to_ascii_lowercase().starts_with("shell:") {

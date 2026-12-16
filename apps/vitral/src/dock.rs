@@ -317,6 +317,8 @@ pub struct Dock {
     overlap: bool,
     appbar: bool,
     pub dirty: bool,
+    /// Rodinha sobre um app: (app, próxima janela da vez) para alternar entre as janelas dele.
+    wheel_cycle: Option<(usize, usize)>,
     pub bg_dirty: bool,
     last_bg: Instant,
     last_frame: Instant,
@@ -492,6 +494,7 @@ impl Dock {
                 overlap: false,
                 appbar: false,
                 dirty: true,
+                wheel_cycle: None,
                 bg_dirty: true,
                 last_bg: Instant::now() - Duration::from_secs(1),
                 last_frame: Instant::now(),
@@ -2230,8 +2233,12 @@ impl Dock {
                     self.save_pins(settings);
                 } else if let Some((i, _, _)) = pressed {
                     if self.hit(x, y) == Some(i) {
+                        let shift = (wp.0 & 0x0004) != 0; // MK_SHIFT
                         if self.items.get(i).is_some_and(is_all_apps) {
                             req = Request::AllApps;
+                        } else if shift {
+                            // Shift + clique: sempre abre uma janela nova do app.
+                            self.launch(i);
                         } else {
                             self.click(i);
                         }
@@ -2242,6 +2249,27 @@ impl Dock {
                     self.left_at = Some(Instant::now());
                 }
                 self.dirty = true;
+                Some(LRESULT(0))
+            }
+            // Rodinha sobre um app com janelas: passa de uma janela dele para a outra.
+            WM_MOUSEWHEEL => {
+                let down = (((wp.0 >> 16) & 0xffff) as i16) < 0;
+                if let Some(i) = self.mouse.and_then(|(x, y)| self.hit(x, y)) {
+                    let n = self.items.get(i).map_or(0, |it| it.windows.len());
+                    if n > 0 {
+                        let k = match self.wheel_cycle {
+                            Some((app, k)) if app == i => {
+                                if down { (k + 1) % n } else { (k + n - 1) % n }
+                            }
+                            _ => 0,
+                        };
+                        self.wheel_cycle = Some((i, k));
+                        if let Some(h) = self.items[i].windows.get(k).copied() {
+                            apps::activate(h);
+                        }
+                        self.dirty = true;
+                    }
+                }
                 Some(LRESULT(0))
             }
             WM_MBUTTONUP => {

@@ -47,7 +47,10 @@ const GRID_ROWS: usize = 4;
 const CELL_W: f32 = 124.0;
 const CELL_H: f32 = 108.0;
 const GICON: f32 = 52.0;
-const GW: f32 = 20.0 * 2.0 + CELL_W * COLS as f32;
+/// Grade + índice A–Z na direita.
+const GW: f32 = 20.0 * 2.0 + CELL_W * COLS as f32 + 26.0;
+/// Letras do índice ("#" = números e símbolos).
+const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const GH: f32 = TOP + CELL_H * GRID_ROWS as f32 + 44.0;
 
 /// Como a busca foi aberta.
@@ -347,6 +350,29 @@ pub struct Launcher {
     press: Option<(usize, (f32, f32))>,
     /// Arrastando para fora: perder o foco não fecha a busca.
     pub dragging: bool,
+    /// Grade: rolagem animada (em linhas), destaque que desliza até o app escolhido e o
+    /// relógio das animações.
+    grid_y: f32,
+    hl: Option<(f32, f32)>,
+    anim_at: Instant,
+    /// Letras do índice A–Z que têm apps: (primeiro app com a letra, área).
+    letter_hits: Vec<(usize, D2D_RECT_F)>,
+}
+
+/// Jeitos de abrir um app da grade.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Normal,
+    Admin,
+    Folder,
+}
+
+/// Letra do índice de um nome (sem acentos; números e símbolos ficam em "#").
+fn letter_of(name: &str) -> char {
+    match search::normalize(name).chars().find(|c| c.is_alphanumeric()) {
+        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+        _ => '#',
+    }
 }
 
 impl Launcher {
@@ -397,6 +423,10 @@ impl Launcher {
             power_armed: None,
             press: None,
             dragging: false,
+            grid_y: 0.0,
+            hl: None,
+            anim_at: Instant::now(),
+            letter_hits: Vec::new(),
         };
         l.rebuild(data);
         Ok(l)
@@ -438,6 +468,9 @@ impl Launcher {
             self.query = raw;
             self.sel = 0;
             self.first = 0;
+            // Nova busca: a lista começa do topo na hora (sem rolar até lá).
+            self.grid_y = 0.0;
+            self.hl = None;
             self.dirty = true;
             return;
         }
@@ -851,14 +884,42 @@ impl Launcher {
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let page = COLS * GRID_ROWS;
-        let cells: Vec<(usize, String, String, bool)> = self
-            .items
-            .iter()
-            .enumerate()
-            .skip(self.first)
-            .take(page)
-            .filter_map(|(i, (it, _))| match it {
-                Item::App { name, id } => Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id))),
+        let total = self.items.len();
+        // Animações no ritmo do monitor: a rolagem e o destaque correm atrás do alvo e assentam.
+        let now = Instant::now();
+        let dt = now.duration_since(self.anim_at).as_secs_f32().min(0.05);
+        self.anim_at = now;
+        let target_y = (self.first / COLS) as f32;
+        if (self.grid_y - target_y).abs() > 3.0 {
+            // Pulo longo (letra do índice, Home/End): chega perto na hora e desliza o resto.
+            self.grid_y = target_y - (target_y - self.grid_y).signum() * 3.0;
+        }
+        self.grid_y += (target_y - self.grid_y) * (1.0 - (-dt * 16.0).exp());
+        if (self.grid_y - target_y).abs() < 0.002 {
+            self.grid_y = target_y;
+        }
+        let pos = |i: usize| ((i % COLS) as f32 * CELL_W, (i / COLS) as f32 * CELL_H);
+        let want = pos(self.sel.min(total.saturating_sub(1)));
+        let hl = match self.hl {
+            Some((x, y)) if (x - want.0).abs() < CELL_W * 3.0 && (y - want.1).abs() < CELL_H * 3.0 => {
+                let k = 1.0 - (-dt * 22.0).exp();
+                let (nx, ny) = (x + (want.0 - x) * k, y + (want.1 - y) * k);
+                if (nx - want.0).abs() < 0.3 && (ny - want.1).abs() < 0.3 { want } else { (nx, ny) }
+            }
+            _ => want,
+        };
+        self.hl = Some(hl);
+        let grid_y = self.grid_y;
+        // Linhas visíveis (uma a mais enquanto a rolagem está no meio do caminho).
+        let row0 = grid_y.floor() as usize;
+        let cells: Vec<(usize, String, String, bool, f32, f32, usize)> = (row0 * COLS..((row0 + GRID_ROWS + 1) * COLS).min(total))
+            .filter_map(|i| match &self.items[i].0 {
+                Item::App { name, id } => {
+                    let row = i / COLS;
+                    let x = 20.0 + (i % COLS) as f32 * CELL_W;
+                    let y = TOP + (row as f32 - grid_y) * CELL_H;
+                    Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id), x, y, row - row0))
+                }
                 _ => None,
             })
             .collect();
@@ -866,7 +927,7 @@ impl Launcher {
         let px = (GICON * s) as u32;
         let mut pending = false;
         let mut loaded = 0;
-        for (_, _, id, _) in &cells {
+        for (_, _, id, ..) in &cells {
             if !self.icons.contains_key(id) {
                 if loaded < 10 {
                     let bmp = apps::load_icon(gpu, &AppRef { launch: id.clone(), name: String::new(), exe: None, aumid: None }, px);
@@ -877,19 +938,42 @@ impl Launcher {
                 }
             }
         }
+        // Índice A–Z (só com a lista inteira e mais apps do que cabem): primeiro app de cada letra,
+        // fora os fixados no topo.
+        let mut firsts: Vec<Option<usize>> = vec![None; LETTERS.len()];
+        let show_index = self.edit.text.trim().is_empty() && total > page;
+        if show_index {
+            for (i, (it, sc)) in self.items.iter().enumerate() {
+                if let (Item::App { name, .. }, 1) = (it, sc) {
+                    if let Some(k) = LETTERS.find(letter_of(name)) {
+                        firsts[k].get_or_insert(i);
+                    }
+                }
+            }
+        }
+        let current = match self.items.get(self.sel) {
+            Some((Item::App { name, .. }, 1)) => Some(letter_of(name)),
+            _ => None,
+        };
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
+        let hover_letter = self.mouse.and_then(|(x, y)| self.letter_hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
         let loading = data.apps.lock().unwrap().is_empty();
-        let hint = self.hint.clone().unwrap_or_else(|| "Clique para abrir  ·  botão direito fixa  ·  digite para buscar  ·  Esc fecha".to_string());
+        let hint = self.hint.clone().unwrap_or_else(|| "Enter abre  ·  Ctrl+Shift+Enter como administrador  ·  Ctrl+Enter mostra o arquivo  ·  botão direito: mais opções  ·  Esc fecha".to_string());
+        let count = if loading { String::new() } else { crate::text::trf("{} apps", &total.to_string()) };
+        let t_open = self.opened.elapsed().as_secs_f32();
         let dw = gpu.dwrite.clone();
         let icons = &self.icons;
         let edit = &mut self.edit;
-        let (sel, first, total) = (self.sel, self.first, self.items.len());
+        let (sel, first) = (self.sel, self.first);
         let mut hits = Vec::new();
+        let mut letter_hits = Vec::new();
         self.win.draw(gpu, capture, quality, shape, cursor, |c| {
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
             c.white(0.55);
             text::draw(c.d2d, &c.fonts.icon, c.brush, G_SEARCH, sr(rect(20.0, 14.0, 30.0, 40.0)));
-            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, GW - 74.0, 32.0)), true, false);
+            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, GW - 74.0 - 120.0, 32.0)), true, false);
+            c.white(0.38);
+            text::draw(c.d2d, &c.fonts.body_right, c.brush, &count, sr(rect(GW - 150.0, 24.0, 126.0, 22.0)));
             c.white(0.1);
             c.fill_round(sr(rect(16.0, TOP - 6.0, GW - 32.0, 1.0)), 0.0);
             if cells.is_empty() {
@@ -897,53 +981,196 @@ impl Launcher {
                 let msg = if loading { "Lendo os apps…" } else { "Nenhum app com esse nome" };
                 text::draw(c.d2d, &c.fonts.body_center, c.brush, msg, sr(rect(0.0, TOP + 60.0, GW, 24.0)));
             }
-            for (k, (i, name, id, pinned)) in cells.iter().enumerate() {
-                let (col, row) = (k % COLS, k / COLS);
-                let r = rect(20.0 + col as f32 * CELL_W, TOP + row as f32 * CELL_H, CELL_W, CELL_H - 4.0);
-                if *i == sel || hover == Some(*i) {
-                    c.white(if *i == sel { 0.14 } else { 0.08 });
-                    c.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(12.0));
+            // A grade rola por baixo de um recorte (as linhas entram e saem suaves).
+            let clip = sr(rect(0.0, TOP - 4.0, GW, CELL_H * GRID_ROWS as f32 + 2.0));
+            unsafe { c.d2d.PushAxisAlignedClip(&clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            // Destaque do escolhido: desliza de um app para o outro.
+            if !cells.is_empty() && sel < total {
+                let (hx, hy) = (20.0 + hl.0, TOP + hl.1 - grid_y * CELL_H);
+                c.white(0.13);
+                c.fill_round(sr(rect(hx + 4.0, hy, CELL_W - 8.0, CELL_H - 4.0)), c.s(14.0));
+                c.accent(0.85);
+                c.fill_round(sr(rect(hx + CELL_W * 0.5 - 9.0, hy + CELL_H - 10.0, 18.0, 3.0)), c.s(1.5));
+            }
+            for (i, name, id, pinned, x, y, vis_row) in &cells {
+                // Abrindo: cada linha aparece um pouquinho depois da de cima.
+                let a = ((t_open - *vis_row as f32 * 0.035) / 0.22).clamp(0.0, 1.0);
+                let a = 1.0 - (1.0 - a).powi(3);
+                let cc = crate::draw::Ctx { d2d: c.d2d, brush: c.brush, fonts: c.fonts, scale: c.scale, alpha: c.alpha * a };
+                let y = *y + (1.0 - a) * 10.0;
+                let r = rect(*x, y, CELL_W, CELL_H - 4.0);
+                if hover == Some(*i) && *i != sel {
+                    cc.white(0.06);
+                    cc.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(14.0));
                 }
-                hits.push((*i, r));
-                let ir = rect(r.left + (CELL_W - GICON) * 0.5, r.top + 12.0, GICON, GICON);
+                if r.bottom > TOP - 4.0 && r.top < TOP + CELL_H * GRID_ROWS as f32 {
+                    hits.push((*i, r));
+                }
+                // O ícone cresce um pouco com o mouse em cima e no escolhido.
+                let grow = if *i == sel { 4.0 } else if hover == Some(*i) { 2.0 } else { 0.0 };
+                let gi = GICON + grow;
+                let ir = rect(r.left + (CELL_W - gi) * 0.5, r.top + 9.0 - grow * 0.5, gi, gi);
                 match icons.get(id).and_then(|b| b.as_ref()) {
                     Some(bmp) => unsafe {
-                        c.d2d.DrawBitmap(bmp, Some(&sr(ir)), c.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                        c.d2d.DrawBitmap(bmp, Some(&sr(ir)), cc.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                     },
                     None => {
-                        c.white(0.08);
-                        c.fill_round(sr(ir), c.s(12.0));
-                        c.white(0.85);
-                        text::draw(c.d2d, &c.fonts.icon_big, c.brush, G_APP, sr(rect(ir.left, ir.top + 8.0, GICON, GICON - 8.0)));
+                        cc.white(0.08);
+                        cc.fill_round(sr(ir), c.s(12.0));
+                        cc.white(0.85);
+                        text::draw(c.d2d, &c.fonts.icon_big, c.brush, G_APP, sr(rect(ir.left, ir.top + 8.0, gi, gi - 8.0)));
                     }
                 }
                 if *pinned {
-                    c.accent(1.0);
+                    cc.accent(1.0);
                     text::draw(c.d2d, &c.fonts.small_icon, c.brush, G_PIN, sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
                 }
-                let short: String = if name.chars().count() > 16 { name.chars().take(15).collect::<String>() + "…" } else { name.clone() };
-                c.white(0.92);
-                text::draw(c.d2d, &c.fonts.body_center, c.brush, &short, sr(rect(r.left + 4.0, r.top + 12.0 + GICON + 10.0, CELL_W - 8.0, 20.0)));
+                // Nome em até duas linhas.
+                let short: String = if name.chars().count() > 30 { name.chars().take(29).collect::<String>() + "…" } else { name.clone() };
+                cc.white(if *i == sel { 1.0 } else { 0.88 });
+                text::draw(c.d2d, &c.fonts.body_center, c.brush, &short, sr(rect(r.left + 6.0, r.top + 9.0 + GICON + 7.0, CELL_W - 12.0, 36.0)));
             }
+            unsafe { c.d2d.PopAxisAlignedClip() };
+            let track = CELL_H * GRID_ROWS as f32 - 8.0;
             if total > page {
-                // Barrinha de rolagem.
+                // Barrinha de rolagem (segue a rolagem animada).
                 let rows = total.div_ceil(COLS);
-                let track = CELL_H * GRID_ROWS as f32 - 8.0;
                 let hh = (track * GRID_ROWS as f32 / rows as f32).max(18.0);
-                let yy = TOP + (track - hh) * (first / COLS) as f32 / (rows - GRID_ROWS) as f32;
+                let yy = TOP + (track - hh) * (grid_y / (rows - GRID_ROWS) as f32).clamp(0.0, 1.0);
                 c.white(0.18);
-                c.fill_round(sr(rect(GW - 10.0, yy, 3.0, hh)), c.s(1.5));
+                c.fill_round(sr(rect(GW - 9.0, yy, 3.0, hh)), c.s(1.5));
+            }
+            if show_index {
+                // Índice A–Z: clique numa letra para pular até ela.
+                let lh = track / LETTERS.len() as f32;
+                let lx = 20.0 + CELL_W * COLS as f32 + 1.0;
+                for (k, ch) in LETTERS.chars().enumerate() {
+                    let r = rect(lx, TOP + k as f32 * lh, 22.0, lh);
+                    let target = firsts[k];
+                    if Some(ch) == current {
+                        c.accent(0.9);
+                        c.fill_round(sr(rect(lx + 2.0, r.top + (lh - 16.0) * 0.5, 18.0, 16.0)), c.s(8.0));
+                        c.color(1.0, 1.0, 1.0, 1.0);
+                    } else if target.is_some() && target == hover_letter {
+                        c.white(0.95);
+                    } else {
+                        c.white(if target.is_some() { 0.5 } else { 0.15 });
+                    }
+                    text::draw(c.d2d, &c.fonts.small, c.brush, &ch.to_string(), sr(rect(lx + 7.0 - if ch == 'M' || ch == 'W' { 1.5 } else { 0.0 }, r.top + (lh - 15.0) * 0.5, 16.0, 15.0)));
+                    if let Some(t) = target {
+                        letter_hits.push((t, r));
+                    }
+                }
             }
             c.white(0.42);
             text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, GH - 32.0, GW - 48.0, 18.0)));
         })?;
+        let _ = first;
         self.hits = hits;
-        let fresh = self.opened.elapsed() < Duration::from_millis(500);
-        self.dirty = fresh || pending;
-        if fresh {
+        self.letter_hits = letter_hits;
+        let settled = self.grid_y == target_y && self.hl == Some(want);
+        let fresh = self.opened.elapsed() < Duration::from_millis(600);
+        self.dirty = fresh || pending || !settled;
+        if self.opened.elapsed() < Duration::from_millis(500) {
             self.win.bg_dirty = true;
         }
         Ok(())
+    }
+
+    /// Abre o app da grade do jeito pedido.
+    fn grid_open(&mut self, i: usize, how: Open, data: &mut SearchData) -> (Option<LRESULT>, bool, After) {
+        let done = Some(LRESULT(0));
+        let Some((Item::App { name, id }, _)) = self.items.get(i).cloned() else { return (done, false, After::None) };
+        self.sel = i;
+        self.dirty = true;
+        let file = apps::apps_folder_path(&id).map(|p| p.to_string_lossy().into_owned());
+        match how {
+            Open::Normal => return self.act(i, Mod::None, data),
+            Open::Admin => match file.filter(|f| apps::can_run_as_admin(f)) {
+                Some(f) => {
+                    log::info!("grade: abrindo {name} como administrador");
+                    data.used(&id);
+                    apps::launch_as_admin(&f);
+                    return (done, true, After::None);
+                }
+                None => self.hint = Some(crate::text::trf("{} não abre como administrador (apps da Microsoft Store não deixam).", &name)),
+            },
+            Open::Folder => match file {
+                Some(f) => {
+                    apps::show_in_folder(&f);
+                    return (done, true, After::None);
+                }
+                None => self.hint = Some(crate::text::trf("{} é da Microsoft Store e não tem um arquivo para mostrar.", &name)),
+            },
+        }
+        (done, false, After::None)
+    }
+
+    /// Menu do botão direito (ou da tecla de menu) de um app da grade.
+    fn grid_menu(&mut self, i: usize, at: Option<POINT>, data: &mut SearchData) -> (Option<LRESULT>, bool, After) {
+        let done = Some(LRESULT(0));
+        let Some((Item::App { name, id }, _)) = self.items.get(i).cloned() else { return (done, false, After::None) };
+        self.sel = i;
+        self.ensure_visible();
+        self.dirty = true;
+        let pinned = data.grid_pins.contains(&id);
+        let file = apps::apps_folder_path(&id);
+        let admin = file.as_ref().is_some_and(|f| apps::can_run_as_admin(&f.to_string_lossy()));
+        // Pela tecla: o menu sai embaixo do app escolhido.
+        let at = at.unwrap_or_else(|| {
+            let s = self.win.scale;
+            let row = (i / COLS) as f32 - (self.first / COLS) as f32;
+            let mut p = POINT {
+                x: ((20.0 + (i % COLS) as f32 * CELL_W + CELL_W * 0.5) * s) as i32,
+                y: ((TOP + row * CELL_H + CELL_H * 0.75) * s) as i32,
+            };
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.win.hwnd, &mut p);
+            }
+            p
+        });
+        let c = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return (done, false, After::None) };
+            let gray = |on: bool| if on { MF_STRING } else { MF_STRING | MF_GRAYED };
+            let _ = AppendMenuW(menu, MF_STRING, 1, &text::tw("Abrir"));
+            crate::menu::set_icon(menu, 1, '\u{E8A7}');
+            let _ = AppendMenuW(menu, gray(admin), 4, &text::tw("Abrir como administrador"));
+            crate::menu::set_icon(menu, 4, '\u{E7EF}');
+            let _ = AppendMenuW(menu, gray(file.is_some()), 5, &text::tw("Mostrar o arquivo na pasta"));
+            crate::menu::set_icon(menu, 5, '\u{E838}');
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, 2, &text::tw(if pinned { "Tirar do topo da grade" } else { "Fixar no topo da grade" }));
+            crate::menu::set_icon(menu, 2, '\u{E718}');
+            let _ = AppendMenuW(menu, MF_STRING, 3, &text::tw("Fixar no dock"));
+            crate::menu::set_icon(menu, 3, '\u{E8A0}');
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, 6, &text::tw("Desinstalar ou alterar…"));
+            crate::menu::set_icon(menu, 6, '\u{E74D}');
+            let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, self.win.hwnd);
+            let _ = DestroyMenu(menu);
+            c
+        };
+        match c {
+            1 => return self.grid_open(i, Open::Normal, data),
+            4 => return self.grid_open(i, Open::Admin, data),
+            5 => return self.grid_open(i, Open::Folder, data),
+            2 => {
+                let on = data.toggle_grid_pin(&id);
+                self.rebuild_keep(data);
+                self.hint = Some(if on { crate::text::trf("{} fixado no topo da grade.", &name) } else { crate::text::trf("{} saiu dos fixados.", &name) });
+            }
+            3 => {
+                self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
+                return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
+            }
+            6 => {
+                // As opções de desinstalar ficam nas Configurações do Windows (Aplicativos).
+                shell_open("ms-settings:appsfeatures", None, None);
+                return (done, true, After::None);
+            }
+            _ => {}
+        }
+        (done, false, After::None)
     }
 
     fn ensure_visible(&mut self) {
@@ -978,6 +1205,34 @@ impl Launcher {
                         }
                         self.edit.set("");
                         self.rebuild(data);
+                    }
+                    // Grade: Enter abre; Ctrl+Shift+Enter como administrador; Ctrl+Enter mostra o arquivo.
+                    VK_RETURN if self.grid => {
+                        let how = if ctrl && shift { Open::Admin } else if ctrl { Open::Folder } else { Open::Normal };
+                        return self.grid_open(self.sel, how, data);
+                    }
+                    VK_APPS if self.grid => return self.grid_menu(self.sel, None, data),
+                    VK_F10 if self.grid && shift => return self.grid_menu(self.sel, None, data),
+                    VK_D if ctrl && self.grid => {
+                        if let Some((Item::App { name, id }, _)) = self.items.get(self.sel).cloned() {
+                            self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
+                            self.dirty = true;
+                            return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
+                        }
+                    }
+                    VK_HOME | VK_END if self.grid && self.edit.text.is_empty() => {
+                        let n = self.items.len();
+                        if n > 0 {
+                            self.sel = if vk == VK_HOME { 0 } else { n - 1 };
+                            self.ensure_visible();
+                        }
+                    }
+                    VK_TAB if self.grid => {
+                        let n = self.items.len();
+                        if n > 0 {
+                            self.sel = if shift { (self.sel + n - 1) % n } else { (self.sel + 1) % n };
+                            self.ensure_visible();
+                        }
                     }
                     VK_LEFT | VK_RIGHT if self.grid && self.edit.text.is_empty() => {
                         let n = self.items.len();
@@ -1115,7 +1370,15 @@ impl Launcher {
                 (done, false, After::None)
             }
             WM_MOUSEMOVE => {
+                let before = self.mouse;
                 self.mouse = Some(pt);
+                // Grade: o escolhido segue o mouse (só quando ele anda de verdade), e o teclado
+                // continua dali.
+                if self.grid && before.is_none_or(|b| (b.0 - pt.0).abs() + (b.1 - pt.1).abs() > 0.5) {
+                    if let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) {
+                        self.sel = i;
+                    }
+                }
                 // Arrastar um arquivo da prateleira para fora.
                 if let Some((i, p0)) = self.press {
                     if (wp.0 & 0x0001) != 0 && ((pt.0 - p0.0).abs() > 6.0 || (pt.1 - p0.1).abs() > 6.0) {
@@ -1148,6 +1411,9 @@ impl Launcher {
                 if self.grid {
                     let max = self.items.len().div_ceil(COLS).saturating_sub(GRID_ROWS) * COLS;
                     self.first = if d < 0 { (self.first + COLS).min(max) } else { self.first.saturating_sub(COLS) };
+                    // O escolhido não fica para trás, fora da tela.
+                    let last = (self.first + COLS * GRID_ROWS).min(self.items.len()).saturating_sub(1);
+                    self.sel = self.sel.clamp(self.first, last.max(self.first));
                 } else {
                     let max = self.items.len().saturating_sub(ROWS);
                     self.first = if d < 0 { (self.first + 2).min(max) } else { self.first.saturating_sub(2) };
@@ -1182,46 +1448,34 @@ impl Launcher {
                     self.dirty = true;
                     return (done, false, After::None);
                 }
+                if self.grid {
+                    // Letra do índice: pula até o primeiro app com ela.
+                    if let Some(t) = self.letter_hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(t, _)| *t) {
+                        let max = self.items.len().div_ceil(COLS).saturating_sub(GRID_ROWS) * COLS;
+                        self.first = (t / COLS * COLS).min(max);
+                        self.sel = t;
+                        self.dirty = true;
+                        return (done, false, After::None);
+                    }
+                }
                 if let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) {
                     self.sel = i;
+                    if self.grid {
+                        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+                        let how = if down(VK_CONTROL) && down(VK_SHIFT) { Open::Admin } else { Open::Normal };
+                        return self.grid_open(i, how, data);
+                    }
                     return self.act(i, Mod::None, data);
                 }
                 (done, false, After::None)
             }
             WM_RBUTTONUP if self.grid => {
                 let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) else { return (done, false, After::None) };
-                let Some((Item::App { name, id }, _)) = self.items.get(i).cloned() else { return (done, false, After::None) };
-                self.sel = i;
-                self.dirty = true;
-                let pinned = data.grid_pins.contains(&id);
-                let c = unsafe {
-                    let Ok(menu) = CreatePopupMenu() else { return (done, false, After::None) };
-                    let _ = AppendMenuW(menu, MF_STRING, 1, &text::tw("Abrir"));
-                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                    let _ = AppendMenuW(menu, MF_STRING, 2, &text::tw(if pinned { "Tirar do topo da grade" } else { "Fixar no topo da grade" }));
-                    crate::menu::set_icon(menu, 2, '\u{E718}');
-                    let _ = AppendMenuW(menu, MF_STRING, 3, &text::tw("Fixar no dock"));
-                    let mut p = POINT::default();
+                let mut p = POINT::default();
+                unsafe {
                     let _ = GetCursorPos(&mut p);
-                    let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, self.win.hwnd);
-                    let _ = DestroyMenu(menu);
-                    c
-                };
-                match c {
-                    1 => return self.act(i, Mod::None, data),
-                    2 => {
-                        let on = data.toggle_grid_pin(&id);
-                        self.rebuild(data);
-                        self.hint = Some(if on { crate::text::trf("{} fixado no topo da grade.", &name) } else { crate::text::trf("{} saiu dos fixados.", &name) });
-                    }
-                    3 => {
-                        self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
-                        self.dirty = true;
-                        return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
-                    }
-                    _ => {}
                 }
-                (done, false, After::None)
+                self.grid_menu(i, Some(p), data)
             }
             WM_MOUSEACTIVATE => (Some(LRESULT(MA_ACTIVATE as isize)), false, After::None),
             _ => (None, false, After::None),

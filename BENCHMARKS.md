@@ -482,3 +482,10 @@ Build release novo, uso normal. 2 minutos: **22,8 MB de RAM privada média** e *
 A busca só roda enquanto se digita nas Configurações (lista fixa de sinônimos, sem memória nova);
 a rolagem das notas só redesenha ao mexer a rodinha.
 CSV: `medicoes/vitral-2026-12-16_00-22-26.csv`.
+
+## 2026-12-16 — Grade de todos os apps refinada e atalhos novos no dock
+
+Build release, uso normal, grade fechada. Duas medições de 2 minutos: **22,9 MB / 0,081%** (um pico isolado
+de 1,7% numa amostra; as outras quase todas em zero) e **23,7 MB / 0,013%**.
+A grade só anima enquanto está aberta e para de redesenhar quando a rolagem e o destaque assentam.
+CSV: `medicoes/vitral-2026-12-16_00-38-08.csv`, `medicoes/vitral-2026-12-16_00-40-28.csv`.
