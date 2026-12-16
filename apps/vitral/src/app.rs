@@ -156,6 +156,8 @@ const HK_CONVERT: i32 = 8;
 const HK_AI: i32 = 9;
 /// Assistente: o primeiro atalho livre de `assistant::KEYS`.
 const HK_ASSIST: i32 = 60;
+/// Alt+1 a Alt+9: abrem o 1º ao 9º app do dock.
+const HK_DOCK: i32 = 70;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -349,6 +351,8 @@ pub struct App {
     switcher: Option<crate::switcher::Switcher>,
     tiler: crate::tiling::Tiler,
     tile_keys: bool,
+    /// Alt+1 a Alt+9 registrados.
+    dock_keys: bool,
     rules: crate::rules::Rules,
     rules_hook: Option<HWINEVENTHOOK>,
     rule_pending: Vec<isize>,
@@ -636,6 +640,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             switcher: None,
             tiler: Default::default(),
             tile_keys: false,
+            dock_keys: false,
             rules: crate::rules::Rules::load(),
             rules_hook: None,
             rule_pending: Vec::new(),
@@ -2093,6 +2098,7 @@ impl App {
                     }
                 }
                 self.dock = Some(d);
+                self.apply_dock_keys();
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_DOCK, 700, None);
                 }
@@ -2607,8 +2613,38 @@ impl App {
         }
     }
 
+    /// Alt+1 a Alt+9 (só com o dock ligado e a opção ligada). Programas que já usam essas
+    /// teclas continuam com elas: o Windows recusa e o log conta quais.
+    fn apply_dock_keys(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        let want = self.dock.is_some() && self.settings.get_bool("dock_alt_numeros", true) && !self.safe_mode;
+        if let Some(d) = &mut self.dock {
+            d.alt_keys = want;
+        }
+        if want == self.dock_keys {
+            return;
+        }
+        self.dock_keys = want;
+        unsafe {
+            if !want {
+                for i in 0..9 {
+                    let _ = UnregisterHotKey(Some(self.hwnd), HK_DOCK + i);
+                }
+                log::info!("dock: Alt+1 a Alt+9 desligados");
+                return;
+            }
+            let taken: Vec<u32> = (0..9u32).filter(|i| RegisterHotKey(Some(self.hwnd), HK_DOCK + *i as i32, MOD_ALT | MOD_NOREPEAT, 0x31 + i).is_err()).map(|i| i + 1).collect();
+            if taken.is_empty() {
+                log::info!("dock: Alt+1 a Alt+9 abrem os apps do dock");
+            } else {
+                log::warn!("dock: Alt+número já usado por outro programa: {taken:?}");
+            }
+        }
+    }
+
     /// Liga ou desliga o Alt+Tab do Vitral e os atalhos de organizar janelas, conforme o menu.
     fn apply_window_keys(&mut self) {
+        self.apply_dock_keys();
         self.sync_google();
         let h = self.hwnd;
         if let Some(d) = &mut self.dock {
@@ -4423,6 +4459,7 @@ impl App {
             (Action::Lyrics, state(self.lyrics_on)),
             (Action::Dock, state(self.dock.is_some())),
             (Action::Magnify, state(flag("dock_ampliacao", true))),
+            (Action::DockKeys, state(flag("dock_alt_numeros", true))),
             (Action::DockSize, dock_size),
             (Action::DockHide, match self.settings.get("dock_ocultar") { Some("nunca") => "Nunca", Some("sempre") => "Sempre", _ => "Quando encostar" }),
             (Action::DockEdge, {
@@ -4886,8 +4923,9 @@ impl App {
                 self.toggle_preference(if action == Contrast { "contraste_alto" } else { "movimento_reduzido" }, false);
                 self.refresh_appearance();
             }
-            Magnify | Mini | DockSize | DockHide | DockEdge => {
+            Magnify | Mini | DockSize | DockHide | DockEdge | DockKeys => {
                 match action {
+                    DockKeys => self.toggle_preference("dock_alt_numeros", true),
                     Magnify => self.toggle_preference("dock_ampliacao", true),
                     Mini => self.toggle_preference("dock_mini_sempre", false),
                     DockSize => {
@@ -4917,6 +4955,7 @@ impl App {
                 if let Some(dock) = &mut self.dock {
                     dock.apply_preferences(&self.settings);
                 }
+                self.apply_dock_keys();
             }
             IslandActivities => {
                 self.toggle_preference("ilha_atividades", true);
@@ -6169,6 +6208,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.ai_text_begin(prev, usize::MAX);
                     }
                     HK_GAME_OVERLAY => a.toggle_game_overlay(),
+                    id if (HK_DOCK..HK_DOCK + 9).contains(&id) => {
+                        if let Some(d) = &mut a.dock {
+                            d.open_nth((id - HK_DOCK) as usize);
+                        }
+                    }
                     id if (HK_DESK..HK_DESK + 9).contains(&id) => vitral_shell::vdesk::go_to((id - HK_DESK) as usize),
                     id if (HK_TILE..HK_TILE + crate::tiling::KEYS.len() as i32).contains(&id) => {
                         a.tiler.run(crate::tiling::KEYS[(id - HK_TILE) as usize].1);

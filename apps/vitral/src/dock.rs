@@ -323,6 +323,8 @@ pub struct Dock {
     wheel_cycle: Option<(usize, usize)>,
     /// Desde quando o mouse está sobre este app (a etiqueta com o nome aparece suave).
     label_since: Option<(usize, Instant)>,
+    /// Alt+1 a Alt+9 ligados (o nome do app mostra o atalho dele).
+    pub alt_keys: bool,
     pub bg_dirty: bool,
     last_bg: Instant,
     last_frame: Instant,
@@ -500,6 +502,7 @@ impl Dock {
                 dirty: true,
                 wheel_cycle: None,
                 label_since: None,
+                alt_keys: false,
                 bg_dirty: true,
                 last_bg: Instant::now() - Duration::from_secs(1),
                 last_frame: Instant::now(),
@@ -1619,6 +1622,58 @@ impl Dock {
                 apps::close(h);
                 self.schedule_refresh(300);
             }
+            preview::Action::Menu(h) => {
+                const M_MIN: usize = 1;
+                const M_RESTORE: usize = 2;
+                const M_MAX: usize = 3;
+                const M_CLOSE: usize = 4;
+                let (iconic, zoomed) = unsafe { (IsIconic(h).as_bool(), IsZoomed(h).as_bool()) };
+                let cmd = unsafe {
+                    let Ok(menu) = CreatePopupMenu() else { return r };
+                    if iconic || zoomed {
+                        let _ = AppendMenuW(menu, MF_STRING, M_RESTORE, &crate::text::tw("Restaurar"));
+                        crate::menu::set_icon(menu, M_RESTORE, '\u{E923}');
+                    }
+                    if !iconic {
+                        let _ = AppendMenuW(menu, MF_STRING, M_MIN, &crate::text::tw("Minimizar"));
+                        crate::menu::set_icon(menu, M_MIN, '\u{E921}');
+                    }
+                    if !zoomed {
+                        let _ = AppendMenuW(menu, MF_STRING, M_MAX, &crate::text::tw("Maximizar"));
+                        crate::menu::set_icon(menu, M_MAX, '\u{E922}');
+                    }
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ = AppendMenuW(menu, MF_STRING, M_CLOSE, &crate::text::tw("Fechar janela"));
+                    crate::menu::set_icon(menu, M_CLOSE, '\u{E711}');
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    // O dock é o dono do menu: as miniaturas podem fechar enquanto ele está aberto.
+                    let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_BOTTOMALIGN, p.x, p.y, self.hwnd);
+                    let _ = DestroyMenu(menu);
+                    c
+                };
+                unsafe {
+                    match cmd {
+                        M_MIN => {
+                            let _ = ShowWindowAsync(h, SW_MINIMIZE);
+                        }
+                        M_RESTORE => {
+                            let _ = ShowWindowAsync(h, SW_RESTORE);
+                        }
+                        M_MAX => {
+                            let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+                        }
+                        M_CLOSE => apps::close(h),
+                        _ => {}
+                    }
+                }
+                if cmd != 0 {
+                    drop(self.preview.take());
+                    self.schedule_refresh(300);
+                }
+                self.dirty = true;
+                return Some(LRESULT(0));
+            }
         }
         self.dirty = true;
         r
@@ -1631,6 +1686,7 @@ impl Dock {
         let body_bottom = self.body_bottom();
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
+        let hover_num = hover.and_then(|i| self.number_of(i)).filter(|n| self.alt_keys && *n < 9);
         match (hover, self.label_since) {
             (Some(i), Some((j, _))) if i == j => {}
             // Passando de um app para o vizinho, a etiqueta não pisca: só troca o nome.
@@ -1915,6 +1971,11 @@ impl Dock {
             if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
                 if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
+                    // Mostra o atalho do app (Alt+1 a Alt+9).
+                    let label = match hover_num {
+                        Some(n) => format!("{label}   Alt+{}", n + 1),
+                        None => label,
+                    };
                     let u: Vec<u16> = label.encode_utf16().collect();
                     let text_w = env
                         .gpu
@@ -2086,6 +2147,23 @@ impl Dock {
                 (i.app.name.clone(), i.app.launch.clone(), wins)
             })
             .collect()
+    }
+
+    /// Posição do app para Alt+1 a Alt+9 (sem o botão de todos os apps e quem está saindo).
+    fn number_of(&self, i: usize) -> Option<usize> {
+        let it = self.items.get(i)?;
+        if is_all_apps(it) || it.appear.target <= 0.0 {
+            return None;
+        }
+        Some(self.items[..i].iter().filter(|x| !is_all_apps(x) && x.appear.target > 0.0).count())
+    }
+
+    /// Alt+número: o mesmo que clicar no n-ésimo app (abre, traz para a frente ou alterna as janelas).
+    pub fn open_nth(&mut self, n: usize) {
+        if let Some(i) = (0..self.items.len()).find(|&i| self.number_of(i) == Some(n)) {
+            self.click(i);
+            self.dirty = true;
+        }
     }
 
     fn launch(&mut self, i: usize) {

@@ -60,13 +60,20 @@ struct Thumb {
     cell: D2D_RECT_F,
     close: D2D_RECT_F,
     title_h: f32,
+    /// Janela minimizada (a imagem é a última que o Windows guardou: aparece mais apagada).
+    minimized: bool,
 }
 
 pub enum Action {
     None,
     Activate(HWND),
     Close(HWND),
+    /// Botão direito numa miniatura: menu com minimizar, maximizar e fechar.
+    Menu(HWND),
 }
+
+/// Tempo para as miniaturas aparecerem.
+const FADE: f32 = 0.16;
 
 pub struct Preview {
     win: GlassWin,
@@ -77,6 +84,9 @@ pub struct Preview {
     pub mouse: Option<(f32, f32)>,
     tracking: bool,
     pub dirty: bool,
+    /// Quando abriu (as miniaturas aparecem suaves) e a janela que estava em foco (ganha contorno).
+    born: Instant,
+    active: HWND,
 }
 
 /// De que lado do ícone as miniaturas aparecem (depende da borda do dock).
@@ -125,10 +135,13 @@ impl Preview {
             let cell = rect(x, y, cw, tile_h);
             let close = rect(x + cw - 22.0 * k, y + 2.0 * k, 20.0 * k, 20.0 * k);
             let thumb = unsafe { DwmRegisterThumbnail(win.hwnd, hw).unwrap_or(0) };
-            thumbs.push(Thumb { hwnd: hw, thumb, title: apps::window_title(hw), cell, close, title_h });
+            let minimized = unsafe { IsIconic(hw).as_bool() };
+            thumbs.push(Thumb { hwnd: hw, thumb, title: apps::window_title(hw), cell, close, title_h, minimized });
         }
-        let mut p = Self { win, thumbs, windows: windows.to_vec(), item, mouse: None, tracking: false, dirty: true };
-        p.place_thumbs();
+        let active = unsafe { GetForegroundWindow() };
+        let born = if crate::appearance::reduced_motion() { Instant::now() - std::time::Duration::from_secs(1) } else { Instant::now() };
+        let mut p = Self { win, thumbs, windows: windows.to_vec(), item, mouse: None, tracking: false, dirty: true, born, active };
+        p.place_thumbs(p.fade());
         p.win.show(false);
         Ok(p)
     }
@@ -153,8 +166,14 @@ impl Preview {
         self.win.last_bg
     }
 
+    /// Quanto já apareceu (0 a 1, com freada no fim).
+    fn fade(&self) -> f32 {
+        let t = (self.born.elapsed().as_secs_f32() / FADE).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
     /// Coloca cada imagem dentro da sua célula, mantendo a proporção da janela.
-    fn place_thumbs(&mut self) {
+    fn place_thumbs(&mut self, fade: f32) {
         let s = self.win.scale;
         for t in &self.thumbs {
             if t.thumb == 0 {
@@ -177,7 +196,7 @@ impl Preview {
                     right: ((dx + dw) * s) as i32,
                     bottom: ((dy + dh) * s) as i32,
                 },
-                opacity: 255,
+                opacity: (fade * if t.minimized { 150.0 } else { 255.0 }) as u8,
                 fVisible: true.into(),
                 fSourceClientAreaOnly: false.into(),
                 ..Default::default()
@@ -198,8 +217,14 @@ impl Preview {
         let s = self.win.scale;
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
+        let fade = self.fade();
+        if fade < 1.0 {
+            self.place_thumbs(fade);
+        }
+        let active = self.active;
         let thumbs = &self.thumbs;
         self.win.draw(gpu, capture, quality, ShapeRect { x: 0.0, y: 0.0, w, h }, cursor, |c| {
+            let c = &crate::draw::Ctx { d2d: c.d2d, brush: c.brush, fonts: c.fonts, scale: c.scale, alpha: c.alpha * fade };
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
             for (i, t) in thumbs.iter().enumerate() {
                 let (cell, close) = (t.cell, t.close);
@@ -208,9 +233,23 @@ impl Preview {
                     c.white(0.13);
                     c.fill_round(sr(cell), c.s(10.0));
                 }
-                c.white(0.92);
+                // A janela que estava em foco ganha um contorno fino na cor de destaque.
+                if t.hwnd == active && thumbs.len() > 1 {
+                    c.accent(0.75);
+                    let r = sr(cell);
+                    unsafe {
+                        c.d2d.DrawRoundedRectangle(
+                            &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT { rect: r, radiusX: c.s(10.0), radiusY: c.s(10.0) },
+                            c.brush,
+                            c.s(1.5),
+                            None,
+                        );
+                    }
+                }
+                c.white(if t.minimized { 0.6 } else { 0.92 });
                 let tr = rect(cell.left + 8.0, cell.top + 2.0, (cell.right - cell.left - if hovered { 34.0 } else { 14.0 }).max(0.0), (t.title_h - 4.0).max(0.0));
-                text::draw(c.d2d, &c.fonts.small, c.brush, &t.title, sr(tr));
+                let title = if t.minimized { format!("{} · {}", vitral_core::i18n::tr("Minimizada"), t.title) } else { t.title.clone() };
+                text::draw(c.d2d, &c.fonts.small, c.brush, &title, sr(tr));
                 if hovered {
                     let on_close = hover.is_some_and(|h| h.1);
                     c.color(1.0, 0.36, 0.32, if on_close { 0.95 } else { 0.55 });
@@ -220,7 +259,8 @@ impl Preview {
                 }
             }
         })?;
-        self.dirty = false;
+        // Continua redesenhando até terminar de aparecer.
+        self.dirty = fade < 1.0;
         Ok(())
     }
 
@@ -248,6 +288,13 @@ impl Preview {
                 let a = match self.hit(pt.0, pt.1) {
                     Some((i, true)) => Action::Close(self.thumbs[i].hwnd),
                     Some((i, false)) => Action::Activate(self.thumbs[i].hwnd),
+                    None => Action::None,
+                };
+                (Some(LRESULT(0)), a)
+            }
+            WM_RBUTTONUP => {
+                let a = match self.hit(pt.0, pt.1) {
+                    Some((i, _)) => Action::Menu(self.thumbs[i].hwnd),
                     None => Action::None,
                 };
                 (Some(LRESULT(0)), a)

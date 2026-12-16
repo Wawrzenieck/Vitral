@@ -495,3 +495,9 @@ CSV: `medicoes/vitral-2026-12-16_00-38-08.csv`, `medicoes/vitral-2026-12-16_00-4
 Build release, uso normal. 2 minutos: **23,1 MB de RAM privada média** e **0,032% de CPU média**.
 A etiqueta com o nome no dock anima por 140 ms e para; a fonte dos nomes da grade é criada uma vez.
 CSV: `medicoes/vitral-2026-12-16_00-50-20.csv`.
+
+## 2026-12-16 — Miniaturas do dock refinadas e Alt+1 a Alt+9
+
+Build release, uso normal. 2 minutos: **22,6 MB de RAM privada média** e **0,006% de CPU média**.
+Os atalhos são do próprio Windows (RegisterHotKey, sem gancho novo); as miniaturas só animam por 160 ms ao abrir.
+CSV: `medicoes/vitral-2026-12-16_00-59-03.csv`.
