@@ -239,6 +239,8 @@ pub enum Tab {
     Home,
     /// Atalhos de links (textos, playlists, vídeos, sites).
     Links,
+    /// Notas escritas na própria ilha.
+    Notes,
     Clips,
     Shelf,
     Controls,
@@ -255,6 +257,10 @@ impl Default for Tab {
 pub const TAB_H: f32 = 36.0;
 /// Altura de cada linha das listas (avisos, copiados, prateleira, saídas de som).
 pub const LIST_ROW: f32 = 40.0;
+/// Altura da caixa de texto da aba de notas.
+pub const NOTE_BOX: f32 = 104.0;
+/// Quantas outras notas aparecem embaixo da caixa.
+pub const NOTE_ROWS: usize = 3;
 /// Quantas linhas as listas mostram.
 pub const LIST_MAX: usize = 7;
 
@@ -263,6 +269,10 @@ pub struct Island {
     pub tab: Tab,
     /// Quantas linhas a aba de lista atual tem (decide a altura).
     pub tab_rows: usize,
+    /// Posição (DIP, a partir da esquerda da ilha) do tracinho da aba: desliza até a aba nova.
+    pub tab_ind: Spring,
+    /// Fica aberta mesmo sem o mouse em cima (escrevendo uma nota).
+    pub hold: bool,
     pub w: Spring,
     pub h: Spring,
     pub fade: Spring,
@@ -372,6 +382,7 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
             let (w, h) = match c.view {
                 Tab::Links | Tab::Clips | Tab::Shelf | Tab::Audio => (440.0, 16.0 + c.tab_rows.clamp(1, LIST_MAX) as f32 * LIST_ROW),
                 Tab::Controls => (440.0, 132.0),
+                Tab::Notes => (440.0, NOTE_BOX + 12.0 + c.tab_rows.clamp(1, NOTE_ROWS + 1) as f32 * LIST_ROW),
                 _ => {
                     let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };
                     let (w, h) = if c.view == Tab::Music && c.lyrics {
@@ -395,9 +406,11 @@ impl Island {
         Self {
             tab: Tab::Auto,
             tab_rows: 0,
-            w: Spring::new(w, 0.42, 0.78).with_epsilon(0.05),
-            h: Spring::new(h, 0.42, 0.82).with_epsilon(0.05),
-            fade: Spring::new(1.0, 0.22, 1.0).with_epsilon(0.002),
+            tab_ind: Spring::new(0.0, 0.28, 0.9).with_epsilon(0.05),
+            hold: false,
+            w: Spring::new(w, 0.40, 0.84).with_epsilon(0.05),
+            h: Spring::new(h, 0.40, 0.88).with_epsilon(0.05),
+            fade: Spring::new(1.0, 0.26, 1.0).with_epsilon(0.002),
             kind: Kind::Idle,
             hovered: false,
             hover_since: None,
@@ -816,7 +829,7 @@ impl Island {
     }
 
     fn wanted_kind(&self, now: Instant) -> Kind {
-        if self.pinned {
+        if self.pinned || self.hold {
             return Kind::Expanded;
         }
         let hover_open = !self.open_on_click_only && self.hover_since.is_some_and(|s| now.duration_since(s) >= HOVER_DELAY);
@@ -882,10 +895,25 @@ impl Island {
         self.w.step(dt);
         self.h.step(dt);
         self.fade.step(dt);
+        self.tab_ind.step(dt);
+    }
+
+    /// Troca de aba: o conteúdo novo entra esmaecendo (o tamanho anda sozinho pela mola).
+    pub fn set_tab(&mut self, t: Tab) {
+        if self.tab == t {
+            return;
+        }
+        let before = self.view();
+        self.tab = t;
+        if self.view() != before {
+            self.fade.value = self.fade.value.min(0.15);
+            self.fade.velocity = 0.0;
+            self.fade.target = 1.0;
+        }
     }
 
     pub fn is_animating(&self) -> bool {
-        !(self.w.is_settled() && self.h.is_settled() && self.fade.is_settled()) || self.appearing(Instant::now())
+        !(self.w.is_settled() && self.h.is_settled() && self.fade.is_settled() && self.tab_ind.is_settled()) || self.appearing(Instant::now())
     }
 
     /// Forma da ilha em pixels, dentro da janela de largura `win_w` px.

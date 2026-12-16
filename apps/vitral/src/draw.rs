@@ -9,7 +9,7 @@ use vitral_media::MediaInfo;
 use vitral_glass::ShapeRect;
 
 use crate::activity::TaskKind;
-use crate::island::{ActKey, CHIP_W, Island, Kind, LIST_MAX, LIST_ROW, MAX_ROWS, Popup, ROW_H, TAB_H, Tab};
+use crate::island::{ActKey, CHIP_W, Island, Kind, LIST_MAX, LIST_ROW, MAX_ROWS, NOTE_BOX, Popup, ROW_H, TAB_H, Tab};
 use crate::text::{self, Fonts, glyph};
 
 pub struct Ctx<'a> {
@@ -120,6 +120,7 @@ fn tab_glyph(b: TabBtn) -> &'static str {
         TabBtn::Tab(Tab::Music | Tab::Auto) => glyph::MUSIC,
         TabBtn::Tab(Tab::Home) => "\u{E80F}",
         TabBtn::Tab(Tab::Links) => "\u{E774}",
+        TabBtn::Tab(Tab::Notes) => "\u{E70B}",
         TabBtn::Tab(Tab::Clips) => "\u{E77F}",
         TabBtn::Tab(Tab::Shelf) => "\u{E8B7}",
         TabBtn::Tab(Tab::Controls) => "\u{E9E9}",
@@ -134,6 +135,7 @@ pub fn tab_name(b: TabBtn) -> &'static str {
         TabBtn::Tab(Tab::Music | Tab::Auto) => "Música",
         TabBtn::Tab(Tab::Home) => "Início",
         TabBtn::Tab(Tab::Links) => "Links",
+        TabBtn::Tab(Tab::Notes) => "Notas",
         TabBtn::Tab(Tab::Clips) => "Copiados",
         TabBtn::Tab(Tab::Shelf) => "Prateleira",
         TabBtn::Tab(Tab::Controls) => "Controles",
@@ -149,7 +151,7 @@ pub fn tab_bar(island: &Island, shape: ShapeRect, scale: f32) -> Vec<(TabBtn, D2
     if island.has_media {
         tabs.push(TabBtn::Tab(Tab::Music));
     }
-    for t in [Tab::Home, Tab::Links, Tab::Clips, Tab::Shelf, Tab::Controls, Tab::Audio] {
+    for t in [Tab::Home, Tab::Links, Tab::Notes, Tab::Clips, Tab::Shelf, Tab::Controls, Tab::Audio] {
         tabs.push(TabBtn::Tab(t));
     }
     let (bw, gap, sep) = (s(30.0), s(4.0), s(17.0));
@@ -167,6 +169,20 @@ pub fn tab_bar(island: &Island, shape: ShapeRect, scale: f32) -> Vec<(TabBtn, D2
         .collect();
     out.push((TabBtn::Settings, rect(x - gap + sep, y, bw, s(26.0))));
     out
+}
+
+/// Aba de notas: caixa de texto (px) e a área da lista embaixo dela.
+pub fn notes_layout(body: ShapeRect, scale: f32) -> (D2D_RECT_F, ShapeRect) {
+    let s = |v: f32| v * scale;
+    let bx = rect(body.x + s(12.0), body.y + s(4.0), body.w - s(24.0), s(NOTE_BOX));
+    let top = bx.bottom + s(4.0);
+    (bx, ShapeRect { y: top, h: (body.y + body.h - top).max(0.0), ..body })
+}
+
+/// Centro (DIP, a partir da esquerda da ilha) do botão da aba mostrada: alvo do tracinho.
+pub fn tab_center(island: &Island, shape: ShapeRect, scale: f32) -> Option<f32> {
+    let view = island.view();
+    tab_bar(island, shape, scale).into_iter().find(|(b, _)| *b == TabBtn::Tab(view)).map(|(_, r)| ((r.left + r.right) * 0.5 - shape.x) / scale)
 }
 
 /// Parte da ilha aberta abaixo da fileira de abas.
@@ -212,10 +228,20 @@ fn draw_tab_bar(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect, accent: [
         }
         c.white(if on { 0.98 } else { 0.55 });
         text::draw(c.d2d, &c.fonts.icon, c.brush, tab_glyph(*b), *r);
-        if on {
+        if on && island.tab_ind.value <= 0.0 {
             c.color(accent[0], accent[1], accent[2], 0.95);
             let cx = (r.left + r.right) * 0.5;
             c.fill_round(rect(cx - c.s(6.0), r.bottom + c.s(1.5), c.s(12.0), c.s(2.5)), c.s(1.25));
+        }
+    }
+    // Tracinho que desliza até a aba escolhida (alonga um pouco enquanto anda).
+    if island.tab_ind.value > 0.0 {
+        if let Some((_, r)) = bar.first() {
+            let cx = shape.x + island.tab_ind.value * c.scale;
+            let stretch = (island.tab_ind.velocity.abs() * 0.02).min(10.0);
+            let w = c.s(12.0 + stretch);
+            c.color(accent[0], accent[1], accent[2], 0.95);
+            c.fill_round(rect(cx - w * 0.5, r.bottom + c.s(1.5), w, c.s(2.5)), c.s(1.25));
         }
     }
 }
@@ -1150,6 +1176,10 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
                     activity_list(c, island, media, e, body);
                 }
                 (Tab::Links, _) => draw_list(c, e, body, "", accent),
+                (Tab::Notes, _) => {
+                    let (_, below) = notes_layout(body, c.scale);
+                    draw_list(c, e, below, "Ligue a Produtividade nas Configurações para usar as notas", accent);
+                }
                 (Tab::Clips, _) => draw_list(c, e, body, "Nada copiado ainda", accent),
                 (Tab::Shelf, _) => draw_list(c, e, body, "Arraste arquivos para a ilha para guardá-los aqui", accent),
                 (Tab::Audio, _) => draw_list(c, e, body, "Nenhuma saída de som encontrada", accent),

@@ -148,7 +148,8 @@ float4 PSComposite(VSOut i) : SV_Target {
     float bevel = max(min(edgeWidth, min(shape.z, shape.w) * 0.5), 1.0);
     float depth = saturate(-d / bevel);
     float edge = 1.0 - depth;
-    float edgeMask = edge * edge * edge;
+    // Lente arredondada: a curva sobe suave (sem "degrau" onde a refração começa).
+    float edgeMask = edge * edge * (3.0 - 2.0 * edge) * edge;
     float bend = refraction * edgeMask;
 
     float3 col;
@@ -176,10 +177,18 @@ float4 PSComposite(VSOut i) : SV_Target {
     float s2 = pow(lightFacing2, light2.w) * light2.z;
     col += (light1Color.rgb * s1 + light2Color.rgb * s2) * edgeMask;
 
+    // Volume: brilho macio no terço de cima e leve sombra na borda de baixo (vidro grosso).
+    float ty = saturate((px.y - shape.y) / max(shape.w, 1.0));
+    col += (1.0 - smoothstep(0.0, 0.42, ty)) * 0.035 * (1.0 - edgeMask);
+    col *= 1.0 - 0.10 * edgeMask * saturate(n.y);
+
     // Filete de luz fino na borda.
     float rimLine = exp(-pow((d + 0.9 * scale) / (0.8 * scale), 2.0));
     float rimLight = 0.35 + 0.65 * max(lightFacing1, lightFacing2);
     col += rimLine * rimIntensity * rimLight;
+    // Contorno escuro bem fino por fora do filete: a forma se destaca até sobre fundos claros.
+    float outline = exp(-pow((d + 0.25 * scale) / (0.45 * scale), 2.0));
+    col *= 1.0 - outline * 0.10;
 
     // Reflexo que acompanha o cursor.
     if (cursorPx.x > -9000.0) {

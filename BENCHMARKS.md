@@ -457,3 +457,12 @@ animação de abrir). O fundo colorido usa a capa reduzida a 12×12 pixels (576 
 barra ondulada e o fundo só andam quando a ilha já redesenha (barrinhas do som ou 1 vez por segundo).
 As listas (avisos, copiados, prateleira, saídas de som) só são montadas com a ilha aberta.
 CSV: `medicoes/vitral-2026-12-15_19-30-18.csv`.
+
+## 2026-12-15 — Vidro mais refinado, transições suaves e notas na ilha
+
+Build release novo, uso normal. 2 minutos: **22,6 MB de RAM privada média** e **0,035% de CPU média**.
+O shader do vidro ganhou curva de lente suave, brilho no topo, sombra na borda de baixo e contorno fino,
+tudo no mesmo passe (sem textura nem passe a mais). As molas da ilha ficaram um pouco mais amortecidas,
+o conteúdo esmaece ao trocar de aba e o tracinho da aba desliza; nada disso roda parado.
+A aba Notas usa a caixa de texto já existente e as notas da produtividade (sem memória nova relevante).
+CSV: `medicoes/vitral-2026-12-15_22-21-35.csv`.

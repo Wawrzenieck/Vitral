@@ -295,6 +295,10 @@ pub struct App {
     toast_last: Option<(String, Instant)>,
     /// Atalhos de links da ilha (None = ainda não lidos de `links.txt`).
     links: Option<Vec<String>>,
+    /// Aba de notas: caixa de texto, nota sendo editada (None = nova) e se está digitando.
+    note_edit: Option<crate::textedit::TextEdit>,
+    note_id: Option<u64>,
+    note_focus: bool,
     /// Link copiado (lido no máximo a cada 1,5 s: não abre a área de transferência a cada quadro).
     copied_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// Saídas de som (lidas ao abrir a aba de som).
@@ -593,6 +597,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             toast_read_at: None,
             toast_last: None,
             links: None,
+            note_edit: None,
+            note_id: None,
+            note_focus: false,
             copied_cache: std::cell::RefCell::new(None),
             audio_outs: Vec::new(),
             list_flash: None,
@@ -1217,6 +1224,9 @@ impl App {
 
     /// Liga o relógio de 1 s só enquanto a ilha aberta mostra a hora.
     fn on_kind_maybe_changed(&mut self) {
+        if self.island.kind != Kind::Expanded && self.note_edit.is_some() {
+            self.finish_note();
+        }
         log::debug!("ilha: {:?} alvo {}x{}", self.island.kind, self.island.w.target, self.island.h.target);
         unsafe {
             if self.island.kind == Kind::Expanded {
@@ -1298,6 +1308,20 @@ impl App {
         };
         let now = Instant::now();
         let levels = self.bars_live().then_some(self.levels);
+        // Tracinho das abas: vai deslizando até a aba mostrada.
+        match (self.island.kind == Kind::Expanded && !self.island.agents_panel).then(|| draw::tab_center(&self.island, visible, self.scale)).flatten() {
+            Some(cx) => {
+                if self.island.tab_ind.value <= 0.0 || crate::appearance::reduced_motion() {
+                    self.island.tab_ind.value = cx;
+                    self.island.tab_ind.velocity = 0.0;
+                }
+                self.island.tab_ind.target = cx;
+            }
+            None => {
+                self.island.tab_ind.value = 0.0;
+                self.island.tab_ind.target = 0.0;
+            }
+        }
         let vol_now = if self.island.kind == Kind::Expanded { self.volume.as_ref().and_then(|v| v.get()) } else { None };
         let list = if self.island.kind == Kind::Expanded { self.tab_list() } else { Vec::new() };
         if self.island.tab_rows != list.len() {
@@ -1387,6 +1411,15 @@ impl App {
                 inner.y += (1.0 - ctx.alpha) * 5.0 * self.scale;
             }
             draw::content(&ctx, &self.island, view.as_ref(), &extra, inner);
+            if self.island.kind == Kind::Expanded && !self.island.agents_panel && self.island.view() == crate::island::Tab::Notes && self.prod.is_some() {
+                if let Some(ed) = self.note_edit.as_mut() {
+                    let (bx, _) = draw::notes_layout(draw::body(inner, self.scale), self.scale);
+                    let s = self.scale;
+                    let dip = draw::rect(bx.left / s, bx.top / s, (bx.right - bx.left) / s, (bx.bottom - bx.top) / s);
+                    let hover = self.cursor.is_some_and(|(x, y)| draw::hit(&bx, x, y));
+                    ed.draw(&ctx, &g.gpu.dwrite, &g.fonts.body, dip, self.note_focus, hover);
+                }
+            }
             d2d.PopAxisAlignedClip();
             let end = d2d.EndDraw(None, None);
             d2d.SetTarget(None);
@@ -3280,6 +3313,22 @@ impl App {
         let item = |i: usize, g: &'static str, title: String, sub: String, on: bool| draw::ListItem { glyph: g, title, sub, on: on || flash == Some(i), close: false };
         let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect::<String>();
         match self.island.view() {
+            Tab::Notes => {
+                let Some(p) = &self.prod else { return Vec::new() };
+                let mut v = vec![draw::ListItem {
+                    glyph: glyph::ADD,
+                    title: vitral_core::i18n::tr("Nova nota").into_owned(),
+                    sub: String::new(),
+                    on: false,
+                    close: false,
+                }];
+                for n in p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).take(crate::island::NOTE_ROWS) {
+                    let first = n.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                    let rest: String = n.text.lines().skip_while(|l| l.trim() != first).skip(1).collect::<Vec<_>>().join(" ");
+                    v.push(draw::ListItem { glyph: "\u{E70B}", title: one_line(first), sub: one_line(&rest), on: false, close: true });
+                }
+                v
+            }
             Tab::Links => {
                 let copied = self.copied_link();
                 let mut v = vec![draw::ListItem {
@@ -3333,8 +3382,14 @@ impl App {
                     draw::TabBtn::Settings => self.open_preferences(),
                     draw::TabBtn::Tab(t) => {
                         log::info!("ilha: aba {}", draw::tab_name(b));
-                        self.island.tab = t;
+                        if self.island.view() == Tab::Notes && t != Tab::Notes {
+                            self.finish_note();
+                        }
+                        self.island.set_tab(t);
                         self.list_flash = None;
+                        if t == Tab::Notes {
+                            self.open_notes();
+                        }
                         if t == Tab::Links && self.links.is_none() {
                             self.links = Some(load_links());
                         }
@@ -3352,6 +3407,7 @@ impl App {
         let view = self.island.view();
         match view {
             Tab::Controls => self.drag_controls(x, y, true),
+            Tab::Notes => self.click_notes(x, y, body),
             Tab::Links | Tab::Clips | Tab::Shelf | Tab::Audio => {
                 let n = self.tab_list().len();
                 let rows = draw::list_rows(body, self.scale, n);
@@ -3409,6 +3465,128 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// Abre a aba de notas com a nota mais recente na caixa.
+    fn open_notes(&mut self) {
+        let ed = self.note_edit.get_or_insert_with(|| crate::textedit::TextEdit::new("Escreva uma nota…", true));
+        match self.prod.as_ref().and_then(|p| p.store.notes.first()) {
+            Some(n) if self.note_id.is_none() || self.note_id == Some(n.id) => {
+                ed.set(&n.text);
+                self.note_id = Some(n.id);
+            }
+            Some(_) => {}
+            None => {
+                ed.set("");
+                self.note_id = None;
+            }
+        }
+    }
+
+    /// Guarda o que está na caixa na nota atual (cria a nota no primeiro caractere).
+    fn commit_note(&mut self) {
+        let (Some(ed), Some(p)) = (&self.note_edit, &mut self.prod) else { return };
+        let text = ed.text.clone();
+        match self.note_id {
+            Some(id) => {
+                if let Some(n) = p.store.notes.iter_mut().find(|n| n.id == id) {
+                    if n.text != text {
+                        n.text = text;
+                        p.dirty_store = true;
+                    }
+                } else if !text.trim().is_empty() {
+                    self.note_id = Some(p.store.add_note(&text));
+                    p.dirty_store = true;
+                }
+            }
+            None if !text.trim().is_empty() => {
+                self.note_id = Some(p.store.add_note(&text));
+                p.dirty_store = true;
+            }
+            None => {}
+        }
+    }
+
+    /// Para de digitar: salva, apaga nota que ficou vazia e solta a ilha.
+    fn finish_note(&mut self) {
+        if self.note_edit.is_none() {
+            return;
+        }
+        self.commit_note();
+        if let (Some(id), Some(p)) = (self.note_id, &mut self.prod) {
+            if p.store.notes.iter().any(|n| n.id == id && n.text.trim().is_empty()) {
+                p.store.notes.retain(|n| n.id != id);
+                p.dirty_store = true;
+                self.note_id = None;
+            }
+        }
+        if let Some(p) = &mut self.prod {
+            p.save_store();
+        }
+        self.note_focus = false;
+        self.island.hold = false;
+        self.dirty = true;
+    }
+
+    /// Clique na aba de notas: caixa (começa a digitar), "Nova nota", outra nota ou o "x".
+    fn click_notes(&mut self, x: f32, y: f32, body: vitral_glass::ShapeRect) -> bool {
+        if self.prod.is_none() {
+            return false;
+        }
+        let (bx, below) = draw::notes_layout(body, self.scale);
+        if draw::hit(&bx, x, y) {
+            if let (Some(ed), Some(g)) = (self.note_edit.as_mut(), &self.gfx) {
+                let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+                ed.click(x, y, shift, &g.gpu.dwrite, &g.fonts.body, self.scale);
+            }
+            if !self.note_focus {
+                self.note_focus = true;
+                self.island.hold = true;
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd);
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
+                }
+            }
+            self.dirty = true;
+            return true;
+        }
+        let n = self.tab_list().len();
+        let rows = draw::list_rows(below, self.scale, n);
+        let Some(i) = rows.iter().position(|r| draw::hit(r, x, y)) else { return false };
+        self.commit_note();
+        let others: Vec<u64> = self.prod.as_ref().map(|p| p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).take(crate::island::NOTE_ROWS).map(|n| n.id).collect()).unwrap_or_default();
+        if i == 0 {
+            // Nova nota: caixa vazia, já pronta para digitar.
+            self.finish_note();
+            self.note_id = None;
+            if let Some(ed) = &mut self.note_edit {
+                ed.set("");
+            }
+            self.note_focus = true;
+            self.island.hold = true;
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
+            }
+        } else if let Some(&id) = others.get(i - 1) {
+            if draw::hit(&draw::list_close(&rows[i], self.scale), x, y) {
+                if let Some(p) = &mut self.prod {
+                    p.store.notes.retain(|n| n.id != id);
+                    p.dirty_store = true;
+                    p.save_store();
+                }
+                log::info!("ilha: nota apagada");
+            } else {
+                self.finish_note();
+                let text = self.prod.as_ref().and_then(|p| p.store.notes.iter().find(|n| n.id == id)).map(|n| n.text.clone()).unwrap_or_default();
+                if let Some(ed) = &mut self.note_edit {
+                    ed.set(&text);
+                }
+                self.note_id = Some(id);
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// Volume e brilho na aba de controles (clique ou arrastar).
@@ -5617,6 +5795,40 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            // Digitando uma nota na ilha.
+            WM_KEYDOWN if a.note_focus => {
+                let vk = wp.0 as u16;
+                if vk == 0x1B {
+                    a.finish_note();
+                    return LRESULT(0);
+                }
+                if let Some(ed) = &mut a.note_edit {
+                    if ed.key(vk, hwnd) == crate::textedit::KeyResult::Changed {
+                        a.commit_note();
+                    }
+                }
+                a.dirty = true;
+                LRESULT(0)
+            }
+            WM_CHAR if a.note_focus => {
+                let mut changed = false;
+                if let Some(ch) = char::from_u32(wp.0 as u32) {
+                    if ch == '\r' {
+                        // O Enter já virou nova linha no WM_KEYDOWN.
+                    } else if let Some(ed) = &mut a.note_edit {
+                        changed = ed.char(ch);
+                    }
+                }
+                if changed {
+                    a.commit_note();
+                }
+                a.dirty = true;
+                LRESULT(0)
+            }
+            WM_ACTIVATE if (wp.0 & 0xffff) as u32 == WA_INACTIVE && a.note_focus => {
+                a.finish_note();
+                LRESULT(0)
+            }
             0x0233 /* WM_DROPFILES */ => {
                 // Arquivos soltos na ilha: roda de conversão (com "Guardar" na prateleira, se a busca
                 // estiver ligada); com o conversor desligado, vão direto para a prateleira.
