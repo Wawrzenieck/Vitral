@@ -33,6 +33,16 @@ impl Ctx<'_> {
             self.color(1.0, 1.0, 1.0, a);
         }
     }
+    /// Texto sobre um fundo da cor de destaque: branco, ou quase preto se o destaque for claro
+    /// (amarelo, verde-limão...). Não depende do modo claro/escuro.
+    pub fn on_accent(&self, a: f32) {
+        let (r, g, b) = crate::appearance::accent();
+        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.62 {
+            self.color(0.07, 0.08, 0.10, a);
+        } else {
+            self.color(1.0, 1.0, 1.0, a);
+        }
+    }
     /// Cor de destaque do tema.
     pub fn accent(&self, a: f32) {
         let (r, g, b) = crate::appearance::accent();

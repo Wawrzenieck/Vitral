@@ -1364,7 +1364,12 @@ impl TopBar {
                     if i == cur {
                         c.white(0.85);
                         c.fill_round(sr(c, r), c.s(5.0));
-                        c.color(0.05, 0.05, 0.07, 1.0);
+                        // Texto no tom oposto ao da pílula (que segue o tema).
+                        if crate::appearance::light() {
+                            c.color(1.0, 1.0, 1.0, 1.0);
+                        } else {
+                            c.color(0.05, 0.05, 0.07, 1.0);
+                        }
                     } else {
                         hl(c, r, id);
                         c.white(0.7);
@@ -3323,13 +3328,14 @@ fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &
         _ => c.white(if hover { 0.17 } else { 0.1 }),
     }
     c.fill_round(sr(c, r), c.s(12.0));
-    c.white(if on.is_some() { 0.98 } else { 0.4 });
+    let ink = |a: f32| if on == Some(true) { c.on_accent(a) } else { c.white(a) };
+    ink(if on.is_some() { 0.98 } else { 0.4 });
     text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, sr(c, rect(r.left + 10.0, r.top + 8.0, 26.0, 26.0)));
     unsafe {
         let t: Vec<u16> = title.encode_utf16().collect();
         c.d2d.DrawText(&t, &c.fonts.title, &sr(c, rect(r.left + 12.0, r.top + 34.0, r.right - r.left - 20.0, 20.0)), c.brush, windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
     }
-    c.white(0.75);
+    ink(0.75);
     text::draw(c.d2d, &c.fonts.small, c.brush, sub, sr(c, rect(r.left + 12.0, r.top + 52.0, r.right - r.left - 20.0, 16.0)));
 }
 
@@ -3971,7 +3977,11 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
             c.white(0.1);
             c.fill_round(sr(c, rect(cx - 14.0, r.top + 1.0, 28.0, 28.0)), c.s(14.0));
         }
-        c.white(if dn == today { 1.0 } else if col == 0 { 0.55 } else { 0.88 });
+        if dn == today {
+            c.on_accent(1.0);
+        } else {
+            c.white(if col == 0 { 0.55 } else { 0.88 });
+        }
         text::draw(c.d2d, &c.fonts.body_center, c.brush, &d.to_string(), sr(c, rect(r.left, r.top - 2.0, cw, 30.0)));
         if busy.contains(&dn) {
             if dn == today {

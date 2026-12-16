@@ -29,12 +29,18 @@ pub const CMD_CANCEL: usize = 8;
 pub const CMD_CLOSE: usize = 9;
 /// Caps Lock ou Num Lock foi apertado (a janela principal lê o estado novo).
 pub const CMD_LOCK: usize = 10;
+/// Alt apertado sozinho, solto, e outra tecla junto com o Alt (para mostrar os números do dock).
+pub const CMD_ALT_DOWN: usize = 11;
+pub const CMD_ALT_UP: usize = 12;
+pub const CMD_ALT_OTHER: usize = 13;
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static BEAT: AtomicU64 = AtomicU64::new(0);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+static ALT_HELD: AtomicBool = AtomicBool::new(false);
+static ALT_OTHER: AtomicBool = AtomicBool::new(false);
 
 /// Tecla sem uso, mandada depois de engolir o Tab: assim o programa da frente não acha que o
 /// Alt foi apertado sozinho (o que abriria o menu dele).
@@ -125,6 +131,17 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         if k.dwExtraInfo == MARK {
             return CallNextHookEx(None, code, wp, lp);
+        }
+        // Alt sozinho segurado: o dock mostra os números (Alt+1 a Alt+9). Só avisa nas mudanças.
+        if matches!(vk, VK_LMENU | VK_RMENU | VK_MENU) {
+            if down && !ALT_HELD.swap(true, Ordering::Relaxed) {
+                ALT_OTHER.store(false, Ordering::Relaxed);
+                post(CMD_ALT_DOWN);
+            } else if !down && ALT_HELD.swap(false, Ordering::Relaxed) {
+                post(CMD_ALT_UP);
+            }
+        } else if down && ALT_HELD.load(Ordering::Relaxed) && !(0x31..=0x39).contains(&k.vkCode) && !ALT_OTHER.swap(true, Ordering::Relaxed) {
+            post(CMD_ALT_OTHER);
         }
         if !down && (vk == VK_CAPITAL || vk == VK_NUMLOCK) {
             post(CMD_LOCK);

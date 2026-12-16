@@ -501,3 +501,9 @@ CSV: `medicoes/vitral-2026-12-16_00-50-20.csv`.
 Build release, uso normal. 2 minutos: **22,6 MB de RAM privada média** e **0,006% de CPU média**.
 Os atalhos são do próprio Windows (RegisterHotKey, sem gancho novo); as miniaturas só animam por 160 ms ao abrir.
 CSV: `medicoes/vitral-2026-12-16_00-59-03.csv`.
+
+## 2026-12-16 — Números ao segurar Alt, recentes, separadores, mais usados, busca nas notas e tema claro
+
+Build release, uso normal. 2 minutos: **23,4 MB de RAM privada média** e **0,008% de CPU média** (pico 0,32%).
+Os arquivos recentes só são lidos ao abrir o menu do app; os números do dock só desenham com o Alt segurado.
+CSV: `medicoes/vitral-2026-12-16_01-22-55.csv`.

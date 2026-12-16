@@ -834,6 +834,69 @@ pub fn apps_folder_path(id: &str) -> Option<std::path::PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// Arquivos abertos por último com este app: a mesma lista que o Windows mostra no menu do app
+/// na barra de tarefas. Devolve (nome, caminho). O Windows identifica o app pelo ID dele; para
+/// programas sem ID próprio, pelo caminho do .exe escrito a partir da pasta conhecida
+/// ("{GUID}\pasta\app.exe").
+pub fn recent_docs(app: &AppRef, max: u32) -> Vec<(String, String)> {
+    use windows::Win32::System::Com::CLSIDFromString;
+    use windows::Win32::UI::Shell::Common::IObjectArray;
+    use windows::Win32::UI::Shell::{
+        ADLT_RECENT, ApplicationDocumentLists, IApplicationDocumentLists, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    };
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(a) = &app.aumid {
+        ids.push(a.clone());
+    }
+    if let Some(exe) = app.exe.as_deref().filter(|e| !e.is_empty()) {
+        let low = exe.to_lowercase();
+        // Arquivos de Programas (64 e 32 bits), System32, Windows e AppData\Local.
+        for g in ["{6D809377-6AF0-444B-8957-A3773F02200E}", "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}", "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}", "{F38BF404-1D43-42F2-9305-67DE0B28FC23}", "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"] {
+            let base = unsafe {
+                CLSIDFromString(&HSTRING::from(g)).ok().and_then(|guid| SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None).ok()).and_then(|p| {
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                })
+            };
+            if let Some(b) = base.filter(|b| low.starts_with(&format!("{}\\", b.to_lowercase()))) {
+                ids.push(format!("{g}{}", &exe[b.len()..]));
+                break;
+            }
+        }
+        ids.push(exe.to_string());
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        unsafe {
+            let Ok(list) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { break };
+            if list.SetAppID(&HSTRING::from(id.as_str())).is_err() {
+                continue;
+            }
+            let Ok(arr) = list.GetList::<IObjectArray>(ADLT_RECENT, max) else { continue };
+            for i in 0..arr.GetCount().unwrap_or(0) {
+                let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
+                let get = |k| {
+                    item.GetDisplayName(k).ok().and_then(|p| {
+                        let s = p.to_string().ok();
+                        CoTaskMemFree(Some(p.0 as *const _));
+                        s
+                    })
+                };
+                if let (Some(path), Some(name)) = (get(SIGDN_FILESYSPATH), get(SIGDN_NORMALDISPLAY)) {
+                    if std::path::Path::new(&path).exists() {
+                        out.push((name, path));
+                    }
+                }
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
 /// Mostra o arquivo do app no Explorador (selecionado).
 pub fn show_in_folder(target: &str) {
     if target.is_empty() || target.to_ascii_lowercase().starts_with("shell:") {

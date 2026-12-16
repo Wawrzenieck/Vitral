@@ -196,6 +196,21 @@ fn is_all_apps(it: &Item) -> bool {
     it.app.launch == ALL_APPS
 }
 
+/// Separador que o usuário põe entre os apps (guardado junto com os fixados).
+pub const SEPARATOR: &str = "vitral:separador";
+
+fn is_sep(it: &Item) -> bool {
+    it.app.launch == SEPARATOR
+}
+
+fn sep_item(icon: f32) -> Item {
+    let app = AppRef { launch: SEPARATOR.into(), name: String::new(), exe: None, aumid: None };
+    let mut it = Item::new(app, true, icon, false);
+    it.appear.target = 1.0;
+    it.icon_tried = true;
+    it
+}
+
 fn all_apps_item(icon: f32) -> Item {
     let app = AppRef { launch: ALL_APPS.into(), name: "Todos os apps".into(), exe: None, aumid: None };
     let mut it = Item::new(app, true, icon, false);
@@ -325,6 +340,8 @@ pub struct Dock {
     label_since: Option<(usize, Instant)>,
     /// Alt+1 a Alt+9 ligados (o nome do app mostra o atalho dele).
     pub alt_keys: bool,
+    /// Alt segurado: cada app mostra o número do atalho dele.
+    numbers: bool,
     pub bg_dirty: bool,
     last_bg: Instant,
     last_frame: Instant,
@@ -503,6 +520,7 @@ impl Dock {
                 wheel_cycle: None,
                 label_since: None,
                 alt_keys: false,
+                numbers: false,
                 bg_dirty: true,
                 last_bg: Instant::now() - Duration::from_secs(1),
                 last_frame: Instant::now(),
@@ -546,6 +564,10 @@ impl Dock {
                     if !d.items.iter().any(is_all_apps) {
                         d.items.push(all_apps_item(icon));
                     }
+                    continue;
+                }
+                if p == SEPARATOR {
+                    d.items.push(sep_item(icon));
                     continue;
                 }
                 let a = AppRef::from_launch(p);
@@ -1311,7 +1333,7 @@ impl Dock {
             }
         };
         let grace = self.left_at.is_some_and(|t| t.elapsed() < HIDE_GRACE);
-        let show = self.hovered() || grace || self.dragging.is_some() || self.preview.is_some();
+        let show = self.hovered() || grace || self.dragging.is_some() || self.preview.is_some() || self.numbers;
         self.hide.target = if want_hidden && !show { 1.0 } else { 0.0 };
     }
 
@@ -1687,6 +1709,7 @@ impl Dock {
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
         let hover_num = hover.and_then(|i| self.number_of(i)).filter(|n| self.alt_keys && *n < 9);
+        let nums: Vec<Option<usize>> = if self.numbers { (0..self.items.len()).map(|i| self.number_of(i).filter(|n| *n < 9)).collect() } else { Vec::new() };
         match (hover, self.label_since) {
             (Some(i), Some((j, _))) if i == j => {}
             // Passando de um app para o vizinho, a etiqueta não pisca: só troca o nome.
@@ -1839,6 +1862,14 @@ impl Dock {
                 let cy = bottom - size * 0.5;
                 let r = map.px(x - sz * 0.5, cy - sz * 0.5, sz, sz);
                 let alpha = it.appear.value.clamp(0.0, 1.0) * if dragged { 0.85 } else { 1.0 } * fade;
+                // Separador do usuário: uma linha fina no meio do espaço (mais forte sob o mouse).
+                if is_sep(it) {
+                    let lit = hover == Some(i) || dragged;
+                    ctx.white(if lit { 0.45 } else { 0.24 } * alpha);
+                    let h = sz * 0.62;
+                    ctx.fill_round(map.px(x - 0.75, cy - h * 0.5, 1.5, h), 0.75 * s);
+                    continue;
+                }
                 // Onda de "abrindo": dois anéis que crescem e somem a partir do ícone.
                 if let (Some(t0), false) = (it.ripple, mini) {
                     let (ex, ey) = map.pt_px(x, cy);
@@ -1925,6 +1956,17 @@ impl Dock {
                         text::draw(d2d, if mini { &g.fonts.small } else { &g.fonts.title }, &g.brush, &letter, r);
                     }
                 }
+                // Alt segurado: o número do atalho numa plaquinha no canto de cima do ícone.
+                if let Some(Some(n)) = nums.get(i) {
+                    let d = (sz * 0.42).clamp(16.0, 24.0) * s;
+                    let (bx, by) = (r.left - d * 0.2, r.top - d * 0.2);
+                    ctx.color(0.0, 0.0, 0.0, 0.3 * fade);
+                    ctx.fill_round(rect(bx - s, by, d + 2.0 * s, d + 2.0 * s), d * 0.32 + s);
+                    ctx.color(0.08, 0.09, 0.11, 0.92 * fade);
+                    ctx.fill_round(rect(bx, by, d, d), d * 0.32);
+                    ctx.color(1.0, 1.0, 1.0, fade);
+                    text::draw(d2d, &g.fonts.button, &g.brush, &(n + 1).to_string(), rect(bx, by, d, d));
+                }
                 // Não lidas: bolinha vermelha com o número no canto do ícone.
                 if it.badge > 0 && !dragged {
                     let label = if it.badge > 99 { "99+".to_string() } else { it.badge.to_string() };
@@ -1969,7 +2011,7 @@ impl Dock {
             }
             // Nome do app sob o mouse (embaixo no mini dock), com a largura real do texto.
             if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
-                if let (Some(it), Some((cx, size))) = (self.items.get(i), pos.get(i)) {
+                if let (Some(it), Some((cx, size))) = (self.items.get(i).filter(|it| !is_sep(it)), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
                     // Mostra o atalho do app (Alt+1 a Alt+9).
                     let label = match hover_num {
@@ -2152,10 +2194,19 @@ impl Dock {
     /// Posição do app para Alt+1 a Alt+9 (sem o botão de todos os apps e quem está saindo).
     fn number_of(&self, i: usize) -> Option<usize> {
         let it = self.items.get(i)?;
-        if is_all_apps(it) || it.appear.target <= 0.0 {
+        if is_all_apps(it) || is_sep(it) || it.appear.target <= 0.0 {
             return None;
         }
-        Some(self.items[..i].iter().filter(|x| !is_all_apps(x) && x.appear.target > 0.0).count())
+        Some(self.items[..i].iter().filter(|x| !is_all_apps(x) && !is_sep(x) && x.appear.target > 0.0).count())
+    }
+
+    /// Mostra ou esconde os números dos apps (Alt segurado). Com o dock oculto, ele aparece.
+    pub fn set_numbers(&mut self, on: bool) {
+        let on = on && self.alt_keys;
+        if on != self.numbers {
+            self.numbers = on;
+            self.dirty = true;
+        }
     }
 
     /// Alt+número: o mesmo que clicar no n-ésimo app (abre, traz para a frente ou alterna as janelas).
@@ -2177,6 +2228,9 @@ impl Dock {
 
     fn click(&mut self, i: usize) {
         let Some(it) = self.items.get(i) else { return };
+        if is_sep(it) {
+            return;
+        }
         if it.windows.is_empty() && apps::is_folder(&it.app.launch) {
             self.stack(i);
             return;
@@ -2634,6 +2688,13 @@ impl Dock {
                 }
                 continue;
             }
+            if p == SEPARATOR {
+                let mut x = sep_item(ic);
+                x.appear.snap(1.0);
+                self.items.insert(at.min(self.items.len()), x);
+                at += 1;
+                continue;
+            }
             let a = AppRef::from_launch(p);
             if let Some(k) = self.items.iter().position(|it| it.app.launch == a.launch || (a.exe.is_some() && it.app.exe == a.exe && it.app.aumid == a.aumid)) {
                 let mut it = self.items.remove(k);
@@ -2687,6 +2748,10 @@ impl Dock {
         const C_PROFILE: usize = 71;
         const C_BROWSER_OPEN: usize = 100;
         const C_BROWSER_PIN: usize = 150;
+        const C_RECENT: usize = 400;
+        const C_SEP_ADD: usize = 8;
+        const C_SEP_DEL: usize = 9;
+        let mut recent: Vec<(String, String)> = Vec::new();
         let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         let packs = apps::icon_packs();
         // Grupos de apps fixados no dock: (nome, pasta).
@@ -2700,7 +2765,12 @@ impl Dock {
         let profile = settings.get("dock_perfil").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).clamp(1, 3);
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
-            if let Some(it) = item.and_then(|i| self.items.get(i)) {
+            if item.and_then(|i| self.items.get(i)).is_some_and(is_sep) {
+                let _ = AppendMenuW(menu, MF_STRING, C_SEP_DEL, &crate::text::tw("Tirar o separador"));
+                crate::menu::set_icon(menu, C_SEP_DEL, '\u{E711}');
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            if let Some(it) = item.and_then(|i| self.items.get(i)).filter(|it| !is_sep(it)) {
                 for (k, h) in it.windows.iter().enumerate().take(12) {
                     let t = apps::window_title(*h);
                     let t = if t.chars().count() > 60 { format!("{}…", t.chars().take(58).collect::<String>()) } else { t };
@@ -2708,6 +2778,19 @@ impl Dock {
                 }
                 if !it.windows.is_empty() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                // Arquivos abertos por último com este app (a lista do próprio Windows).
+                if !is_all_apps(it) && it.minis.is_empty() && !std::path::Path::new(&it.app.launch).is_dir() {
+                    recent = apps::recent_docs(&it.app, 10);
+                    if !recent.is_empty() {
+                        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &crate::text::tw("Recentes"));
+                        for (k, (name, _)) in recent.iter().enumerate().take(10) {
+                            let label = if name.chars().count() > 50 { format!("{}…", name.chars().take(48).collect::<String>()) } else { name.clone() };
+                            let _ = AppendMenuW(menu, MF_STRING, C_RECENT + k, &windows_core::HSTRING::from(label.replace('&', "&&")));
+                            crate::menu::set_icon(menu, C_RECENT + k, '\u{E8A5}');
+                        }
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
                 }
                 let new_label = if it.windows.is_empty() { crate::text::trf("Abrir {}", &it.app.name) } else { "Nova janela".to_string() };
                 let _ = AppendMenuW(menu, MF_STRING, C_NEW, &crate::text::tw(&new_label));
@@ -2742,6 +2825,10 @@ impl Dock {
                     }
                 }
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
+                if it.pinned {
+                    let _ = AppendMenuW(menu, MF_STRING, C_SEP_ADD, &crate::text::tw("Pôr um separador depois deste"));
+                    crate::menu::set_icon(menu, C_SEP_ADD, '\u{E76F}');
+                }
                 match it.windows.len() {
                     0 => {}
                     1 => {
@@ -2831,6 +2918,32 @@ impl Dock {
             C_NEW => {
                 if let Some(i) = it {
                     self.launch(i);
+                }
+            }
+            c if (C_RECENT..C_RECENT + 10).contains(&c) => {
+                if let Some((_, path)) = recent.get(c - C_RECENT) {
+                    log::info!("dock: abrindo um arquivo recente");
+                    apps::launch(path);
+                    if let Some(i) = it {
+                        self.items[i].bounce_start = Instant::now();
+                    }
+                }
+            }
+            C_SEP_ADD => {
+                if let Some(i) = it {
+                    let mut x = sep_item(self.ic());
+                    x.appear.snap(0.0);
+                    x.appear.target = 1.0;
+                    self.items.insert((i + 1).min(self.items.len()), x);
+                    log::info!("dock: separador adicionado");
+                    self.save_pins(settings);
+                }
+            }
+            C_SEP_DEL => {
+                if let Some(i) = it.filter(|i| self.items.get(*i).is_some_and(is_sep)) {
+                    self.items.remove(i);
+                    log::info!("dock: separador tirado");
+                    self.save_pins(settings);
                 }
             }
             C_PIN => {

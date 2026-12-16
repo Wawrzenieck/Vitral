@@ -231,7 +231,7 @@ const ROW_GLASS_BAR: Row = Row(Action::GlassBar, "Vidro ao vivo na barra superio
 const ROW_GLASS_ISLAND: Row = Row(Action::GlassIsland, "Vidro ao vivo na ilha", "Desligado: vidro fixo, sem ler o fundo da tela.");
 const ROW_GLASS_PANELS: Row = Row(Action::GlassPanels, "Vidro ao vivo nos painéis e menus", "Calendário, som, rede, menus, busca e Alt+Tab.");
 const ROW_PRINT: Row = Row(Action::PrintVisible, "Aparecer nos prints", "Troca para o vidro fixo para sair em prints e gravações.");
-const ROW_SEARCH_KEY: Row = Row(Action::SearchKey, "Busca rápida", "Escolhe uma combinação disponível para o lançador.");
+const ROW_SEARCH_KEY: Row = Row(Action::SearchKey, "Busca rápida", "Cada clique troca a combinação. As que outro programa já usa são puladas.");
 const ROW_ALT_TAB: Row = Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de janela com miniaturas ao vivo.");
 const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as setas para posicionar janelas.");
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
@@ -1901,7 +1901,12 @@ fn draw_preview(c: &Ctx, card: D2D_RECT_F, v: &Snapshot, size: f32, kind: Top) {
     c.white(0.05);
     c.fill_round(rect(screen.left, screen.top + (screen.bottom - screen.top) * 0.55, screen.right - screen.left, (screen.bottom - screen.top) * 0.45), 12.0 * s);
     let glass = |r: D2D_RECT_F, radius: f32| {
-        c.color(0.02, 0.02, 0.03, if v.contrast { 0.95 } else { 0.72 });
+        // Vidro da prévia no tom do tema (no claro, o conteúdo escuro precisa de fundo claro).
+        if crate::appearance::light() {
+            c.color(1.0, 1.0, 1.0, if v.contrast { 0.97 } else { 0.78 });
+        } else {
+            c.color(0.02, 0.02, 0.03, if v.contrast { 0.95 } else { 0.72 });
+        }
         c.fill_round(r, radius);
         c.white(0.18);
         stroke(r, radius);
@@ -1935,7 +1940,7 @@ fn draw_preview(c: &Ctx, card: D2D_RECT_F, v: &Snapshot, size: f32, kind: Top) {
     let pill = rect(cx - w * 0.5, y, w, h);
     let radius = if v.notch { 10.0 * s } else { h * 0.5 };
     glass(pill, radius);
-    c.color(1.0, 1.0, 1.0, 0.9);
+    c.white(0.9);
     text::draw(d2d, &c.fonts.small, c.brush, if kind == Top::Island { "Prévia da ilha" } else { "Ilha" }, pill);
     mark(pill, radius, kind == Top::Island || all);
     // Dock na borda escolhida, com o tamanho dos ícones.

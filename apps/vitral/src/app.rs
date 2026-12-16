@@ -66,6 +66,8 @@ const TIMER_FULLSCREEN: usize = 1;
 const TIMER_NIGHT: usize = 53;
 /// O assistente fixo some com o Explorer: reabre depois.
 const TIMER_ASSIST_REOPEN: usize = 55;
+/// Alt segurado por um instante: mostrar os números no dock.
+const TIMER_ALT_NUMBERS: usize = 57;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
 /// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
@@ -303,6 +305,8 @@ pub struct App {
     note_focus: bool,
     /// Quantas notas da lista ficaram para cima (rodinha do mouse sobre a lista).
     note_scroll: usize,
+    /// Ctrl+F na nota: a caixa vira busca e a lista mostra só as notas com o texto.
+    note_query: Option<crate::textedit::TextEdit>,
     /// Link copiado (lido no máximo a cada 1,5 s: não abre a área de transferência a cada quadro).
     copied_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// Saídas de som (lidas ao abrir a aba de som).
@@ -610,6 +614,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             note_id: None,
             note_focus: false,
             note_scroll: 0,
+            note_query: None,
             copied_cache: std::cell::RefCell::new(None),
             audio_outs: Vec::new(),
             list_flash: None,
@@ -1341,6 +1346,7 @@ impl App {
             self.island.tab_rows = list.len();
             self.dirty = true;
         }
+        let note_count = self.note_matches().len();
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
         if live && self.bg_dirty {
@@ -1425,7 +1431,11 @@ impl App {
             }
             draw::content(&ctx, &self.island, view.as_ref(), &extra, inner);
             if self.island.kind == Kind::Expanded && !self.island.agents_panel && self.island.view() == crate::island::Tab::Notes && self.prod.is_some() {
-                if let Some(ed) = self.note_edit.as_mut() {
+                let editing = match (&mut self.note_query, &mut self.note_edit) {
+                    (Some(q), _) => Some(q),
+                    (None, e) => e.as_mut(),
+                };
+                if let Some(ed) = editing {
                     let (bx, _) = draw::notes_layout(draw::body(inner, self.scale), self.scale);
                     let s = self.scale;
                     let dip = draw::rect(bx.left / s, bx.top / s, (bx.right - bx.left) / s, (bx.bottom - bx.top) / s);
@@ -1433,8 +1443,8 @@ impl App {
                     ed.draw(&ctx, &g.gpu.dwrite, &g.fonts.body, dip, self.note_focus, hover);
                 }
                 // Barrinha de rolagem da lista de notas (só quando há mais notas do que cabem).
-                if let Some(p) = &self.prod {
-                    let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
+                {
+                    let others = note_count;
                     let rows = crate::island::NOTE_ROWS;
                     if others > rows {
                         let (_, below) = draw::notes_layout(draw::body(inner, self.scale), self.scale);
@@ -1445,9 +1455,9 @@ impl App {
                         let max = (others - rows) as f32;
                         let y = top + (h - thumb) * (self.note_scroll as f32 / max).min(1.0);
                         let x = below.x + below.w - 6.0 * s;
-                        ctx.color(1.0, 1.0, 1.0, 0.10);
+                        ctx.white(0.10);
                         ctx.fill_round(draw::rect(x, top, 3.0 * s, h), 1.5 * s);
-                        ctx.color(1.0, 1.0, 1.0, 0.45);
+                        ctx.white(0.45);
                         ctx.fill_round(draw::rect(x, y, 3.0 * s, thumb), 1.5 * s);
                     }
                 }
@@ -2712,6 +2722,26 @@ impl App {
 
     fn on_switch(&mut self, cmd: usize) {
         use crate::keyhook::*;
+        match cmd {
+            CMD_ALT_DOWN => {
+                if self.dock.as_ref().is_some_and(|d| d.alt_keys) {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_ALT_NUMBERS, 450, None);
+                    }
+                }
+                return;
+            }
+            CMD_ALT_UP | CMD_ALT_OTHER => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_ALT_NUMBERS);
+                }
+                if let Some(d) = &mut self.dock {
+                    d.set_numbers(false);
+                }
+                return;
+            }
+            _ => {}
+        }
         if self.switcher_busy {
             // Tecla que chegou no meio do desenho do Alt+Tab (ele processa mensagens ao pegar
             // ícones): guarda e trata logo depois, na mesma ordem.
@@ -3468,16 +3498,34 @@ impl App {
         match self.island.view() {
             Tab::Notes => {
                 let Some(p) = &self.prod else { return Vec::new() };
-                let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
-                let mut v = vec![draw::ListItem {
-                    glyph: glyph::ADD,
-                    title: vitral_core::i18n::tr("Nova nota").into_owned(),
-                    // Com mais notas do que cabem: quantas existem e que a rodinha rola a lista.
-                    sub: if others > crate::island::NOTE_ROWS { crate::text::trf("{} notas · role para ver todas", &(others + 1).to_string()) } else { String::new() },
-                    on: false,
-                    close: false,
-                }];
-                for n in p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).skip(self.note_scroll).take(crate::island::NOTE_ROWS) {
+                let ids = self.note_matches();
+                let others = ids.len();
+                let head = match &self.note_query {
+                    // Buscando: a primeira linha conta o que achou e volta para a nota.
+                    Some(q) => draw::ListItem {
+                        glyph: "\u{E721}",
+                        title: if q.text.trim().is_empty() {
+                            vitral_core::i18n::tr("Digite para buscar nas notas").into_owned()
+                        } else if others == 0 {
+                            vitral_core::i18n::tr("Nenhuma nota com esse texto").into_owned()
+                        } else {
+                            crate::text::trf("{} notas encontradas", &others.to_string())
+                        },
+                        sub: vitral_core::i18n::tr("Enter abre a primeira · Esc volta para a nota").into_owned(),
+                        on: false,
+                        close: false,
+                    },
+                    None => draw::ListItem {
+                        glyph: glyph::ADD,
+                        title: vitral_core::i18n::tr("Nova nota").into_owned(),
+                        // Com mais notas do que cabem: quantas existem, a rodinha e a busca.
+                        sub: if others > crate::island::NOTE_ROWS { crate::text::trf("{} notas · role ou Ctrl+F para buscar", &(others + 1).to_string()) } else { String::new() },
+                        on: false,
+                        close: false,
+                    },
+                };
+                let mut v = vec![head];
+                for n in ids.iter().skip(self.note_scroll).take(crate::island::NOTE_ROWS).filter_map(|id| p.store.notes.iter().find(|n| n.id == *id)) {
                     let first = n.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
                     let rest: String = n.text.lines().skip_while(|l| l.trim() != first).skip(1).collect::<Vec<_>>().join(" ");
                     v.push(draw::ListItem { glyph: "\u{E70B}", title: one_line(first), sub: one_line(&rest), on: false, close: true });
@@ -3635,7 +3683,8 @@ impl App {
         if y < bx.bottom || y > below.y + below.h || x < below.x || x > below.x + below.w {
             return false;
         }
-        let others = p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).count();
+        let _ = p;
+        let others = self.note_matches().len();
         let max = others.saturating_sub(crate::island::NOTE_ROWS);
         let next = if down { (self.note_scroll + 1).min(max) } else { self.note_scroll.saturating_sub(1) };
         if next != self.note_scroll {
@@ -3645,9 +3694,62 @@ impl App {
         true
     }
 
+    /// Notas da lista embaixo da caixa: todas menos a aberta; buscando, as que têm todas as
+    /// palavras (sem diferença de acentos), em qualquer nota.
+    fn note_matches(&self) -> Vec<u64> {
+        let Some(p) = &self.prod else { return Vec::new() };
+        match &self.note_query {
+            Some(q) => {
+                let words: Vec<String> = crate::command::plain(q.text.trim()).split_whitespace().map(str::to_string).collect();
+                p.store
+                    .notes
+                    .iter()
+                    .filter(|n| {
+                        let t = crate::command::plain(&n.text);
+                        words.iter().all(|w| t.contains(w.as_str()))
+                    })
+                    .map(|n| n.id)
+                    .collect()
+            }
+            None => p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).map(|n| n.id).collect(),
+        }
+    }
+
+    /// Ctrl+F: entra ou sai da busca nas notas.
+    fn toggle_note_search(&mut self) {
+        if self.note_query.is_some() {
+            self.note_query = None;
+        } else {
+            self.commit_note();
+            self.note_query = Some(crate::textedit::TextEdit::new("Buscar nas notas…", false));
+        }
+        self.note_scroll = 0;
+        self.dirty = true;
+    }
+
+    /// Abre uma nota na caixa (salvando a de antes e saindo da busca).
+    fn open_note(&mut self, id: u64) {
+        self.note_query = None;
+        self.note_scroll = 0;
+        self.commit_note();
+        if let (Some(cur), Some(p)) = (self.note_id, &mut self.prod) {
+            if p.store.notes.iter().any(|n| n.id == cur && n.text.trim().is_empty()) {
+                p.store.notes.retain(|n| n.id != cur);
+                p.dirty_store = true;
+            }
+        }
+        let text = self.prod.as_ref().and_then(|p| p.store.notes.iter().find(|n| n.id == id)).map(|n| n.text.clone()).unwrap_or_default();
+        if let Some(ed) = &mut self.note_edit {
+            ed.set(&text);
+        }
+        self.note_id = Some(id);
+        self.dirty = true;
+    }
+
     /// Abre a aba de notas com a nota mais recente na caixa.
     fn open_notes(&mut self) {
         self.note_scroll = 0;
+        self.note_query = None;
         let ed = self.note_edit.get_or_insert_with(|| crate::textedit::TextEdit::new("Escreva uma nota…", true));
         match self.prod.as_ref().and_then(|p| p.store.notes.first()) {
             Some(n) if self.note_id.is_none() || self.note_id == Some(n.id) => {
@@ -3703,6 +3805,7 @@ impl App {
             p.save_store();
         }
         self.note_focus = false;
+        self.note_query = None;
         self.island.hold = false;
         self.dirty = true;
     }
@@ -3714,7 +3817,11 @@ impl App {
         }
         let (bx, below) = draw::notes_layout(body, self.scale);
         if draw::hit(&bx, x, y) {
-            if let (Some(ed), Some(g)) = (self.note_edit.as_mut(), &self.gfx) {
+            let editing = match (&mut self.note_query, &mut self.note_edit) {
+                (Some(q), _) => Some(q),
+                (None, e) => e.as_mut(),
+            };
+            if let (Some(ed), Some(g)) = (editing, &self.gfx) {
                 let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
                 ed.click(x, y, shift, &g.gpu.dwrite, &g.fonts.body, self.scale);
             }
@@ -3733,8 +3840,16 @@ impl App {
         let rows = draw::list_rows(below, self.scale, n);
         let Some(i) = rows.iter().position(|r| draw::hit(r, x, y)) else { return false };
         self.commit_note();
-        let others: Vec<u64> = self.prod.as_ref().map(|p| p.store.notes.iter().filter(|n| Some(n.id) != self.note_id).skip(self.note_scroll).take(crate::island::NOTE_ROWS).map(|n| n.id).collect()).unwrap_or_default();
-        if i == 0 {
+        let others: Vec<u64> = self.note_matches().into_iter().skip(self.note_scroll).take(crate::island::NOTE_ROWS).collect();
+        if i == 0 && self.note_query.is_some() {
+            // Buscando: a primeira linha volta para a nota.
+            self.note_query = None;
+            self.note_scroll = 0;
+        } else if i > 0 && self.note_query.is_some() && !others.get(i - 1).is_some_and(|_| draw::hit(&draw::list_close(&rows[i], self.scale), x, y)) {
+            if let Some(&id) = others.get(i - 1) {
+                self.open_note(id);
+            }
+        } else if i == 0 {
             // Nova nota: caixa vazia, já pronta para digitar.
             self.finish_note();
             self.note_id = None;
@@ -5980,8 +6095,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // Digitando uma nota na ilha.
             WM_KEYDOWN if a.note_focus => {
                 let vk = wp.0 as u16;
+                let ctrl = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0;
+                if vk == 0x46 && ctrl {
+                    a.toggle_note_search();
+                    return LRESULT(0);
+                }
                 if vk == 0x1B {
-                    a.finish_note();
+                    if a.note_query.is_some() {
+                        a.toggle_note_search();
+                    } else {
+                        a.finish_note();
+                    }
+                    return LRESULT(0);
+                }
+                if let Some(q) = &mut a.note_query {
+                    match q.key(vk, hwnd) {
+                        crate::textedit::KeyResult::Changed => a.note_scroll = 0,
+                        crate::textedit::KeyResult::Enter => {
+                            if let Some(&id) = a.note_matches().first() {
+                                a.open_note(id);
+                            }
+                        }
+                        _ => {}
+                    }
+                    a.dirty = true;
                     return LRESULT(0);
                 }
                 if let Some(ed) = &mut a.note_edit {
@@ -5995,8 +6132,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_CHAR if a.note_focus => {
                 let mut changed = false;
                 if let Some(ch) = char::from_u32(wp.0 as u32) {
-                    if ch == '\r' {
-                        // O Enter já virou nova linha no WM_KEYDOWN.
+                    if ch == '\r' || (ch < ' ' && a.note_query.is_some()) {
+                        // O Enter já virou nova linha no WM_KEYDOWN (ou abriu a nota achada).
+                    } else if let Some(q) = &mut a.note_query {
+                        if q.char(ch) {
+                            a.note_scroll = 0;
+                        }
                     } else if let Some(ed) = &mut a.note_edit {
                         changed = ed.char(ch);
                     }
@@ -6298,6 +6439,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_QUIT => PostQuitMessage(0),
+                    TIMER_ALT_NUMBERS => {
+                        let _ = KillTimer(Some(hwnd), TIMER_ALT_NUMBERS);
+                        // Só se o Alt continua apertado (e nada de Alt+Tab aberto).
+                        if windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12) < 0 && a.switcher.is_none() {
+                            if let Some(d) = &mut a.dock {
+                                d.set_numbers(true);
+                            }
+                        }
+                    }
                     TIMER_DOCK => {
                         if let Some(d) = &mut a.dock {
                             d.check_overlap();

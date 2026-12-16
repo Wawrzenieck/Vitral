@@ -83,7 +83,12 @@ pub fn draw_sky(c: &Ctx, cx: f32, cy: f32, size: f32, sky: Sky, day: bool) {
         } else {
             c.color(0.85, 0.88, 1.0, 1.0);
             circle(c, x, y, r);
-            c.color(0.12, 0.13, 0.17, 1.0);
+            // Lua: um círculo da cor do fundo "morde" a lua cheia.
+            if crate::appearance::light() {
+                c.color(0.94, 0.95, 0.97, 1.0);
+            } else {
+                c.color(0.12, 0.13, 0.17, 1.0);
+            }
             circle(c, x + r * 0.55, y - r * 0.35, r * 0.85);
         }
     };
@@ -213,7 +218,7 @@ fn focus_tab(c: &Ctx, pw: f32, top: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hov
         if k == 0 {
             c.accent(if hover == Some(id) { 0.95 } else { 0.8 });
             c.fill_round(sr(c, r), c.s(9.0));
-            c.white(1.0);
+            c.on_accent(1.0);
             text::draw(c.d2d, &c.fonts.button, c.brush, l, sr(c, r));
         } else {
             link(c, r, hover == Some(id), l);
@@ -569,7 +574,7 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         let save = rect(pad, y, bw, 32.0);
         c.accent(if hover == Some(PHit::SetupSave) { 0.95 } else { 0.8 });
         c.fill_round(sr(c, save), c.s(9.0));
-        c.white(1.0);
+        c.on_accent(1.0);
         text::draw(c.d2d, &c.fonts.button, c.brush, "Salvar", sr(c, save));
         hits.push((PHit::SetupSave, save));
         let cancel = rect(pad + bw + 10.0, y, bw, 32.0);

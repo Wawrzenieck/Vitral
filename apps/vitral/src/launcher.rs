@@ -453,6 +453,17 @@ impl Launcher {
                         v.push((Item::App { name: name.clone(), id: id.clone() }, 2));
                     }
                 }
+                // Mais usados: completam a fileira de cima (os apps continuam também na lista A–Z).
+                let row_end = (v.len() / COLS + 1) * COLS;
+                let mut top: Vec<(&String, &String, u32)> = apps
+                    .iter()
+                    .filter(|(_, id)| !data.grid_pins.contains(id))
+                    .filter_map(|(n, id)| data.usage.get(id).filter(|u| **u >= 2).map(|u| (n, id, *u)))
+                    .collect();
+                top.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+                for (n, id, _) in top.into_iter().take(row_end - v.len()) {
+                    v.push((Item::App { name: n.clone(), id: id.clone() }, 3));
+                }
             }
             for (name, id) in apps.iter() {
                 if q.is_empty() && data.grid_pins.contains(id) {
@@ -915,13 +926,14 @@ impl Launcher {
         let grid_y = self.grid_y;
         // Linhas visíveis (uma a mais enquanto a rolagem está no meio do caminho).
         let row0 = grid_y.floor() as usize;
-        let cells: Vec<(usize, String, String, bool, f32, f32, usize)> = (row0 * COLS..((row0 + GRID_ROWS + 1) * COLS).min(total))
+        let cells: Vec<(usize, String, String, bool, bool, f32, f32, usize)> = (row0 * COLS..((row0 + GRID_ROWS + 1) * COLS).min(total))
             .filter_map(|i| match &self.items[i].0 {
                 Item::App { name, id } => {
+                    let frequent = self.items[i].1 == 3;
                     let row = i / COLS;
                     let x = 20.0 + (i % COLS) as f32 * CELL_W;
                     let y = TOP + (row as f32 - grid_y) * CELL_H;
-                    Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id), x, y, row - row0))
+                    Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id), frequent, x, y, row - row0))
                 }
                 _ => None,
             })
@@ -1002,7 +1014,7 @@ impl Launcher {
                 c.accent(0.85);
                 c.fill_round(sr(rect(hx + CELL_W * 0.5 - 9.0, hy + CELL_H - 10.0, 18.0, 3.0)), c.s(1.5));
             }
-            for (i, name, id, pinned, x, y, vis_row) in &cells {
+            for (i, name, id, pinned, frequent, x, y, vis_row) in &cells {
                 // Abrindo: cada linha aparece um pouquinho depois da de cima.
                 let a = ((t_open - *vis_row as f32 * 0.035) / 0.22).clamp(0.0, 1.0);
                 let a = 1.0 - (1.0 - a).powi(3);
@@ -1034,6 +1046,10 @@ impl Launcher {
                 if *pinned {
                     cc.accent(1.0);
                     text::draw(c.d2d, &c.fonts.small_icon, c.brush, G_PIN, sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
+                } else if *frequent {
+                    // Mais usados: um reloginho discreto no canto.
+                    cc.white(0.5);
+                    text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E823}", sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
                 }
                 // Nome em até duas linhas.
                 let short: String = if name.chars().count() > 30 { name.chars().take(29).collect::<String>() + "…" } else { name.clone() };
