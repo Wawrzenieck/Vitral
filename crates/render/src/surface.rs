@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionAnimation, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -145,11 +145,43 @@ impl Surface {
         self.waitable
     }
 
+    /// Entrada suave: a janela esmaece de 0 a 1 e cresce de `from_scale` até o tamanho certo,
+    /// a partir do ponto (`ox`, `oy`) dado em fração da largura/altura. Quem anima é o
+    /// compositor do Windows (DWM), na taxa do monitor e sem nenhum quadro nosso.
+    pub fn animate_in(&self, ox: f32, oy: f32, from_scale: f32, secs: f32) -> windows_core::Result<()> {
+        unsafe {
+            let d = &self.dcomp;
+            let fade = d.CreateAnimation()?;
+            ease_out_cubic(&fade, 0.0, 1.0, secs)?;
+            let effect = d.CreateEffectGroup()?;
+            effect.SetOpacity(&fade)?;
+            let grow = d.CreateAnimation()?;
+            ease_out_cubic(&grow, from_scale, 1.0, secs)?;
+            let scale = d.CreateScaleTransform()?;
+            scale.SetCenterX2(ox * self.width as f32)?;
+            scale.SetCenterY2(oy * self.height as f32)?;
+            scale.SetScaleX(&grow)?;
+            scale.SetScaleY(&grow)?;
+            self._visual.SetEffect(&effect)?;
+            self._visual.SetTransform(&scale)?;
+            d.Commit()
+        }
+    }
+
     /// Apresenta sincronizado com o monitor.
     pub fn present(&self) -> windows_core::Result<()> {
         unsafe { self.swapchain.Present(1, DXGI_PRESENT(0)).ok() }
     }
 
+}
+
+/// Curva que sai rápido e chega devagar: v(t) = v0 + (v1 - v0) · (1 - (1 - t/T)³).
+fn ease_out_cubic(a: &IDCompositionAnimation, v0: f32, v1: f32, secs: f32) -> windows_core::Result<()> {
+    let (d, t) = (v1 - v0, secs.max(0.01));
+    unsafe {
+        a.AddCubic(0.0, v0, 3.0 * d / t, -3.0 * d / (t * t), d / (t * t * t))?;
+        a.End(t as f64, v1)
+    }
 }
 
 impl Drop for Surface {

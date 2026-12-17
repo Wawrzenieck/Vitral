@@ -56,14 +56,15 @@ fn ring(c: &Ctx, cx: f32, cy: f32, r: f32, width: f32) {
 }
 
 fn hover_bg(c: &Ctx, r: D2D_RECT_F, on: bool, radius: f32) {
-    if on {
-        c.white(0.1);
+    let a = crate::hoverfx::mix(&r, on, 0.0, 0.1);
+    if a > 0.002 {
+        c.white(a);
         c.fill_round(sr(c, r), c.s(radius));
     }
 }
 
 fn icon_button(c: &Ctx, r: D2D_RECT_F, g: &str, hover: bool) {
-    c.white(if hover { 0.2 } else { 0.1 });
+    c.white(crate::hoverfx::mix(&r, hover, 0.1, 0.2));
     c.fill_round(sr(c, r), c.s(8.0));
     c.white(0.9);
     text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));

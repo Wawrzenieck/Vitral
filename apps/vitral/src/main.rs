@@ -36,6 +36,8 @@ mod qrwin;
 mod sounds;
 mod quicklook;
 mod miniplayer;
+mod frameclock;
+mod hoverfx;
 mod welcome;
 mod reading;
 mod ruler;

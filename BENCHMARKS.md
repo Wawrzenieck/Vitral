@@ -526,3 +526,9 @@ Build release, uso normal. Em repouso (3 min): **17,5 MB de RAM privada média**
 Medição anterior: 24,6 MB, 0,007%. Uma primeira medição com o Thiago usando a ilha e o dock deu 3% de média (picos de 18%) por causa das animações em uso; em repouso volta a 0%.
 O timer para dormir só acorda (1 s, 200 ms ao abaixar o som) enquanto está ligado; o mini player só existe aberto e redesenha 1 vez por segundo tocando; a troca de capa anima 0,45 s; as teclas do player só ficam registradas com o mouse sobre a ilha aberta.
 CSV: `medicoes/vitral-2026-12-17_08-01-43.csv`.
+
+## 2026-12-17 — Fluidez: sem tranco no início das animações, molas em passos finos, realce do mouse suave, painéis com entrada animada
+
+Build release, 3 min com uso leve: **16,0 MB de RAM privada média** (pico 27,9 logo ao abrir) e **0,13% de CPU média** (pico 2,8%).
+Anterior: 17,5 MB / 0,03% em repouso. A entrada dos painéis é animada pelo compositor do Windows (sem quadros nossos); o realce do mouse só pede quadros por ~0,2 s depois de mudar.
+CSV: `medicoes/vitral-2026-12-17_18-06-51.csv`.

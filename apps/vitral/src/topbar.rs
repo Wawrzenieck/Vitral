@@ -956,6 +956,13 @@ impl TopBar {
         if self.icon_anim.iter().flatten().any(|(t, _)| now.duration_since(*t).as_millis() < 1300) {
             self.dirty = true;
         }
+        if crate::hoverfx::busy() {
+            // Realce do mouse acendendo/apagando.
+            self.dirty = true;
+            if let Some(p) = self.panel.as_mut() {
+                p.dirty = true;
+            }
+        }
         if self.dirty || self.panel.as_ref().is_some_and(|p| p.dirty) {
             return Some(now);
         }
@@ -1196,9 +1203,12 @@ impl TopBar {
         self.win.draw_many(gpu, capture, quality, &shapes, cursor, |c| {
             let cy = bh * 0.5;
             let hl = |c: &Ctx, r: D2D_RECT_F, id: Hit| {
-                if hover == Some(id) {
-                    c.white(0.13);
-                    c.fill_round(sr(c, r), c.s(6.0));
+                {
+                    let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.13);
+                    if a > 0.002 {
+                        c.white(a);
+                        c.fill_round(sr(c, r), c.s(6.0));
+                    }
                 }
             };
             let draw_info = |c: &Ctx, it: Info, r: D2D_RECT_F| {
@@ -1659,7 +1669,7 @@ impl TopBar {
         let top = self.win.rect.bottom + (4.0 * s) as i32;
         let rc = RECT { left, top, right: left + (tw * s) as i32, bottom: top + (th * s) as i32 };
         let mut win = GlassWin::new(gpu, rc, s, false, self.prints, panel_params(8.0))?;
-        win.show(false);
+        win.show_animated(false, 0.5, 0.0);
         let (w, h) = win.size_px();
         win.draw(gpu, capture, quality, ShapeRect { x: 0.0, y: 0.0, w, h }, None, |c| {
             if lines.len() == 1 {
@@ -1714,7 +1724,8 @@ impl TopBar {
         let left = (if ax_left { ax_l } else { ax - pw * s }).clamp(min_left, (m.right as f32 - pw * s - 6.0).max(min_left)) as i32;
         let rc = RECT { left, top, right: left + (pw * s).round().max(1.0) as i32, bottom: top + (ph * s).round().max(1.0) as i32 };
         let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
-        win.show(true);
+        // Desce da barra: cresce a partir da borda de cima, do lado do botão que abriu.
+        win.show_animated(true, if ax_left { 0.1 } else { 0.9 }, 0.0);
         let data = Arc::new(Mutex::new(PanelData::default()));
         if matches!(kind, PanelKind::Net | PanelKind::Power) {
             // Rádios e brilho externo demoram: busca fora da interface.
@@ -1831,9 +1842,12 @@ impl TopBar {
                 let lw = if pw > 400.0 { 320.0 } else { pw };
                 let y = draw_calendar(c, lw, &mut hits, hover, *month, *day, prod);
                 let wide_btn = rect(lw - 14.0 - 92.0, 14.0, 28.0, 28.0);
-                if hover == Some(PHit::CalWide) {
-                    c.white(0.15);
-                    c.fill_round(sr(c, wide_btn), c.s(8.0));
+                {
+                    let a = crate::hoverfx::mix(&wide_btn, hover == Some(PHit::CalWide), 0.0, 0.15);
+                    if a > 0.002 {
+                        c.white(a);
+                        c.fill_round(sr(c, wide_btn), c.s(8.0));
+                    }
                 }
                 c.white(0.85);
                 text::draw(c.d2d, &c.fonts.icon, c.brush, if pw > 400.0 { glyph::LEFT } else { glyph::RIGHT }, sr(c, wide_btn));
@@ -3324,8 +3338,8 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
 
 fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
     match on {
-        Some(true) => c.accent(if hover { 0.95 } else { 0.85 }),
-        _ => c.white(if hover { 0.17 } else { 0.1 }),
+        Some(true) => c.accent(crate::hoverfx::mix(&r, hover, 0.85, 0.95)),
+        _ => c.white(crate::hoverfx::mix(&r, hover, 0.1, 0.17)),
     }
     c.fill_round(sr(c, r), c.s(12.0));
     let ink = |a: f32| if on == Some(true) { c.on_accent(a) } else { c.white(a) };
@@ -3504,9 +3518,12 @@ fn draw_ai(
         let is_pinned = pinned.contains(&g.key);
         for (k, (id, glyph)) in [(PHit::AiPin(i), if is_pinned { "\u{E841}" } else { "\u{E718}" }), (PHit::AiHide(i), "\u{E711}")].into_iter().enumerate() {
             let r = rect(x + iw - 56.0 + k as f32 * 30.0, y + 12.0, 26.0, 24.0);
-            if hover == Some(id) {
-                c.white(0.14);
-                c.fill_round(sr(c, r), c.s(7.0));
+            {
+                let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.14);
+                if a > 0.002 {
+                    c.white(a);
+                    c.fill_round(sr(c, r), c.s(7.0));
+                }
             }
             if k == 0 && is_pinned {
                 c.accent(1.0);
@@ -3700,7 +3717,7 @@ fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {
 }
 
 pub(crate) fn link(c: &Ctx, r: D2D_RECT_F, hover: bool, label: &str) {
-    c.white(if hover { 0.2 } else { 0.1 });
+    c.white(crate::hoverfx::mix(&r, hover, 0.1, 0.2));
     c.fill_round(sr(c, r), c.s(8.0));
     c.white(0.9);
     text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
@@ -3774,9 +3791,12 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
         for (i, (app, name)) in a.apps.iter().enumerate() {
             let mr = rect(pad - 4.0, y, nw, 26.0);
             let mid = PHit::AppMute(i as u8);
-            if hover == Some(mid) {
-                c.white(0.1);
-                c.fill_round(sr(c, mr), c.s(8.0));
+            {
+                let a = crate::hoverfx::mix(&mr, hover == Some(mid), 0.0, 0.1);
+                if a > 0.002 {
+                    c.white(a);
+                    c.fill_round(sr(c, mr), c.s(8.0));
+                }
             }
             c.white(if app.muted { 0.4 } else { 0.9 });
             text::draw(c.d2d, &c.fonts.icon, c.brush, if app.muted { glyph::MUTE } else { glyph::VOLUME }, sr(c, rect(pad, y, 18.0, 26.0)));
@@ -3876,9 +3896,12 @@ fn draw_sound(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Optio
     y += 18.0;
     let (v, muted) = vol.unwrap_or((0.0, false));
     let r = rect(pad, y, 28.0, 28.0);
-    if hover == Some(PHit::Mute) {
-        c.white(0.15);
-        c.fill_round(sr(c, r), c.s(8.0));
+    {
+        let a = crate::hoverfx::mix(&r, hover == Some(PHit::Mute), 0.0, 0.15);
+        if a > 0.002 {
+            c.white(a);
+            c.fill_round(sr(c, r), c.s(8.0));
+        }
     }
     c.white(0.92);
     text::draw(c.d2d, &c.fonts.icon, c.brush, if muted { glyph::MUTE } else { glyph::VOLUME }, sr(c, r));
@@ -3940,9 +3963,12 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
     hits.push((PHit::Today, r));
     for (k, (id, g)) in [(PHit::PrevMonth, glyph::LEFT), (PHit::NextMonth, glyph::RIGHT)].into_iter().enumerate() {
         let r = rect(pw - pad - 60.0 + k as f32 * 32.0, pad, 28.0, 28.0);
-        if hover == Some(id) {
-            c.white(0.15);
-            c.fill_round(sr(c, r), c.s(8.0));
+        {
+            let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.15);
+            if a > 0.002 {
+                c.white(a);
+                c.fill_round(sr(c, r), c.s(8.0));
+            }
         }
         c.white(0.85);
         text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));

@@ -877,7 +877,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
     let mut win = GlassWin::new(gpu, RECT { left, top, right: left + w, bottom: top + h }, s, true, prints, params)?;
     win.set_topmost(false);
     let (h1, brand) = fonts(&gpu.dwrite, s)?;
-    win.show(true);
+    win.show_animated(true, 0.5, 0.5);
     unsafe {
         let _ = SetForegroundWindow(win.hwnd);
         let _ = SetFocus(Some(win.hwnd));

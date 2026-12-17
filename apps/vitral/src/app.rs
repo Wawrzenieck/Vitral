@@ -1208,6 +1208,9 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
+        if crate::hoverfx::busy() {
+            crate::preferences::invalidate();
+        }
         if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() {
             return Action::Render;
         }
@@ -1358,8 +1361,7 @@ impl App {
 
     fn frame(&mut self) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
-        self.last_frame = now;
+        let dt = crate::frameclock::dt(&mut self.last_frame, now);
         if self.settle_at.is_some_and(|t| now >= t) {
             self.settle_at = None;
             self.settle_frame = true;

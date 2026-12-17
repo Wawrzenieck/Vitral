@@ -1558,8 +1558,7 @@ impl Dock {
 
     pub fn frame(&mut self, env: &Env) -> windows_core::Result<()> {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(1.0 / 240.0, 1.0 / 30.0);
-        self.last_frame = now;
+        let dt = crate::frameclock::dt(&mut self.last_frame, now);
         self.update_targets();
         let reduced_motion = crate::appearance::reduced_motion();
         if reduced_motion { self.hide.snap(self.hide.target); } else { self.hide.step(dt); }

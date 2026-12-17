@@ -208,7 +208,7 @@ pub fn open(gpu: &Gpu, prints: bool, target: usize, pinned: bool) -> windows_cor
             }
             let _ = SetWindowPos(win.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
-            win.show(true);
+            win.show_animated(true, 0.5, 0.5);
             let _ = SetForegroundWindow(win.hwnd);
             let _ = SetFocus(Some(win.hwnd));
         }

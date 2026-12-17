@@ -123,6 +123,14 @@ impl GlassWin {
         }
     }
 
+    /// Mostra com entrada suave (esmaece e cresce a partir de `ox`, `oy`, frações da janela).
+    pub fn show_animated(&self, activate: bool, ox: f32, oy: f32) {
+        if !crate::appearance::reduced_motion() {
+            let _ = self.surface.animate_in(ox, oy, 0.94, 0.17);
+        }
+        self.show(activate);
+    }
+
     pub fn size_px(&self) -> (f32, f32) {
         ((self.rect.right - self.rect.left) as f32, (self.rect.bottom - self.rect.top) as f32)
     }

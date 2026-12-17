@@ -55,9 +55,15 @@ impl Spring {
         let (speed, damp) = (f32::from_bits(SPEED.load(Relaxed)), f32::from_bits(DAMPING.load(Relaxed)));
         // Mais rápido = mais tempo de mola por quadro (limitado para continuar estável).
         let dt = (dt * speed).min(1.0 / 30.0);
-        let force = self.stiffness * (self.target - self.value) - self.damping * damp * self.velocity;
-        self.velocity += force * dt;
-        self.value += self.velocity * dt;
+        // Passos finos (até 1/480 s): o movimento fica igual em 60 Hz e em 144 Hz,
+        // sem molas duras "tremendo" quando um quadro atrasa.
+        let n = (dt * 480.0).ceil().max(1.0);
+        let h = dt / n;
+        for _ in 0..n as u32 {
+            let force = self.stiffness * (self.target - self.value) - self.damping * damp * self.velocity;
+            self.velocity += force * h;
+            self.value += self.velocity * h;
+        }
         if self.is_settled() {
             self.value = self.target;
             self.velocity = 0.0;

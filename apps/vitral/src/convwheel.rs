@@ -248,7 +248,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, files: Vec<PathBuf>, at: POINT
     params.cursor_intensity = 0.08;
     let win = GlassWin::new(gpu, RECT { left, top, right: left + d, bottom: top + d }, s, true, prints, params)?;
     let fmts = fonts(&gpu.dwrite, s)?;
-    win.show(true);
+    win.show_animated(true, 0.5, 0.5);
     unsafe {
         let _ = SetForegroundWindow(win.hwnd);
         let _ = SetFocus(Some(win.hwnd));
