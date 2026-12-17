@@ -142,7 +142,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
 
     // --- Configurações (páginas) ---
     ("Aparência", "Appearance", "Apariencia", "外观"),
-    ("Vidro Líquido, contraste e movimento.", "Liquid Glass, contrast and motion.", "Vidrio Líquido, contraste y movimiento.", "液态玻璃、对比度和动效。"),
+    ("Vidro Líquido, contraste e movimento.", "Living Glass, contrast and motion.", "Vidrio Líquido, contraste y movimiento.", "液态玻璃、对比度和动效。"),
     ("Prévia da ilha", "Island preview", "Vista previa de la isla", "灵动岛预览"),
     ("Contraste", "Contrast", "Contraste", "对比度"),
     ("Reforça o fundo e as bordas para facilitar a leitura.", "Strengthens background and borders for easier reading.", "Refuerza el fondo y los bordes para leer mejor.", "加强背景和边框，便于阅读。"),
@@ -224,10 +224,10 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Consumo", "Resource use", "Consumo", "资源占用"),
     ("Uso de memória, CPU e diagnóstico do Vitral.", "Vitral memory use, CPU and diagnostics.", "Uso de memoria, CPU y diagnóstico de Vitral.", "Vitral 的内存占用、CPU 使用率和诊断。"),
     ("Tema", "Theme", "Tema", "主题"),
-    ("Preto, Vidro, Vidro Líquido, Acrílico ou Suave.", "Black, Glass, Liquid Glass, Acrylic or Soft.", "Negro, Vidrio, Vidrio Líquido, Acrílico o Suave.", "黑色、玻璃、液态玻璃、亚克力或柔和。"),
+    ("Preto, Vidro, Vidro Líquido, Acrílico ou Suave.", "Black, Glass, Living Glass, Acrylic or Soft.", "Negro, Vidrio, Vidrio Líquido, Acrílico o Suave.", "黑色、玻璃、液态玻璃、亚克力或柔和。"),
     ("Preto", "Black", "Negro", "黑色"),
     ("Vidro", "Glass", "Vidrio", "玻璃"),
-    ("Vidro Líquido", "Liquid Glass", "Vidrio Líquido", "液态玻璃"),
+    ("Vidro Líquido", "Living Glass", "Vidrio Líquido", "液态玻璃"),
     ("Acrílico", "Acrylic", "Acrílico", "亚克力"),
     ("Suave", "Soft", "Suave", "柔和"),
     ("Cor de destaque", "Accent colour", "Color de acento", "强调色"),
@@ -248,7 +248,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
 
     // --- Consumo por módulo ---
     ("Núcleo (dock, barra e ilha)", "Core (dock, bar and island)", "Núcleo (dock, barra e isla)", "核心（程序坞、顶栏和灵动岛）"),
-    ("Vidro Líquido (captura)", "Liquid Glass (capture)", "Vidrio Líquido (captura)", "液态玻璃（捕获）"),
+    ("Vidro Líquido (captura)", "Living Glass (capture)", "Vidrio Líquido (captura)", "液态玻璃（捕获）"),
     ("Papel de parede e widgets", "Wallpaper and widgets", "Fondo y widgets", "壁纸和小组件"),
     ("Navegador rápido (WebView2)", "Quick browser (WebView2)", "Navegador rápido (WebView2)", "快速浏览器（WebView2）"),
     ("Sistema e placa de vídeo", "System and graphics card", "Sistema y tarjeta gráfica", "系统和显卡"),
@@ -1370,7 +1370,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Desinstalando…", "Uninstalling…", "Desinstalando…", "正在卸载…"),
     ("Desinstalar", "Uninstall", "Desinstalar", "卸载"),
     ("Desinstalar o Vitral", "Uninstall Vitral", "Desinstalar Vitral", "卸载 Vitral"),
-    ("Dock, barra superior e ilha dinâmica com Vidro Líquido.", "Dock, top bar and dynamic island with Liquid Glass.", "Dock, barra superior e isla dinámica con Vidrio Líquido.", "程序坞、顶栏和灵动岛，配上液态玻璃。"),
+    ("Dock, barra superior e ilha dinâmica com Vidro Líquido.", "Dock, top bar and dynamic island with Living Glass.", "Dock, barra superior e isla dinámica con Vidrio Líquido.", "程序坞、顶栏和灵动岛，配上液态玻璃。"),
     ("Fechando o Vitral aberto…", "Closing the open Vitral…", "Cerrando el Vitral abierto…", "正在关闭已打开的 Vitral…"),
     ("Fechar", "Close", "Cerrar", "关闭"),
     ("Instala só para você, sem administrador.", "Installs just for you, no administrator needed.", "Se instala solo para ti, sin administrador.", "仅为你安装，无需管理员权限。"),
