@@ -178,9 +178,13 @@ impl GlassWin {
         self.region = None;
         unsafe {
             let all = CreateRectRgn(0, 0, 0, 0);
+            // O recorte do Windows é serrilhado (sem meio-tom): fica uns pixels por fora do
+            // vidro para não cortar a borda suave nem o filete de luz (antes as pontas das
+            // pílulas ficavam achatadas, com um degrau onde a curva encontra a reta).
+            let m = (2.0 * self.scale).ceil() as i32;
             for sh in shapes {
-                let (x, y, w, h) = (sh.x as i32, sh.y as i32, sh.w as i32, sh.h as i32);
-                let one = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, r, r);
+                let (x, y, w, h) = (sh.x.floor() as i32, sh.y.floor() as i32, sh.w.ceil() as i32, sh.h.ceil() as i32);
+                let one = CreateRoundRectRgn(x - m, y - m, x + w + m + 2, y + h + m + 2, r + 2 * m, r + 2 * m);
                 CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
                 let _ = DeleteObject(one.into());
             }
@@ -250,7 +254,9 @@ impl GlassWin {
         self.region_many = None;
         unsafe {
             let rgn = if r > 0 {
-                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, r, r)
+                // Uns pixels por fora do vidro: o recorte serrilhado não corta a borda suave.
+                let m = (2.0 * self.scale).ceil() as i32;
+                CreateRoundRectRgn(key.0 - m, key.1 - m, key.0 + key.2 + m + 2, key.1 + key.3 + m + 2, r + 2 * m, r + 2 * m)
             } else {
                 CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
             };

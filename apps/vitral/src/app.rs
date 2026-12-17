@@ -1435,7 +1435,10 @@ impl App {
         self.region = Some(key);
         unsafe {
             let d = (radius_px * 2.0).round() as i32;
-            let rgn = CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, d, d);
+            // Uns pixels por fora do vidro: o recorte do Windows é serrilhado e cortaria a
+            // borda suave e o filete de luz.
+            let m = (2.0 * self.scale).ceil() as i32;
+            let rgn = CreateRoundRectRgn(key.0 - m, key.1 - m, key.0 + key.2 + m + 2, key.1 + key.3 + m + 2, d + 2 * m, d + 2 * m);
             SetWindowRgn(self.hwnd, Some(rgn), false);
         }
     }
@@ -1648,6 +1651,11 @@ impl App {
             let ms = self.start.elapsed().as_millis();
             self.first_frame_ms = Some(ms);
             log::info!("primeiro quadro na tela em {ms} ms desde o início");
+            // Ao abrir sobra memória de montar tudo (ícones da bandeja, das IAs, fontes): devolve
+            // ao Windows uns segundos depois, sem esperar alguém abrir e fechar um menu.
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_TRIM, 12_000, None);
+            }
             let dir = vitral_core::paths::data_dir();
             crate::health::record_start(&dir, ms);
             if self.settings.get_bool("grupos_vidro", true) && !self.safe_mode && crate::deskicons::icons_visible() {

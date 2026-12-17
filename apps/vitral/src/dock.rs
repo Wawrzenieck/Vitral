@@ -1531,7 +1531,9 @@ impl Dock {
         self.region = Some(full);
         unsafe {
             let rgn = if radius > 0 {
-                CreateRoundRectRgn(key.0, key.1, key.0 + key.2 + 1, key.1 + key.3 + 1, radius, radius)
+                // Uns pixels por fora do vidro: o recorte serrilhado não corta a borda suave.
+                let m = (2.0 * s).ceil() as i32;
+                CreateRoundRectRgn(key.0 - m, key.1 - m, key.0 + key.2 + m + 2, key.1 + key.3 + m + 2, radius + 2 * m, radius + 2 * m)
             } else {
                 CreateRectRgn(key.0, key.1, key.0 + key.2, key.1 + key.3)
             };

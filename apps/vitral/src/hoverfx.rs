@@ -60,6 +60,12 @@ pub fn level(r: &D2D_RECT_F, on: bool) -> f32 {
     })
 }
 
+/// Nível atual (com curva suave) sem avançar a animação: para um segundo efeito no mesmo
+/// retângulo, no mesmo quadro (o realce já chamou `level`).
+pub fn peek(r: &D2D_RECT_F) -> f32 {
+    S.with_borrow(|s| s.levels.get(&key(r)).map_or(0.0, |l| l.v * l.v * (3.0 - 2.0 * l.v)))
+}
+
 /// Valor entre `off` (sem o mouse) e `on` (com o mouse), animado.
 pub fn mix(r: &D2D_RECT_F, hover: bool, off: f32, on: f32) -> f32 {
     off + (on - off) * level(r, hover)

@@ -669,7 +669,7 @@ fn draw_art(c: &Ctx, m: &MediaView, r: D2D_RECT_F, radius: f32) {
 }
 
 /// Desenha `f` com o conteúdo de `r` em escala `sc` e girado `rot` graus em volta do centro.
-fn with_spin(c: &Ctx, r: D2D_RECT_F, sc: f32, rot: f32, f: impl FnOnce()) {
+pub(crate) fn with_spin(c: &Ctx, r: D2D_RECT_F, sc: f32, rot: f32, f: impl FnOnce()) {
     if (sc - 1.0).abs() < 0.001 && rot.abs() < 0.01 {
         f();
         return;

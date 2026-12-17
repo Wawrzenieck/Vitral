@@ -538,3 +538,9 @@ CSV: `medicoes/vitral-2026-12-17_18-06-51.csv`.
 Build release, 3 min com o Thiago usando o PC: **17,2 MB de RAM privada média** (pico 19,6) e **0,63% de CPU média**, mas mediana 0% (10 de 73 amostras acima de 0,5%, nos momentos de uso).
 Anterior: 16,0 MB / 0,13% com uso leve. A onda do progresso antes só andava 1 vez por segundo (dava os "pulinhos"); agora anda a ~30 quadros por segundo **só** com a ilha aberta e a música tocando, num número inteiro de quadros do monitor. As barrinhas da pílula foram de 24 para ~30 quadros por segundo (24 num monitor de 60 Hz dava ritmo desigual).
 CSV: `medicoes/vitral-2026-12-17_19-47-08.csv`.
+
+## 2026-12-17 — Ícones da barra vivos, bordas do vidro sem degrau, devolução de memória ao abrir
+
+Build release em repouso, logo depois de abrir: antes **28,4–28,9 MB** (o Vitral só devolvia a memória sobrando da montagem depois que alguém abria e fechava um menu; nas medições anteriores o Thiago estava usando o PC, então isso acontecia). Agora ele devolve sozinho 12 s depois do primeiro quadro: **8,9 MB de média nos 3 min seguintes** (sobe aos poucos, 11,3 MB no fim, conforme as páginas voltam a ser usadas) e **0,03% de CPU**.
+Os ícones crescem/afundam com o realce que já existia (quadros só por ~0,2 s depois de o mouse mudar); o pulinho do volume dura 0,38 s.
+CSVs: `medicoes/vitral-2026-12-17_20-27-25.csv` (antes), `medicoes/vitral-2026-12-17_20-33-26.csv` (depois).

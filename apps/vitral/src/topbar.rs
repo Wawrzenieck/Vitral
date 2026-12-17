@@ -332,7 +332,7 @@ pub struct TopBar {
     /// Pequenas animações dos ícones (lixeira, Wi-Fi, bateria): o que foi visto por último
     /// e quando cada uma começou. Só rodam por um instante depois de uma mudança.
     icon_seen: IconSeen,
-    icon_anim: [Option<(Instant, u8)>; 3],
+    icon_anim: [Option<(Instant, u8)>; 4],
     pub volume: Option<(f32, bool)>,
     /// Brilho da tela do notebook (o Windows avisa quando muda).
     pub brightness: Option<u32>,
@@ -486,7 +486,7 @@ impl TopBar {
             net: NetState::default(),
             battery: None,
             icon_seen: IconSeen::default(),
-            icon_anim: [None; 3],
+            icon_anim: [None; 4],
             volume: None,
             brightness: None,
             stats_on: settings.get_bool("barra_cpu_memoria", false),
@@ -1140,7 +1140,7 @@ impl TopBar {
                 (p < 1.0).then_some((p, k))
             })
         };
-        let (trash_anim, net_anim, bat_anim) = (anim_p(ANIM_TRASH), anim_p(ANIM_NET), anim_p(ANIM_BATTERY));
+        let (trash_anim, net_anim, bat_anim, vol_anim) = (anim_p(ANIM_TRASH), anim_p(ANIM_NET), anim_p(ANIM_BATTERY), anim_p(ANIM_VOL));
         let trash_full = crate::shellitems::trash_full(self.hwnd);
         let assistant_on = self.assistant_on;
         let volume = self.volume;
@@ -1214,6 +1214,28 @@ impl TopBar {
                         c.fill_round(sr(c, r), c.s(6.0));
                     }
                 }
+            };
+            // Ícone "vivo": cresce um pouco com o mouse em cima e afunda ao apertar (molinha
+            // suave pelo realce), com `extra` para pulinhos próprios (volume, lixeira).
+            let pop = |c: &Ctx, r: D2D_RECT_F, id: Hit, extra: f32, f: &dyn Fn()| {
+                let hv = crate::hoverfx::peek(&r);
+                let pr = crate::hoverfx::level(&rect(r.left, r.top + 4000.0, r.right - r.left, r.bottom - r.top), pressed == Some(id));
+                // Itens largos (bateria) mexem menos: o mesmo movimento em pixels.
+                let size = (30.0 / (r.right - r.left).max(1.0)).min(1.0);
+                let k = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 + (0.09 * hv - 0.12 * pr) * size + extra };
+                draw::with_spin(c, sr(c, r), k, 0.0, || f());
+            };
+            // Glifo com uma sombra bem macia embaixo: destaca sobre o vidro claro e dá volume.
+            let icon = |c: &Ctx, fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, g: &str, r: D2D_RECT_F, a: f32| {
+                let dark = crate::appearance::light();
+                if dark {
+                    c.color(1.0, 1.0, 1.0, 0.35 * a);
+                } else {
+                    c.color(0.0, 0.0, 0.0, 0.28 * a);
+                }
+                text::draw(c.d2d, fmt, c.brush, g, sr(c, rect(r.left, r.top + 0.8, r.right - r.left, r.bottom - r.top)));
+                c.white(a);
+                text::draw(c.d2d, fmt, c.brush, g, sr(c, r));
             };
             let draw_info = |c: &Ctx, it: Info, r: D2D_RECT_F| {
                 hl(c, r, it.hit());
@@ -1292,22 +1314,26 @@ impl TopBar {
             // Casinha (primeiro): vai direto para a área de trabalho (clique de novo para voltar às janelas).
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Desktop);
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E80F}", sr(c, rect(x, 0.0, 30.0, bh)));
+            pop(c, r, Hit::Desktop, 0.0, &|| icon(c, &c.fonts.icon, "\u{E80F}", rect(x, 0.0, 30.0, bh), 0.92));
             hits.push((Hit::Desktop, r));
             x += 32.0;
             // Engrenagem: as Configurações do Vitral.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Settings);
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E713}", sr(c, rect(x, 0.0, 30.0, bh)));
+            // A engrenagem gira um pouquinho com o mouse em cima.
+            {
+                let hv = crate::hoverfx::peek(&r);
+                let pr = crate::hoverfx::level(&rect(r.left, r.top + 4000.0, r.right - r.left, r.bottom - r.top), pressed == Some(Hit::Settings));
+                let k = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 + 0.06 * hv - 0.12 * pr };
+                let rot = if crate::appearance::reduced_motion() { 0.0 } else { 60.0 * hv };
+                draw::with_spin(c, sr(c, r), k, rot, || icon(c, &c.fonts.icon, "\u{E713}", rect(x, 0.0, 30.0, bh), 0.92));
+            }
             hits.push((Hit::Settings, r));
             x += 32.0;
             // Painel de Controle.
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Panel);
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E9E9}", sr(c, rect(x, 0.0, 30.0, bh)));
+            pop(c, r, Hit::Panel, 0.0, &|| icon(c, &c.fonts.icon, "\u{E9E9}", rect(x, 0.0, 30.0, bh), 0.92));
             hits.push((Hit::Panel, r));
             x += 32.0;
             // Lixeira: com um pontinho quando tem algo dentro.
@@ -1330,8 +1356,7 @@ impl TopBar {
                 Some((p, _)) => dx = (p * std::f32::consts::PI * 6.0).sin() * 2.5 * (1.0 - p),
                 None => {}
             }
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E74D}", sr(c, rect(x + dx, dy, 30.0, bh)));
+            pop(c, r, Hit::Trash, 0.0, &|| icon(c, &c.fonts.icon, "\u{E74D}", rect(x + dx, dy, 30.0, bh), 0.92));
             if trash_full {
                 c.color(0.36, 0.72, 1.0, 1.0);
                 c.fill_round(sr(c, rect(x + 19.0 + dx, bh * 0.5 - 8.0 + dy, 5.0, 5.0)), c.s(2.5));
@@ -1340,8 +1365,7 @@ impl TopBar {
             x += 32.0;
             let r = rect(x, 3.0, 30.0, bh - 6.0);
             hl(c, r, Hit::Start);
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E721}", sr(c, rect(x, 0.0, 30.0, bh)));
+            pop(c, r, Hit::Start, 0.0, &|| icon(c, &c.fonts.icon, "\u{E721}", rect(x, 0.0, 30.0, bh), 0.92));
             hits.push((Hit::Start, r));
             x += 32.0;
             if assistant_on {
@@ -1468,14 +1492,17 @@ impl TopBar {
                 let r = rect(x - bw, 3.0, bw, bh - 6.0);
                 hl(c, r, Hit::Battery);
                 let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
-                c.white(0.9);
-                text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{pct}%"), sr(c, rect(r.left, 0.0, 38.0, bh)));
+
                 // Começou a carregar: a carga enche de baixo até o nível atual.
                 let frac = match bat_anim {
                     Some((p, _)) => pct as f32 / 100.0 * ease_out(p).max(0.08),
                     None => pct as f32 / 100.0,
                 };
-                draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), frac, col, charging);
+                pop(c, r, Hit::Battery, 0.0, &|| {
+                    c.white(0.9);
+                    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{pct}%"), sr(c, rect(r.left, 0.0, 38.0, bh)));
+                    draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), frac, col, charging);
+                });
                 hits.push((Hit::Battery, r));
                 x -= bw + 2.0;
                 }
@@ -1491,8 +1518,9 @@ impl TopBar {
                 Some((v, _)) if v < 0.67 => glyph::VOL2,
                 _ => glyph::VOL3,
             };
-            c.white(0.92);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
+            // Volume mudou: pulinho rápido (sobe e assenta).
+            let bump = vol_anim.map_or(0.0, |(p, _)| 0.16 * (p * std::f32::consts::PI).sin() * (1.0 - p * 0.5));
+            pop(c, r, Hit::Volume, bump, &|| icon(c, &c.fonts.icon, g, r, 0.92));
             hits.push((Hit::Volume, r));
             x -= 32.0;
             }
@@ -1512,8 +1540,7 @@ impl TopBar {
                 NetKind::Cellular => (glyph::CELL, 0.92),
                 NetKind::None => (glyph::WIFI, 0.3),
             };
-            c.white(a);
-            text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
+            pop(c, r, Hit::Net, 0.0, &|| icon(c, &c.fonts.icon, g, r, a));
             if net.kind == NetKind::Wifi && net.bars < 3 {
                 // Sinal fraco: risquinho laranja.
                 c.color(1.0, 0.62, 0.25, 0.95);
@@ -1566,9 +1593,9 @@ impl TopBar {
                 hl(c, r, Hit::Tray(*i));
                 if let Some(b) = bmp {
                     let ir = rect(r.left + 5.0, cy - 8.0, 16.0, 16.0);
-                    unsafe {
+                    pop(c, r, Hit::Tray(*i), 0.0, &|| unsafe {
                         c.d2d.DrawBitmap(b, Some(&sr(c, ir)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
-                    }
+                    });
                 }
                 hits.push((Hit::Tray(*i), r));
                 x -= 26.0;
@@ -3008,6 +3035,14 @@ impl TopBar {
 
     pub fn set_volume(&mut self, v: Option<(f32, bool)>) {
         if v != self.volume {
+            // Mudou de verdade (não é a primeira leitura): pulinho no ícone do som.
+            if self.volume.is_some() && v.is_some() {
+                let now = Instant::now();
+                let running = self.icon_anim[ANIM_VOL].is_some_and(|(t, _)| now.duration_since(t).as_secs_f32() * 1000.0 < ANIM_MS[ANIM_VOL] * 0.5);
+                if !running {
+                    self.icon_anim[ANIM_VOL] = Some((now, 0));
+                }
+            }
             self.volume = v;
             self.dirty = true;
             if let Some(p) = &mut self.panel {
@@ -3053,9 +3088,11 @@ struct IconSeen {
 const ANIM_TRASH: usize = 0;
 const ANIM_NET: usize = 1;
 const ANIM_BATTERY: usize = 2;
+/// O volume mudou: o ícone do som dá um pulinho.
+const ANIM_VOL: usize = 3;
 const TRASH_IN: u8 = 0;
 const TRASH_EMPTY: u8 = 1;
-const ANIM_MS: [f32; 3] = [900.0, 1100.0, 1200.0];
+const ANIM_MS: [f32; 4] = [900.0, 1100.0, 1200.0, 380.0];
 
 /// Saída suave (começa rápido e assenta).
 fn ease_out(t: f32) -> f32 {
