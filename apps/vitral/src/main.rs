@@ -35,6 +35,7 @@ mod pinwin;
 mod qrwin;
 mod sounds;
 mod quicklook;
+mod miniplayer;
 mod welcome;
 mod reading;
 mod ruler;

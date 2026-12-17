@@ -38,6 +38,14 @@ pub struct MediaInfo {
     pub playing: bool,
     pub can_prev: bool,
     pub can_next: bool,
+    /// Pular para um ponto da música funciona neste player?
+    pub can_seek: bool,
+    /// Aleatório ligado? `None`: o player não deixa mudar daqui.
+    pub shuffle: Option<bool>,
+    /// Repetir: 0 desligado, 1 esta música, 2 a lista. `None`: o player não deixa.
+    pub repeat: Option<u8>,
+    /// Velocidade (1.0 = normal). `None`: o player não deixa mudar.
+    pub rate: Option<f64>,
     /// Posição e duração conhecidas no instante `position_at`.
     pub position: Duration,
     pub duration: Duration,
@@ -72,11 +80,31 @@ pub enum Command {
     Prev,
     /// Pular para este ponto da música.
     Seek(Duration),
+    Shuffle(bool),
+    /// 0 desligado, 1 esta música, 2 a lista.
+    Repeat(u8),
+    /// Velocidade (1.0 = normal).
+    Rate(f64),
+}
+
+/// Um app que está com música aberta (para escolher qual a ilha controla).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    pub app_id: String,
+    pub source: String,
+    pub playing: bool,
+    /// É o que a ilha está mostrando agora.
+    pub current: bool,
 }
 
 enum Msg {
     Refresh,
+    /// O Windows trocou o player principal (alguém começou a tocar): volta a seguir o Windows.
     SessionChanged,
+    /// Um player abriu ou fechou.
+    SessionsChanged,
+    /// A pessoa escolheu este player na ilha.
+    Select(String),
     Cmd(Command),
     Stop,
 }
@@ -95,6 +123,8 @@ struct State {
     prev_album: String,
     /// Quantas vezes já tentou de novo a capa desta música.
     art_tries: u8,
+    /// Todos os players abertos agora.
+    players: Vec<Player>,
 }
 
 /// Assinatura barata da capa (tamanho + alguns pixels espalhados).
@@ -269,6 +299,18 @@ impl Media {
         }
     }
 
+    /// Players com música abertos agora (o que a ilha mostra vem marcado).
+    pub fn players(&self) -> Vec<Player> {
+        self.worker.as_ref().map(|w| w.state.lock().unwrap().players.clone()).unwrap_or_default()
+    }
+
+    /// Passa a mostrar e controlar este player (até outro começar a tocar).
+    pub fn select(&self, app_id: &str) {
+        if let Some(w) = &self.worker {
+            let _ = w.tx.send(Msg::Select(app_id.to_string()));
+        }
+    }
+
     /// Vigia: chamar de tempos em tempos (a ilha chama a cada 2 s). Se a thread travou numa
     /// etapa, troca por uma nova e devolve `true` (a ilha deve reler o estado).
     pub fn check(&mut self) -> bool {
@@ -365,7 +407,15 @@ fn read(ctx: &Ctx, session: &Session) -> windows_core::Result<(MediaInfo, Option
             position += ticks_to_duration(behind);
         }
     }
+    let ok = |r: windows_core::Result<bool>| r.unwrap_or(false);
+    let shuffle = if ok(controls.IsShuffleEnabled()) { Some(pb.IsShuffleActive().and_then(|v| v.Value()).unwrap_or(false)) } else { None };
+    let repeat = if ok(controls.IsRepeatEnabled()) { Some(pb.AutoRepeatMode().and_then(|v| v.Value()).map(|m| m.0.clamp(0, 2) as u8).unwrap_or(0)) } else { None };
+    let rate = if ok(controls.IsPlaybackRateEnabled()) { Some(pb.PlaybackRate().and_then(|v| v.Value()).unwrap_or(1.0)) } else { None };
     let info = MediaInfo {
+        can_seek: ok(controls.IsPlaybackPositionEnabled()),
+        shuffle,
+        repeat,
+        rate,
         title: props.Title()?.to_string_lossy(),
         artist: props.Artist()?.to_string_lossy(),
         album: props.AlbumTitle()?.to_string_lossy(),
@@ -473,6 +523,17 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
             }))
             .ok()
     };
+    let token2 = {
+        let tx = Mutex::new(tx.clone());
+        manager
+            .SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx.lock().unwrap().send(Msg::SessionsChanged);
+                Ok(())
+            }))
+            .ok()
+    };
+    // Player escolhido na ilha (None: segue o que o Windows considera principal).
+    let mut chosen: Option<String> = None;
     ctx.health.enter(Stage::Idle);
     let mut sub: Option<Subscribed> = None;
     let mut pending = Some(Msg::SessionChanged);
@@ -487,11 +548,20 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
         };
         match msg {
             Msg::Stop => break,
-            Msg::SessionChanged => {
+            Msg::Select(id) => {
+                log::info!("música: a ilha passa a controlar {id}");
+                chosen = Some(id);
+                pending = Some(Msg::SessionsChanged);
+            }
+            Msg::SessionChanged | Msg::SessionsChanged => {
+                if matches!(msg, Msg::SessionChanged) {
+                    chosen = None;
+                }
                 // Várias trocas seguidas (abrir um player novo gera algumas): fica só com a última.
                 while let Ok(m) = rx.try_recv() {
                     match m {
-                        Msg::SessionChanged | Msg::Refresh => {}
+                        Msg::SessionChanged => chosen = None,
+                        Msg::SessionsChanged | Msg::Refresh => {}
                         Msg::Stop => return,
                         other => {
                             pending = Some(other);
@@ -502,7 +572,27 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
                 ctx.health.enter(Stage::Unsubscribing);
                 sub = None;
                 ctx.health.enter(Stage::Subscribing);
-                if let Ok(s) = manager.GetCurrentSession() {
+                let all: Vec<Session> = manager.GetSessions().map(|l| l.into_iter().collect()).unwrap_or_default();
+                let id_of = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
+                // O escolhido fechou: volta a seguir o Windows.
+                if chosen.as_ref().is_some_and(|c| !all.iter().any(|s| id_of(s) == *c)) {
+                    chosen = None;
+                }
+                let pick = match &chosen {
+                    Some(c) => all.iter().find(|s| id_of(s) == *c).cloned(),
+                    None => manager.GetCurrentSession().ok(),
+                };
+                let current = pick.as_ref().map(id_of).unwrap_or_default();
+                let players: Vec<Player> = all
+                    .iter()
+                    .map(|s| {
+                        let id = id_of(s);
+                        let playing = s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).is_ok_and(|st| st == Status::Playing);
+                        Player { source: friendly_source(&id), current: id == current, app_id: id, playing }
+                    })
+                    .collect();
+                ctx.state.lock().unwrap().players = players;
+                if let Some(s) = pick {
                     match Subscribed::new(s, tx) {
                         Ok(x) => sub = Some(x),
                         Err(e) => log::warn!("música: não deu para acompanhar a sessão: {e}"),
@@ -534,6 +624,9 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
                         Command::Next => s.session.TrySkipNextAsync(),
                         Command::Prev => s.session.TrySkipPreviousAsync(),
                         Command::Seek(d) => s.session.TryChangePlaybackPositionAsync((d.as_nanos() / 100) as i64),
+                        Command::Shuffle(on) => s.session.TryChangeShuffleActiveAsync(on),
+                        Command::Repeat(m) => s.session.TryChangeAutoRepeatModeAsync(windows::Media::MediaPlaybackAutoRepeatMode(m.min(2) as i32)),
+                        Command::Rate(r) => s.session.TryChangePlaybackRateAsync(r),
                     };
                     if let Err(e) = r.and_then(|op| wait(op, STEP_TIMEOUT)) {
                         log::warn!("música: comando {c:?} falhou: {e}");
@@ -553,6 +646,9 @@ fn run(ctx: &Ctx, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
     drop(sub);
     if let Some(t) = token {
         let _ = manager.RemoveCurrentSessionChanged(t);
+    }
+    if let Some(t) = token2 {
+        let _ = manager.RemoveSessionsChanged(t);
     }
     ctx.health.enter(Stage::Idle);
 }

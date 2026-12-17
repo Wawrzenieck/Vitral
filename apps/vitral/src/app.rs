@@ -168,6 +168,48 @@ const HK_ASSIST: i32 = 60;
 const HK_DOCK: i32 = 70;
 /// Prévia rápida do arquivo selecionado no Explorer (Ctrl+Alt+P).
 const HK_QUICKLOOK: i32 = 31;
+/// Teclas do player (Espaço, ←, →, ↑, ↓) só enquanto o mouse está na ilha aberta com música.
+const HK_MEDIA: i32 = 32;
+/// Timer para dormir (1 s; 200 ms enquanto abaixa o som).
+const TIMER_SLEEP: usize = 64;
+/// Quanto tempo a troca de capa leva.
+const ART_FADE: Duration = Duration::from_millis(450);
+/// Os últimos segundos do timer para dormir abaixam o som aos poucos.
+const SLEEP_FADE: f32 = 12.0;
+
+/// Quando o timer para dormir pausa a música.
+enum SleepMode {
+    At(Instant),
+    /// No fim da música que está tocando (pelo nome dela).
+    EndOfTrack(String),
+}
+
+struct SleepTimer {
+    mode: SleepMode,
+    /// Qual botão: 0 = 15 min, 1 = 30, 2 = 60, 3 = fim da faixa.
+    preset: u8,
+    /// Abaixando o som: o nível de antes e de quem (programa do player ou None = PC todo).
+    fade: Option<(f32, Option<String>)>,
+}
+
+/// Este programa (caminho do executável, minúsculo) é o player `id` (AUMID ou nome do exe)?
+fn audio_matches(path: &str, id: &str) -> bool {
+    let id = id.to_lowercase();
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let stem = file.trim_end_matches(".exe");
+    let last = id.rsplit(['\\', '/']).next().unwrap_or(&id);
+    let ids = last.trim_end_matches(".exe");
+    if !stem.is_empty() && !ids.is_empty() && (ids == stem || (ids.len() >= 4 && !ids.contains('!') && stem.contains(ids))) {
+        return true;
+    }
+    // App da loja ("Pacote_hash!App"): o caminho do programa tem o nome do pacote.
+    if id.contains('!') {
+        if let Some(pkg) = id.split(['_', '!']).next().filter(|p| p.len() >= 4) {
+            return path.contains(pkg);
+        }
+    }
+    false
+}
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -245,6 +287,8 @@ struct Gfx {
     /// Capa atual na placa de vídeo (chave = endereço do Arc da capa).
     /// Capa da música e o "ambiente" dela (a capa reduzida a 12×12, esticada vira o fundo da ilha).
     art: Option<(usize, ID2D1Bitmap1, Option<ID2D1Bitmap1>)>,
+    /// A capa que está saindo (troca de música) e o fundo dela.
+    art_prev: Option<(ID2D1Bitmap1, Option<ID2D1Bitmap1>)>,
 }
 
 pub struct App {
@@ -274,6 +318,22 @@ pub struct App {
     /// Música (título, artista) cuja letra já foi pedida.
     lyrics_for: Option<(String, String)>,
     media_art: Option<Arc<Artwork>>,
+    /// Players de música abertos (os pontinhos da ilha).
+    players: Vec<vitral_media::Player>,
+    /// Volume do programa que toca: (chave no mixer, nível, mudo) e qual player/quando foi lido.
+    player_vol: Option<(String, f32, bool)>,
+    player_vol_at: Option<(Instant, String)>,
+    sleep: Option<SleepTimer>,
+    /// Depois que o timer pausou: quando devolver o volume, o nível e de quem.
+    sleep_restore: Option<(Instant, f32, Option<String>)>,
+    /// Troca de capa: quando começou, a cor de antes e a cor mostrada agora.
+    art_changed: Option<Instant>,
+    accent_from: [f32; 3],
+    accent_shown: [f32; 3],
+    /// Teclas do player registradas (mouse sobre a ilha aberta com música).
+    media_keys: bool,
+    /// Arrastando a capa para fora da ilha: onde pegou e se já virou mini player.
+    art_drag: Option<(f32, f32, bool)>,
     cursor: Option<(f32, f32)>,
     tracking: bool,
     user_hidden: bool,
@@ -604,6 +664,16 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             privacy: None,
             media_info: None,
             media_art: None,
+            players: Vec::new(),
+            player_vol: None,
+            player_vol_at: None,
+            sleep: None,
+            sleep_restore: None,
+            art_changed: None,
+            accent_from: [0.85, 0.85, 0.9],
+            accent_shown: [0.85, 0.85, 0.9],
+            media_keys: false,
+            art_drag: None,
             cursor: None,
             tracking: false,
             user_hidden: false,
@@ -911,6 +981,7 @@ enum Owner {
     Prefs,
     Conv,
     Assist,
+    Mini,
 }
 
 enum Action {
@@ -977,6 +1048,9 @@ fn main_loop() -> i32 {
                     }
                     if crate::convwheel::dirty() {
                         app.conv_frame();
+                    }
+                    if crate::miniplayer::dirty() {
+                        app.mini_frame();
                     }
                     if crate::quicklook::dirty() || crate::welcome::dirty() {
                         if let Some(g) = &app.gfx {
@@ -1077,7 +1151,7 @@ impl App {
                 self.dock = None;
             }
         }
-        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None });
+        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None, art_prev: None });
         if had_bar {
             if let Some(t) = &mut self.tray {
                 t.reset_bitmaps();
@@ -1134,7 +1208,7 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1180,7 +1254,8 @@ impl App {
             self.dirty = true;
             self.on_kind_maybe_changed();
         }
-        if self.dirty || self.island.is_animating() {
+        self.sync_media_keys();
+        if self.dirty || self.island.is_animating() || self.art_changed.is_some() {
             return Action::Render;
         }
         let mut wait: Option<Instant> = self.island.next_deadline();
@@ -1373,6 +1448,7 @@ impl App {
             self.dirty = true;
         }
         let note_count = self.note_matches().len();
+        let sleep_label = self.sleep_label();
         let Some(g) = self.gfx.as_mut() else { return Ok(()) };
 
         if live && self.bg_dirty {
@@ -1399,7 +1475,10 @@ impl App {
         // Capa nova → bitmap novo (só quando muda de música).
         let art_key = self.media_art.as_ref().map(|a| Arc::as_ptr(a) as usize);
         if g.art.as_ref().map(|(k, _, _)| *k) != art_key {
-            g.art = None;
+            // A capa que sai fica um instante: a nova entra por cima, girando de leve.
+            g.art_prev = g.art.take().map(|(_, b, a)| (b, a));
+            self.art_changed = Some(Instant::now());
+            self.accent_from = self.accent_shown;
             if let (Some(a), Some(k)) = (&self.media_art, art_key) {
                 watchdog::busy(watchdog::Ui::Cover);
                 match unsafe { create_bitmap(&g.gpu, a) } {
@@ -1438,7 +1517,31 @@ impl App {
                 scale: self.scale,
                 alpha: self.island.fade.value.clamp(0.0, 1.0),
             };
+            let art_t = self.art_changed.map_or(1.0, |t| (t.elapsed().as_secs_f32() / ART_FADE.as_secs_f32()).min(1.0));
+            let target = self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]);
+            let k = draw::ease_out(art_t);
+            let accent_now = [0, 1, 2].map(|i| self.accent_from[i] + (target[i] - self.accent_from[i]) * k);
+            self.accent_shown = accent_now;
+            if art_t >= 1.0 && self.art_changed.is_some() {
+                self.art_changed = None;
+                g.art_prev = None;
+            }
+            let player_dots: Vec<(bool, bool)> = self.players.iter().map(|p| (p.current, p.playing)).collect();
+            let app_mode = self.settings.get_bool("player_volume_app", false);
+            let app_name = self.media_info.as_ref().map(|i| i.source.clone()).unwrap_or_default();
+            let headphone = self.volume.as_ref().and_then(|v| v.device()).is_some_and(|d| {
+                let n = d.name.to_lowercase();
+                d.wireless || ["fone", "headphone", "headset", "earbud", "buds", "airpods", "auricular", "casque", "cuffie", "наушник", "ヘッド", "耳机"].iter().any(|w| n.contains(w))
+            });
             let view = self.media_info.as_ref().map(|info| draw::MediaView {
+                art_prev: g.art_prev.as_ref().map(|(b, _)| b),
+                ambient_prev: g.art_prev.as_ref().and_then(|(_, a)| a.as_ref()),
+                art_t,
+                players: &player_dots,
+                sleep: sleep_label.clone(),
+                app_vol: self.player_vol.as_ref().map(|(_, lv, mt)| (app_name.as_str(), *lv, *mt, app_mode)),
+                headphone,
+                mini: crate::miniplayer::is_open(),
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
                 levels,
@@ -1447,7 +1550,7 @@ impl App {
                 art: g.art.as_ref().map(|(_, b, _)| b),
                 ambient: g.art.as_ref().and_then(|(_, _, a)| a.as_ref()),
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
-                accent: self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]),
+                accent: accent_now,
             });
             let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness, glass: (shape, self.params.corner_radius * self.scale) };
             // Conteúdo novo entra subindo um pouquinho enquanto aparece.
@@ -2218,6 +2321,10 @@ impl App {
             r.push(rc);
         }
         owner.resize(r.len(), Owner::Assist);
+        if let Some(rc) = crate::miniplayer::screen_rect() {
+            r.push(rc);
+        }
+        owner.resize(r.len(), Owner::Mini);
         self.region_owner = owner;
         if r != self.regions {
             if let Some(c) = &self.capture {
@@ -3575,6 +3682,9 @@ impl App {
         self.island.set_media(has, playing, Instant::now());
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
+        self.players = m.players();
+        self.refresh_player_vol(false);
+        crate::miniplayer::invalidate();
         self.request_lyrics();
         self.sync_desktop_info();
         self.dirty = true;
@@ -4172,6 +4282,29 @@ impl App {
             return false;
         }
         let l = draw::media_layout(self.body_shape(), self.scale);
+        // Etiqueta ao lado do volume: a barra mexe no PC todo ou só no player.
+        if self.player_vol.is_some() && draw::hit(&l.vol_app, x, y) {
+            self.toggle_preference("player_volume_app", false);
+            self.save_settings();
+            self.refresh_player_vol(true);
+            self.dirty = true;
+            return true;
+        }
+        if self.settings.get_bool("player_volume_app", false) && self.player_vol.is_some() {
+            if draw::hit(&l.vol_icon, x, y) {
+                let mute = self.player_vol.as_ref().is_some_and(|p| p.2);
+                self.set_player_vol(None, Some(!mute));
+                return true;
+            }
+            if draw::hit(&l.vol_hit, x, y) {
+                self.set_player_vol(Some(((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0)), None);
+                return true;
+            }
+        }
+        if self.click_media_controls(&l, x, y) {
+            self.dirty = true;
+            return true;
+        }
         // Volume: o ícone liga/desliga o mudo; a barra muda o nível.
         if let Some(v) = &self.volume {
             if draw::hit(&l.vol_icon, x, y) {
@@ -4229,6 +4362,388 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Fileira de baixo do player e pontinhos dos players.
+    fn click_media_controls(&mut self, l: &draw::MediaLayout, x: f32, y: f32) -> bool {
+        if self.players.len() > 1 {
+            if let Some(i) = (0..self.players.len().min(6)).find(|&i| draw::hit(&l.dot(i, self.scale), x, y)) {
+                if let Some(m) = &self.media {
+                    m.select(&self.players[i].app_id);
+                }
+                for (k, p) in self.players.iter_mut().enumerate() {
+                    p.current = k == i;
+                }
+                return true;
+            }
+        }
+        let Some(m) = &self.media else { return false };
+        if draw::hit(&l.shuffle, x, y) {
+            if let Some(info) = &mut self.media_info {
+                if let Some(on) = info.shuffle {
+                    info.shuffle = Some(!on);
+                    m.send(Command::Shuffle(!on));
+                }
+            }
+            return true;
+        }
+        if draw::hit(&l.repeat, x, y) {
+            if let Some(info) = &mut self.media_info {
+                if let Some(r) = info.repeat {
+                    // Desligado → a lista → esta música → desligado.
+                    let next = match r {
+                        0 => 2,
+                        2 => 1,
+                        _ => 0,
+                    };
+                    info.repeat = Some(next);
+                    m.send(Command::Repeat(next));
+                }
+            }
+            return true;
+        }
+        if draw::hit(&l.back10, x, y) {
+            self.seek_by(-10.0);
+            return true;
+        }
+        if draw::hit(&l.fwd10, x, y) {
+            self.seek_by(10.0);
+            return true;
+        }
+        if draw::hit(&l.rate, x, y) {
+            if let Some(info) = &mut self.media_info {
+                if let Some(r) = info.rate {
+                    const RATES: [f64; 5] = [1.0, 1.25, 1.5, 2.0, 0.75];
+                    let i = RATES.iter().position(|v| (v - r).abs() < 0.05).map_or(0, |i| (i + 1) % RATES.len());
+                    info.rate = Some(RATES[i]);
+                    m.send(Command::Rate(RATES[i]));
+                }
+            }
+            return true;
+        }
+        if draw::hit(&l.sleep, x, y) {
+            self.cycle_sleep();
+            return true;
+        }
+        if draw::hit(&l.output, x, y) {
+            // Abre a aba de saídas de som (alto-falante, fone, Bluetooth...).
+            self.island.set_tab(crate::island::Tab::Audio);
+            self.audio_outs = vitral_system::audio::outputs();
+            self.island.tab_rows = self.tab_list().len();
+            return true;
+        }
+        if draw::hit(&l.mini, x, y) {
+            self.toggle_mini(None);
+            return true;
+        }
+        false
+    }
+
+    /// Pula `secs` segundos (negativo volta) na música.
+    fn seek_by(&mut self, secs: f32) {
+        let (Some(info), Some(m)) = (&mut self.media_info, &self.media) else { return };
+        if !info.can_seek || info.duration.as_secs() == 0 {
+            return;
+        }
+        let now = info.position_now().as_secs_f32();
+        let to = Duration::from_secs_f32((now + secs).clamp(0.0, info.duration.as_secs_f32() - 1.0).max(0.0));
+        m.send(Command::Seek(to));
+        info.position = to;
+        info.position_at = Some(Instant::now());
+        self.dirty = true;
+        crate::miniplayer::invalidate();
+    }
+
+    /// Relê o volume do programa que toca (no mixer do Windows). No máximo a cada 4 s.
+    fn refresh_player_vol(&mut self, force: bool) {
+        let Some(id) = self.media_info.as_ref().map(|i| i.app_id.clone()).filter(|i| !i.is_empty()) else {
+            self.player_vol = None;
+            return;
+        };
+        if !force && self.player_vol_at.as_ref().is_some_and(|(t, k)| *k == id && t.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        self.player_vol_at = Some((Instant::now(), id.clone()));
+        self.player_vol = vitral_system::audio::app_volumes().into_iter().find(|a| !a.key.is_empty() && audio_matches(&a.key, &id)).map(|a| (a.key, a.volume, a.muted));
+    }
+
+    /// Muda o volume (e/ou o mudo) só do programa que toca.
+    fn set_player_vol(&mut self, level: Option<f32>, mute: Option<bool>) {
+        let Some((key, lv, mt)) = &mut self.player_vol else { return };
+        vitral_system::audio::set_app(key, level, mute);
+        if let Some(x) = level {
+            *lv = x.clamp(0.0, 1.0);
+            if x > 0.0 {
+                *mt = false;
+            }
+        }
+        if let Some(m) = mute {
+            *mt = m;
+        }
+        self.dirty = true;
+    }
+
+    /// Timer para dormir: desligado → 15 → 30 → 60 min → fim da faixa → desligado.
+    fn cycle_sleep(&mut self) {
+        self.stop_sleep_fade();
+        let next = self.sleep.as_ref().map_or(0, |s| s.preset + 1);
+        let now = Instant::now();
+        let mode = match next {
+            0 => Some(SleepMode::At(now + Duration::from_secs(15 * 60))),
+            1 => Some(SleepMode::At(now + Duration::from_secs(30 * 60))),
+            2 => Some(SleepMode::At(now + Duration::from_secs(60 * 60))),
+            3 => self.media_info.as_ref().map(|i| SleepMode::EndOfTrack(i.title.clone())),
+            _ => None,
+        };
+        self.sleep = mode.map(|mode| SleepTimer { mode, preset: next as u8, fade: None });
+        log::info!("timer para dormir: {}", self.sleep_label().unwrap_or_else(|| "desligado".into()));
+        unsafe {
+            if self.sleep.is_some() {
+                let _ = SetTimer(Some(self.hwnd), TIMER_SLEEP, 1000, None);
+            } else if self.sleep_restore.is_none() {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+            }
+        }
+    }
+
+    /// Quanto falta no timer para dormir ("28 min", "40 s", "Fim da faixa").
+    fn sleep_label(&self) -> Option<String> {
+        let s = self.sleep.as_ref()?;
+        Some(match &s.mode {
+            SleepMode::At(t) => {
+                let left = t.saturating_duration_since(Instant::now()).as_secs();
+                if left >= 60 { format!("{} min", left.div_ceil(60)) } else { format!("{left} s") }
+            }
+            SleepMode::EndOfTrack(_) => vitral_core::i18n::tr("Fim da faixa").into_owned(),
+        })
+    }
+
+    /// Nível agora de quem o timer abaixa (o programa do player, se achado; senão o PC).
+    fn sleep_level(&self) -> Option<(f32, Option<String>)> {
+        if let Some((key, lv, _)) = &self.player_vol {
+            return Some((*lv, Some(key.clone())));
+        }
+        self.volume.as_ref().and_then(|v| v.get()).map(|(l, _)| (l, None))
+    }
+
+    fn set_sleep_level(&mut self, level: f32, key: &Option<String>) {
+        match key {
+            Some(k) => {
+                vitral_system::audio::set_app(k, Some(level), None);
+                if let Some(p) = self.player_vol.as_mut().filter(|p| p.0 == *k) {
+                    p.1 = level;
+                }
+            }
+            None => {
+                if let Some(v) = &self.volume {
+                    v.set(level);
+                }
+            }
+        }
+    }
+
+    /// Desligou o timer no meio do abaixar: devolve o som como estava.
+    fn stop_sleep_fade(&mut self) {
+        if let Some((lv, key)) = self.sleep.as_mut().and_then(|s| s.fade.take()) {
+            self.set_sleep_level(lv, &key);
+        }
+    }
+
+    fn sleep_tick(&mut self) {
+        let now = Instant::now();
+        if let Some((at, lv, key)) = self.sleep_restore.clone() {
+            if now >= at {
+                self.set_sleep_level(lv, &key);
+                self.sleep_restore = None;
+            }
+        }
+        let info = self.media_info.clone();
+        let playing = info.as_ref().is_some_and(|i| i.playing);
+        let left = match self.sleep.as_ref().map(|s| &s.mode) {
+            None => {
+                if self.sleep_restore.is_none() {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_SLEEP);
+                    }
+                }
+                return;
+            }
+            Some(SleepMode::At(t)) => Some(t.saturating_duration_since(now).as_secs_f32()),
+            Some(SleepMode::EndOfTrack(title)) => match &info {
+                // Já trocou de música: hora de pausar.
+                Some(i) if i.title != *title => Some(0.0),
+                Some(i) if i.duration.as_secs() > 0 => Some(i.duration.saturating_sub(i.position_now()).as_secs_f32()),
+                _ => None,
+            },
+        };
+        let Some(left) = left else { return };
+        if left < 0.5 {
+            if playing {
+                if let Some(m) = &self.media {
+                    m.send(Command::PlayPause);
+                }
+            }
+            let fade = self.sleep.take().and_then(|s| s.fade);
+            if let Some((lv, key)) = fade {
+                // Devolve o volume depois que a música parou (para a próxima vez não começar mudo).
+                self.sleep_restore = Some((now + Duration::from_millis(1500), lv, key));
+            }
+            log::info!("timer para dormir: música pausada");
+            let text = vitral_core::i18n::tr("Música pausada. Boa noite!").into_owned();
+            self.island.show_popup(Popup::Agent { name: "Timer para dormir".into(), working: false, text }, now);
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_SLEEP, 500, None);
+            }
+        } else if left <= SLEEP_FADE && playing {
+            if self.sleep.as_ref().is_some_and(|s| s.fade.is_none()) {
+                let lvl = self.sleep_level();
+                if let (Some(s), Some(l)) = (self.sleep.as_mut(), lvl) {
+                    s.fade = Some(l);
+                }
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_SLEEP, 200, None);
+                }
+            }
+            if let Some((lv, key)) = self.sleep.as_ref().and_then(|s| s.fade.clone()) {
+                self.set_sleep_level(lv * (left / SLEEP_FADE).clamp(0.0, 1.0), &key);
+            }
+        }
+        if self.island.kind == Kind::Expanded && self.island.view() == crate::island::Tab::Music {
+            self.dirty = true;
+        }
+    }
+
+    /// Liga as teclas do player só enquanto o mouse está sobre a ilha aberta com música.
+    fn sync_media_keys(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+        let want = self.island.kind == Kind::Expanded
+            && self.island.view() == crate::island::Tab::Music
+            && self.island.has_media
+            && self.cursor.is_some()
+            && !self.note_focus
+            && self.media.is_some();
+        if want == self.media_keys {
+            return;
+        }
+        self.media_keys = want;
+        const KEYS: [u32; 5] = [0x20, 0x25, 0x27, 0x26, 0x28];
+        unsafe {
+            for (i, vk) in KEYS.iter().enumerate() {
+                let id = HK_MEDIA + i as i32;
+                if want {
+                    let _ = RegisterHotKey(Some(self.hwnd), id, MOD_NOREPEAT, *vk);
+                } else {
+                    let _ = UnregisterHotKey(Some(self.hwnd), id);
+                }
+            }
+        }
+    }
+
+    /// Espaço toca/pausa, ← → trocam de música, ↑ ↓ mudam o volume.
+    fn media_key(&mut self, k: i32) {
+        let Some(m) = &self.media else { return };
+        match k {
+            0 => m.send(Command::PlayPause),
+            1 => m.send(Command::Prev),
+            2 => m.send(Command::Next),
+            _ => {
+                let step = if k == 3 { 0.05 } else { -0.05 };
+                if self.settings.get_bool("player_volume_app", false) && self.player_vol.is_some() {
+                    let lv = self.player_vol.as_ref().map_or(1.0, |p| p.1);
+                    self.set_player_vol(Some((lv + step).clamp(0.0, 1.0)), None);
+                } else if let Some(v) = &self.volume {
+                    if let Some((lv, _)) = v.get() {
+                        v.set((lv + step).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Abre (perto de `at`, ou onde estava) ou fecha o mini player.
+    fn toggle_mini(&mut self, at: Option<POINT>) {
+        if crate::miniplayer::is_open() {
+            if at.is_none() {
+                crate::miniplayer::close();
+                self.sync_regions();
+            }
+            return;
+        }
+        let Some(g) = &self.gfx else { return };
+        let saved = if at.is_none() {
+            self.settings.get("mini_player_pos").and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            })
+        } else {
+            None
+        };
+        let at = at.unwrap_or_else(|| {
+            let mut p = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+            }
+            POINT { x: p.x, y: p.y + 140 }
+        });
+        if let Err(e) = crate::miniplayer::open(&g.gpu, self.hwnd, self.opts.prints, at, saved) {
+            log::warn!("mini player: não deu para abrir ({e})");
+        }
+        self.sync_regions();
+        self.dirty = true;
+    }
+
+    fn mini_frame(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        let view = self.media_info.as_ref().map(|i| crate::miniplayer::View {
+            title: i.title.clone(),
+            artist: i.artist.clone(),
+            playing: i.playing,
+            can_prev: i.can_prev,
+            can_next: i.can_next,
+            frac: (i.duration.as_secs() > 0).then(|| i.position_now().as_secs_f32() / i.duration.as_secs_f32()),
+            accent: self.accent_shown,
+            art: g.art.as_ref().map(|(_, b, _)| b.clone()),
+        });
+        crate::miniplayer::frame(&g.gpu, self.capture.as_ref(), self.quality, view.as_ref());
+    }
+
+    fn on_mini(&mut self, o: crate::miniplayer::Out) {
+        use crate::miniplayer::Out;
+        match o {
+            Out::PlayPause | Out::Next | Out::Prev => {
+                if let Some(m) = &self.media {
+                    m.send(match o {
+                        Out::PlayPause => Command::PlayPause,
+                        Out::Next => Command::Next,
+                        _ => Command::Prev,
+                    });
+                }
+            }
+            Out::Seek(f) => {
+                if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
+                    if info.duration.as_secs() > 0 {
+                        let to = info.duration.mul_f32(f);
+                        m.send(Command::Seek(to));
+                        info.position = to;
+                        info.position_at = Some(Instant::now());
+                    }
+                }
+                crate::miniplayer::invalidate();
+            }
+            Out::Focus => {
+                if let Some(info) = &self.media_info {
+                    crate::player::bring_to_front(&info.app_id, &info.title);
+                }
+            }
+            Out::Moved(x, y) => {
+                self.settings.set("mini_player_pos", &format!("{x},{y}"));
+                self.save_settings();
+                self.sync_regions();
+            }
+            Out::Closed => self.sync_regions(),
+        }
+        self.dirty = true;
     }
 
     fn click_agents(&mut self, x: f32, y: f32) -> bool {
@@ -4399,6 +4914,10 @@ impl App {
                     playing: true,
                     can_prev: true,
                     can_next: true,
+                    can_seek: true,
+                    shuffle: Some(true),
+                    repeat: Some(0),
+                    rate: Some(1.0),
                     position: Duration::from_secs(64),
                     duration: Duration::from_secs(215),
                     position_at: Some(Instant::now()),
@@ -6228,6 +6747,7 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             crate::assistant::invalidate();
             crate::quicklook::invalidate();
             crate::welcome::invalidate();
+            crate::miniplayer::invalidate();
             return LRESULT(0);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
@@ -6235,6 +6755,14 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         if crate::convwheel::hwnd() == Some(hwnd) {
             return crate::convwheel::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::miniplayer::hwnd() == Some(hwnd) {
+            let gpu = a.gfx.as_ref().map(|g| &g.gpu);
+            let (r, out) = crate::miniplayer::handle(msg, wp, lp, gpu);
+            for o in out {
+                a.on_mini(o);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if crate::quicklook::hwnd() == Some(hwnd) {
             let gpu = a.gfx.as_ref().map(|g| &g.gpu);
@@ -6421,7 +6949,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             crate::island::Tab::Music => {
                                 let l = draw::media_layout(a.body_shape(), a.scale);
-                                if draw::hit(&l.vol_hit, x, y) {
+                                // Capa arrastada para fora da ilha: vira o mini player.
+                                if let Some((sx, sy, false)) = a.art_drag {
+                                    if (x - sx).hypot(y - sy) > 36.0 * a.scale {
+                                        a.art_drag = Some((sx, sy, true));
+                                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                                        let mut p = POINT::default();
+                                        let _ = GetCursorPos(&mut p);
+                                        a.toggle_mini(Some(p));
+                                    }
+                                    return LRESULT(0);
+                                }
+                                if draw::hit(&l.vol_hit, x, y) && a.settings.get_bool("player_volume_app", false) && a.player_vol.is_some() {
+                                    a.set_player_vol(Some(((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0)), None);
+                                } else if draw::hit(&l.vol_hit, x, y) {
                                     if let Some(v) = &a.volume {
                                         v.set(((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0));
                                     }
@@ -6440,9 +6981,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.dirty = true;
                 LRESULT(0)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lp.0 & 0xffff) as i16 as f32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+                // Pegou a capa: se arrastar para fora, vira o mini player.
+                if a.island.kind == Kind::Expanded && a.island.view() == crate::island::Tab::Music && a.island.has_media {
+                    let l = draw::media_layout(a.body_shape(), a.scale);
+                    if draw::hit(&l.art, x, y) {
+                        a.art_drag = Some((x, y, false));
+                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
                 let x = (lp.0 & 0xffff) as i16 as f32;
                 let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+                if let Some((_, _, turned)) = a.art_drag.take() {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    if turned {
+                        return LRESULT(0);
+                    }
+                }
                 if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
@@ -6481,6 +7041,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.dirty = true;
                     }
                     return LRESULT(0);
+                }
+                // Rodinha sobre a barra de progresso: anda 5 s na música.
+                if a.island.kind == Kind::Expanded && a.island.view() == crate::island::Tab::Music {
+                    if let Some((cx, cy)) = a.cursor {
+                        let l = draw::media_layout(a.body_shape(), a.scale);
+                        if draw::hit(&l.bar_hit, cx, cy) {
+                            a.seek_by(if (((wp.0 >> 16) & 0xffff) as i16) > 0 { 5.0 } else { -5.0 });
+                            return LRESULT(0);
+                        }
+                    }
                 }
                 // Rodinha sobre a ilha: volume (2% por "clique" da rodinha).
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
@@ -6576,6 +7146,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_PREFERENCES => a.open_preferences(),
                     HK_CONVERT => a.convert_selection(),
                     HK_QUICKLOOK => a.quick_look(),
+                    id if (HK_MEDIA..HK_MEDIA + 5).contains(&id) => a.media_key(id - HK_MEDIA),
                     HK_AI => {
                         let prev = GetForegroundWindow();
                         a.ai_text_begin(prev, usize::MAX);
@@ -6672,6 +7243,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_QUIT => PostQuitMessage(0),
                     TIMER_MUSIC_PULSE => a.music_pulse_tick(),
+                    TIMER_SLEEP => a.sleep_tick(),
                     TIMER_WELCOME => {
                         let _ = KillTimer(Some(hwnd), TIMER_WELCOME);
                         a.open_welcome();
@@ -7050,6 +7622,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if hit(Owner::Conv) {
                     crate::convwheel::mark_bg_dirty();
                 }
+                if hit(Owner::Mini) {
+                    crate::miniplayer::mark_bg_dirty();
+                }
                 if let (true, Some(s)) = (hit(Owner::Switcher), &mut a.switcher) {
                     if let Some(w) = s.win_mut() {
                         w.bg_dirty = true;
@@ -7330,5 +7905,20 @@ fn phone_power(kind: &str) -> Option<String> {
             Some(vitral_core::i18n::tr("Desligamento cancelado").into_owned())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod player_tests {
+    use super::audio_matches;
+
+    #[test]
+    fn player_audio_is_found_by_exe_or_package() {
+        assert!(audio_matches(r"c:\users\x\appdata\roaming\spotify\spotify.exe", "Spotify.exe"));
+        assert!(audio_matches(r"c:\program files (x86)\microsoft\edge\application\msedge.exe", "MSEdge"));
+        assert!(audio_matches(r"c:\program files\google\chrome\application\chrome.exe", "Chrome"));
+        assert!(audio_matches(r"c:\program files\windowsapps\spotifyab.spotifymusic_1.2.3.4_x64__zpdnekdrzrea0\spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(!audio_matches(r"c:\program files\google\chrome\application\chrome.exe", "Spotify.exe"));
+        assert!(!audio_matches(r"c:\windows\explorer.exe", ""));
     }
 }

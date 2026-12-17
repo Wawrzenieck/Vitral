@@ -22,6 +22,11 @@ pub struct Fonts {
     pub title_right: IDWriteTextFormat,
     /// Ícone pequeno (raio dentro da bateria).
     pub small_icon: IDWriteTextFormat,
+    /// Texto pequeno centralizado e alinhado à direita (fileira de controles do player).
+    pub small_center: IDWriteTextFormat,
+    pub small_right: IDWriteTextFormat,
+    /// O "10" miudinho dos botões de voltar/avançar 10 s.
+    pub tiny_center: IDWriteTextFormat,
     /// Texto normal alinhado à direita (relógio da barra).
     pub body_right: IDWriteTextFormat,
     /// Texto normal centralizado (calendário).
@@ -77,6 +82,9 @@ impl Fonts {
             button: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5 * scale, c)?,
             title_right: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             small_icon: format(f, icons, DWRITE_FONT_WEIGHT_NORMAL, 9.0 * scale, c)?,
+            small_center: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale, c)?,
+            small_right: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            tiny_center: format(f, ui, DWRITE_FONT_WEIGHT_BOLD, 7.5 * scale, c)?,
             body_right: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             body_center: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, c)?,
             big: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 40.0 * scale, c)?,

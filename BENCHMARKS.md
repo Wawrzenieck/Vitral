@@ -519,3 +519,10 @@ CSV: `medicoes/vitral-2026-12-16_23-59-05.csv`.
 Build release, logo depois de abrir (com as boas-vindas na tela). 3 minutos: **24,6 MB de RAM privada média** (pico 25,7) e **0,007% de CPU média** (pico 0,16%).
 Menos que a medição anterior (25,2 MB, 0,09%). Sons, ícones tingidos e pulso vêm desligados; os sons só carregam o winmm.dll no primeiro toque; a prévia e as boas-vindas não gastam nada fechadas; o pulso só roda (33 ms) com a opção ligada e música tocando.
 CSV: `medicoes/vitral-2026-12-17_07-07-58.csv`.
+
+## 2026-12-17 — Player completo: aleatório, repetir, ±10 s, velocidade, vários players, volume só do player, saída de som, timer para dormir, mini player, capa animada e atalhos
+
+Build release, uso normal. Em repouso (3 min): **17,5 MB de RAM privada média** (pico 18,0) e **0,03% de CPU média** (pico 0,48%).
+Medição anterior: 24,6 MB, 0,007%. Uma primeira medição com o Thiago usando a ilha e o dock deu 3% de média (picos de 18%) por causa das animações em uso; em repouso volta a 0%.
+O timer para dormir só acorda (1 s, 200 ms ao abaixar o som) enquanto está ligado; o mini player só existe aberto e redesenha 1 vez por segundo tocando; a troca de capa anima 0,45 s; as teclas do player só ficam registradas com o mouse sobre a ilha aberta.
+CSV: `medicoes/vitral-2026-12-17_08-01-43.csv`.

@@ -386,9 +386,9 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
                 _ => {
                     let rows = if c.rows > 0 { 6.0 + c.rows.min(MAX_ROWS) as f32 * ROW_H } else { 0.0 };
                     let (w, h) = if c.view == Tab::Music && c.lyrics {
-                        (440.0, 196.0)
+                        (440.0, 228.0)
                     } else if c.view == Tab::Music {
-                        (440.0, 146.0)
+                        (440.0, 176.0)
                     } else {
                         (440.0, 124.0 + c.agents.min(3) as f32 * 26.0)
                     };
