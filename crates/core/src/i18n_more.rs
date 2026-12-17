@@ -776,6 +776,7 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Música pausada. Boa noite!", "Musique en pause. Bonne nuit !", "Musica in pausa. Buonanotte!", "Музыка на паузе. Спокойной ночи!", "音楽を一時停止しました。おやすみなさい！"),
     ("Timer para dormir", "Minuterie de sommeil", "Timer per dormire", "Таймер сна", "スリープタイマー"),
     ("Nada tocando agora", "Rien en lecture", "Niente in riproduzione", "Ничего не играет", "再生中のものはありません"),
+    ("Mudo", "Muet", "Muto", "Без звука", "ミュート"),
     ("Tirado dos fixados.", "Désépinglé.", "Non più fissato.", "Откреплено.", "ピン留めを外しました。"),
     ("App do Google fixo no centro (o X volta à tela inicial)", "App Google fixée au centre (le X revient à l’accueil)", "App Google fissa al centro (la X torna alla home)", "Приложение Google по центру (X возвращает на главный экран)", "Google アプリを中央に固定 (X でホームに戻る)"),
     ("App do Google no centro", "App Google au centre", "App Google al centro", "Google по центру", "Google アプリを中央に"),

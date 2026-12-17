@@ -1704,7 +1704,7 @@ impl TopBar {
         let audio = if kind == PanelKind::Sound { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
             PanelKind::Net => (330.0, 316.0),
-            PanelKind::Sound => (330.0, 128.0 + audio.extra_h()),
+            PanelKind::Sound => (330.0, 178.0 + audio.extra_h()),
             PanelKind::Power => (330.0, 190.0),
             PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
@@ -2611,7 +2611,7 @@ impl TopBar {
                 if let Some(d) = p.drag {
                     let r = p.hits.iter().find(|(h, _)| *h == d).map(|(_, r)| *r);
                     if let Some(r) = r {
-                        let v = ((pt.0 - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
+                        let v = slider_value(&r, pt);
                         apply_slider(d, v, volume, self.hmon, &mut self.brightness, p);
                     }
                 }
@@ -2627,7 +2627,7 @@ impl TopBar {
                     unsafe {
                         SetCapture(p.win.hwnd);
                     }
-                    let v = ((pt.0 - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
+                    let v = slider_value(&r, pt);
                     apply_slider(h, v, volume, self.hmon, &mut self.brightness, p);
                     p.dirty = true;
                 }
@@ -3336,23 +3336,6 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
     }
 }
 
-fn tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
-    match on {
-        Some(true) => c.accent(crate::hoverfx::mix(&r, hover, 0.85, 0.95)),
-        _ => c.white(crate::hoverfx::mix(&r, hover, 0.1, 0.17)),
-    }
-    c.fill_round(sr(c, r), c.s(12.0));
-    let ink = |a: f32| if on == Some(true) { c.on_accent(a) } else { c.white(a) };
-    ink(if on.is_some() { 0.98 } else { 0.4 });
-    text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, sr(c, rect(r.left + 10.0, r.top + 8.0, 26.0, 26.0)));
-    unsafe {
-        let t: Vec<u16> = title.encode_utf16().collect();
-        c.d2d.DrawText(&t, &c.fonts.title, &sr(c, rect(r.left + 12.0, r.top + 34.0, r.right - r.left - 20.0, 20.0)), c.brush, windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-    }
-    ink(0.75);
-    text::draw(c.d2d, &c.fonts.small, c.brush, sub, sr(c, rect(r.left + 12.0, r.top + 52.0, r.right - r.left - 20.0, 16.0)));
-}
-
 // ---------- uso das IAs ----------
 
 /// IAs fixadas/ocultas. Versões antigas guardavam cada limite ("codex.semana"): vira a IA ("codex").
@@ -3706,6 +3689,17 @@ fn ai_brand(name: &str) -> (f32, f32, f32) {
     }
 }
 
+/// Valor (0 a 1) do ponto `pt` numa barra: de baixo para cima se ela for em pé.
+fn slider_value(r: &D2D_RECT_F, pt: (f32, f32)) -> f32 {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if h > w * 1.4 {
+        // Margem embaixo e em cima para dar para chegar a 0% e 100% com folga.
+        ((r.bottom - 8.0 - pt.1) / (h - 16.0)).clamp(0.0, 1.0)
+    } else {
+        ((pt.0 - r.left) / w).clamp(0.0, 1.0)
+    }
+}
+
 fn slider(c: &Ctx, r: D2D_RECT_F, v: f32) {
     let cy = (r.top + r.bottom) * 0.5;
     c.white(0.18);
@@ -3868,50 +3862,160 @@ fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
         (PHit::Hotspot, Some(false), "\u{E88A}", "Ponto de acesso", "Compartilhar a internet".to_string()),
         (PHit::Vpn, Some(false), "\u{E705}", "VPN", "Conectar".to_string()),
     ];
+    let _ = (tw, th);
     let mut y = pad;
-    for (k, (id, on, g, title, sub)) in tiles.iter().enumerate() {
-        let r = rect(pad + (k % 2) as f32 * (tw + pad), y, tw, th);
-        tile(c, r, *on, hover == Some(*id), g, title, sub);
+    // Em cima: Wi-Fi e Bluetooth em blocos largos (acesos = claros, com o ícone colorido).
+    let ww = (pw - pad * 2.0 - 10.0) * 0.5;
+    for (k, (id, on, g, title, sub)) in tiles.iter().take(2).enumerate() {
+        let r = rect(pad + k as f32 * (ww + 10.0), y, ww, 62.0);
+        wide_tile(c, r, *on, hover == Some(*id), g, title, sub);
         hits.push((*id, r));
-        if k % 2 == 1 {
-            y += th + 10.0;
-        }
     }
-    y += 6.0;
+    y += 62.0 + 14.0;
+    // Embaixo: botões redondos com o nome embaixo.
+    let cw = (pw - pad * 2.0) / 4.0;
+    for (k, (id, _, g, title, _)) in tiles.iter().skip(2).enumerate() {
+        let d = 52.0;
+        let r = rect(pad + k as f32 * cw + (cw - d) * 0.5, y, d, d);
+        round_toggle(c, r, None, hover == Some(*id), g);
+        c.white(0.8);
+        text::draw(c.d2d, &c.fonts.small_center, c.brush, title, sr(c, rect(pad + k as f32 * cw, y + d + 5.0, cw, 15.0)));
+        hits.push((*id, r));
+    }
+    y += 52.0 + 5.0 + 15.0 + 14.0;
     let lw = (pw - pad * 2.0 - 16.0) / 3.0;
     for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::BtSettings, "Dispositivos"), (PHit::Settings, "Configurações")].into_iter().enumerate() {
         let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
-        link(c, r, hover == Some(id), label);
+        pill_link(c, r, hover == Some(id), label);
         hits.push((id, r));
     }
     y + 30.0 + pad
 }
 
+/// Fundo claro dos itens ligados (como um interruptor aceso).
+fn lit(c: &Ctx, a: f32) {
+    c.color(0.96, 0.96, 0.97, a);
+}
+
+/// Cor dos ícones sobre o fundo claro: a cor de destaque, ou azul se o destaque for claro demais.
+fn lit_icon(c: &Ctx) {
+    let (r, g, b) = crate::appearance::accent();
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 {
+        c.color(0.16, 0.47, 0.96, 1.0);
+    } else {
+        c.color(r, g, b, 1.0);
+    }
+}
+
+fn ink(c: &Ctx, a: f32) {
+    c.color(0.08, 0.09, 0.11, a);
+}
+
+/// Bloco largo arredondado: ícone à esquerda, nome em negrito e a situação embaixo.
+fn wide_tile(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str, title: &str, sub: &str) {
+    let h = r.bottom - r.top;
+    let lv = crate::hoverfx::level(&r, hover);
+    if on == Some(true) {
+        lit(c, 0.9 + 0.1 * lv);
+    } else {
+        c.white(0.11 + 0.07 * lv);
+    }
+    c.fill_round(sr(c, r), c.s(h * 0.42));
+    if on == Some(true) {
+        lit_icon(c);
+    } else {
+        c.white(if on.is_some() { 0.95 } else { 0.45 });
+    }
+    text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, sr(c, rect(r.left + 12.0, r.top + h * 0.5 - 15.0, 30.0, 30.0)));
+    let tx = r.left + 50.0;
+    let tw = r.right - tx - 10.0;
+    if on == Some(true) { ink(c, 0.95) } else { c.white(0.95) }
+    text::draw(c.d2d, &c.fonts.title, c.brush, title, sr(c, rect(tx, r.top + h * 0.5 - 19.0, tw, 20.0)));
+    if on == Some(true) { ink(c, 0.6) } else { c.white(0.6) }
+    text::draw(c.d2d, &c.fonts.small, c.brush, sub, sr(c, rect(tx, r.top + h * 0.5 + 2.0, tw, 16.0)));
+}
+
+/// Botão redondo (aceso = claro com o ícone colorido).
+fn round_toggle(c: &Ctx, r: D2D_RECT_F, on: Option<bool>, hover: bool, g: &str) {
+    let d = r.right - r.left;
+    let lv = crate::hoverfx::level(&r, hover);
+    if on == Some(true) {
+        lit(c, 0.9 + 0.1 * lv);
+    } else {
+        c.white(0.13 + 0.09 * lv);
+    }
+    c.fill_round(sr(c, r), c.s(d * 0.5));
+    if on == Some(true) { lit_icon(c) } else { c.white(0.95) }
+    text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, sr(c, r));
+}
+
+/// Botão em forma de pílula (cantos totalmente redondos).
+fn pill_link(c: &Ctx, r: D2D_RECT_F, hover: bool, label: &str) {
+    c.white(crate::hoverfx::mix(&r, hover, 0.1, 0.2));
+    c.fill_round(sr(c, r), c.s((r.bottom - r.top) * 0.5));
+    c.white(0.9);
+    text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
+}
+
+/// Barra vertical grossa (como a do celular): enche de baixo para cima, ícone embaixo.
+fn tall_slider(c: &Ctx, r: D2D_RECT_F, v: f32, g: &str, dim: bool) {
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    let rad = c.s(w * 0.36);
+    c.white(0.12);
+    c.fill_round(sr(c, r), rad);
+    let fh = h * v.clamp(0.0, 1.0);
+    if fh > 0.5 {
+        unsafe {
+            c.d2d.PushAxisAlignedClip(&sr(c, rect(r.left, r.bottom - fh, w, fh)), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        lit(c, if dim { 0.45 } else { 0.95 });
+        c.fill_round(sr(c, r), rad);
+        unsafe {
+            c.d2d.PopAxisAlignedClip();
+        }
+    }
+    let ir = rect(r.left, r.bottom - 44.0, w, 34.0);
+    if fh > 30.0 && !dim { lit_icon(c) } else { c.white(0.9) }
+    text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, sr(c, ir));
+}
+
 /// Painel do som: volume, saídas e volume de cada programa.
 fn draw_sound(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, vol: Option<(f32, bool)>, audio: &AudioView) -> f32 {
     let pad = 14.0;
-    let mut y = pad;
-    c.white(0.6);
-    text::draw(c.d2d, &c.fonts.small, c.brush, "Volume", sr(c, rect(pad, y, 100.0, 14.0)));
-    y += 18.0;
+    let y = pad;
     let (v, muted) = vol.unwrap_or((0.0, false));
-    let r = rect(pad, y, 28.0, 28.0);
-    {
-        let a = crate::hoverfx::mix(&r, hover == Some(PHit::Mute), 0.0, 0.15);
-        if a > 0.002 {
-            c.white(a);
-            c.fill_round(sr(c, r), c.s(8.0));
-        }
-    }
-    c.white(0.92);
-    text::draw(c.d2d, &c.fonts.icon, c.brush, if muted { glyph::MUTE } else { glyph::VOLUME }, sr(c, r));
-    hits.push((PHit::Mute, r));
-    let r = rect(pad + 38.0, y, pw - pad * 2.0 - 38.0 - 44.0, 28.0);
-    slider(c, r, if muted { 0.0 } else { v });
-    hits.push((PHit::Volume, r));
-    c.white(0.8);
-    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}%", v * 100.0), sr(c, rect(pw - pad - 40.0, y, 40.0, 28.0)));
-    y += 28.0 + 12.0;
+    let top_h = 150.0;
+    let bar_w = 74.0;
+    // À direita: a barra vertical do volume (arraste para cima e para baixo).
+    let bar = rect(pw - pad - bar_w, y, bar_w, top_h);
+    let vg = if muted { glyph::MUTE } else { glyph::VOLUME };
+    tall_slider(c, bar, if muted { 0.0 } else { v }, vg, muted);
+    hits.push((PHit::Volume, bar));
+    // À esquerda: cartão com a saída de som atual, o nível e o botão de mudo.
+    let card = rect(pad, y, pw - pad * 2.0 - bar_w - 10.0, top_h);
+    c.white(0.09);
+    c.fill_round(sr(c, card), c.s(26.0));
+    let out = audio.outputs.iter().find(|o| o.default);
+    let name = out.map_or_else(|| vitral_core::i18n::tr("Saída de som").into_owned(), |o| o.name.clone());
+    let low = out.map(|o| o.full.to_lowercase()).unwrap_or_default();
+    let og = if ["fone", "headphone", "headset", "buds", "airpods"].iter().any(|k| low.contains(k)) { glyph::HEADPHONE } else { glyph::VOLUME };
+    let ic = rect(card.left + 14.0, card.top + 14.0, 40.0, 40.0);
+    lit(c, 0.95);
+    c.fill_round(sr(c, ic), c.s(20.0));
+    lit_icon(c);
+    text::draw(c.d2d, &c.fonts.icon, c.brush, og, sr(c, ic));
+    let tw = card.right - card.left - 28.0;
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, &name, sr(c, rect(card.left + 14.0, card.top + 62.0, tw, 20.0)));
+    c.white(0.55);
+    text::draw(c.d2d, &c.fonts.small, c.brush, "Saída de som", sr(c, rect(card.left + 14.0, card.top + 82.0, tw, 16.0)));
+    let mr = rect(card.left + 12.0, card.bottom - 46.0, 36.0, 36.0);
+    round_toggle(c, mr, Some(muted), hover == Some(PHit::Mute), if muted { glyph::MUTE } else { glyph::VOLUME });
+    hits.push((PHit::Mute, mr));
+    c.white(0.9);
+    text::draw(c.d2d, &c.fonts.title_right, c.brush, &if muted { vitral_core::i18n::tr("Mudo").into_owned() } else { format!("{:.0}%", v * 100.0) }, sr(c, rect(card.right - 90.0, card.bottom - 42.0, 76.0, 28.0)));
+    let y = y + top_h + 14.0;
     draw_audio(c, pw, pad, y, hits, hover, audio) - 10.0 + pad
 }
 
