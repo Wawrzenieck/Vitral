@@ -185,6 +185,7 @@ impl SearchData {
             }
             None => {
                 self.grid_pins.push(id.to_string());
+                crate::sounds::play(crate::sounds::Sound::Pin);
                 true
             }
         };
@@ -1574,6 +1575,7 @@ impl Launcher {
                         })
                         .collect();
                     data.reorder_grid_pins(order);
+                    crate::sounds::play(crate::sounds::Sound::Drop);
                     self.hint = Some("Nova ordem dos fixados guardada.".into());
                     self.dirty = true;
                     return (done, false, After::None);

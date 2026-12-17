@@ -70,6 +70,10 @@ const TIMER_ASSIST_REOPEN: usize = 55;
 const TIMER_ALT_NUMBERS: usize = 57;
 /// Troca animada entre claro e escuro (um quadro a cada 16 ms enquanto dura).
 const TIMER_THEME_FADE: usize = 61;
+/// Pulso do ícone do player no dock (a cada 33 ms enquanto a música toca).
+const TIMER_MUSIC_PULSE: usize = 62;
+/// Boas-vindas do primeiro uso (um instante depois de abrir).
+const TIMER_WELCOME: usize = 63;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
 /// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
@@ -162,6 +166,8 @@ const HK_AI: i32 = 9;
 const HK_ASSIST: i32 = 60;
 /// Alt+1 a Alt+9: abrem o 1º ao 9º app do dock.
 const HK_DOCK: i32 = 70;
+/// Prévia rápida do arquivo selecionado no Explorer (Ctrl+Alt+P).
+const HK_QUICKLOOK: i32 = 31;
 
 const CMD_Q_BASE: usize = 100;
 const CMD_PRINT: usize = 110;
@@ -807,7 +813,12 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.apply_window_keys();
             app.sync_rules_hook();
             app.apply_converter();
+            app.apply_quicklook();
             app.apply_explorer_apps();
+            // Primeiro uso (ou primeira vez nesta versão): as boas-vindas, um instante depois de abrir.
+            if !app.settings.get_bool("boas_vindas_vistas", false) {
+                let _ = SetTimer(Some(hwnd), TIMER_WELCOME, 1500, None);
+            }
             app.apply_assistant();
             app.apply_island_activities();
             app.flow_init();
@@ -967,6 +978,12 @@ fn main_loop() -> i32 {
                     if crate::convwheel::dirty() {
                         app.conv_frame();
                     }
+                    if crate::quicklook::dirty() || crate::welcome::dirty() {
+                        if let Some(g) = &app.gfx {
+                            crate::quicklook::frame(&g.gpu, app.capture.as_ref(), app.quality);
+                            crate::welcome::frame(&g.gpu, app.capture.as_ref(), app.quality);
+                        }
+                    }
                     if crate::assistant::dirty() {
                         let t0 = Instant::now();
                         app.assist_frame();
@@ -1117,7 +1134,7 @@ impl App {
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -2871,6 +2888,92 @@ impl App {
     }
 
     /// Ctrl+Alt+C: o que estiver selecionado no Explorer ou na área de trabalho.
+    /// Prévia rápida do que está selecionado no Explorer (ou na área de trabalho).
+    fn quick_look(&mut self) {
+        if crate::quicklook::is_open() {
+            crate::quicklook::close();
+            return;
+        }
+        match crate::selection::foreground() {
+            Some(p) => {
+                let Some(g) = &self.gfx else { return };
+                if let Err(e) = crate::quicklook::open(&g.gpu, self.hwnd, self.opts.prints, p.files) {
+                    log::warn!("prévia rápida: não deu para abrir ({e})");
+                }
+            }
+            None => {
+                let text = vitral_core::i18n::tr("Selecione um arquivo no Explorer ou na área de trabalho").into_owned();
+                self.island.show_popup(Popup::Agent { name: "Prévia rápida".into(), working: false, text }, Instant::now());
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Liga ou desliga o atalho da prévia rápida (Ctrl+Alt+P).
+    fn apply_quicklook(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), HK_QUICKLOOK);
+            if self.settings.get_bool("previa_rapida", true) {
+                if let Err(e) = RegisterHotKey(Some(self.hwnd), HK_QUICKLOOK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P' as u32) {
+                    log::warn!("atalho Ctrl+Alt+P indisponível: {e}");
+                }
+            }
+        }
+        if !self.settings.get_bool("previa_rapida", true) {
+            crate::quicklook::close();
+        }
+    }
+
+    /// Abre as boas-vindas (primeiro uso, ou pelas Configurações).
+    fn open_welcome(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        let theme = self.settings.get("tema").unwrap_or("vidro_liquido").to_string();
+        let mode = self.settings.get("modo").unwrap_or("escuro").to_string();
+        let edge = self.settings.get("dock_borda").unwrap_or("baixo").to_string();
+        if let Err(e) = crate::welcome::open(&g.gpu, self.opts.prints, &theme, &mode, &edge) {
+            log::warn!("boas-vindas: não deu para abrir ({e})");
+        }
+        self.settings.set_bool("boas_vindas_vistas", true);
+        self.save_settings();
+    }
+
+    /// Uma escolha nas boas-vindas: vale na hora.
+    fn on_welcome(&mut self, o: crate::welcome::Out) {
+        use crate::welcome::Out;
+        match o {
+            Out::Theme(k) => {
+                self.settings.set("tema", k);
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+                crate::welcome::mark_bg_dirty();
+            }
+            Out::Mode(k) => {
+                self.settings.set("modo", k);
+                crate::appearance::refresh_look(&self.settings);
+                self.redraw_everything();
+                crate::welcome::mark_bg_dirty();
+            }
+            Out::Lang(code) => {
+                self.settings.set("idioma", code);
+                vitral_core::i18n::apply_setting(Some(code));
+                self.redraw_everything();
+                crate::preferences::relabel();
+                crate::welcome::invalidate();
+            }
+            Out::Edge(k) => {
+                self.settings.set("dock_borda", k);
+                self.settings.set("dock_estilo", "dock");
+                if let Some(dock) = &mut self.dock {
+                    dock.apply_preferences(&self.settings);
+                }
+            }
+            Out::Done => log::info!("boas-vindas: concluídas"),
+        }
+        self.save_settings();
+        self.sync_preferences();
+    }
+
     fn convert_selection(&mut self) {
         match crate::selection::foreground() {
             Some(p) => self.open_converter(p.files, p.at, false, false),
@@ -3439,7 +3542,31 @@ impl App {
         self.dirty = true;
     }
 
+    /// Liga ou desliga o pulso do player no dock (só com a opção ligada e a música tocando).
+    fn music_pulse_tick(&mut self) {
+        let playing = self.media_info.as_ref().filter(|i| i.playing && !i.app_id.is_empty()).map(|i| i.app_id.clone());
+        let on = self.settings.get_bool("dock_pulso_musica", false) && !crate::appearance::reduced_motion() && self.dock.is_some();
+        let level = match (on, &playing, &self.volume) {
+            (true, Some(_), Some(v)) => {
+                let vol = v.get().map(|(l, m)| if m { 0.0 } else { l }).unwrap_or(1.0).max(0.05);
+                Some((v.peak() / vol).clamp(0.0, 1.0).sqrt())
+            }
+            _ => None,
+        };
+        if let Some(d) = &mut self.dock {
+            d.set_pulse(level.zip(playing.as_deref()).map(|(l, id)| (id, l)));
+        }
+        unsafe {
+            if level.is_some() {
+                let _ = SetTimer(Some(self.hwnd), TIMER_MUSIC_PULSE, 33, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_MUSIC_PULSE);
+            }
+        }
+    }
+
     fn on_media(&mut self) {
+        self.music_pulse_tick();
         watchdog::busy(watchdog::Ui::Music);
         let Some(m) = &self.media else { return };
         let (info, art, _) = m.snapshot();
@@ -4650,6 +4777,11 @@ impl App {
             (Action::AltTab, state(flag("alt_tab_vitral", true))),
             (Action::Converter, state(flag("conversor", true))),
             (Action::ExplorerApps, state(flag("menu_explorer_apps", true))),
+            (Action::UiSounds, state(flag("sons_vidro", false))),
+            (Action::TintIcons, state(flag("dock_icones_tingidos", false))),
+            (Action::MusicPulse, state(flag("dock_pulso_musica", false))),
+            (Action::QuickLook, state(flag("previa_rapida", true))),
+            (Action::Welcome, "Abrir"),
             (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
@@ -5194,6 +5326,28 @@ impl App {
             ExplorerApps => {
                 self.toggle_preference("menu_explorer_apps", true);
                 self.apply_explorer_apps();
+            }
+            UiSounds => {
+                self.toggle_preference("sons_vidro", false);
+                let on = self.settings.get_bool("sons_vidro", false);
+                crate::sounds::set_enabled(on);
+                // Ligou: toca um, para a pessoa ouvir como é.
+                crate::sounds::play(crate::sounds::Sound::Pin);
+            }
+            TintIcons | MusicPulse => {
+                self.toggle_preference(if action == TintIcons { "dock_icones_tingidos" } else { "dock_pulso_musica" }, false);
+                if let Some(dock) = &mut self.dock {
+                    dock.apply_preferences(&self.settings);
+                }
+                self.music_pulse_tick();
+            }
+            QuickLook => {
+                self.toggle_preference("previa_rapida", true);
+                self.apply_quicklook();
+            }
+            Welcome => {
+                self.open_welcome();
+                return;
             }
             Assistant => {
                 let next = crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).next();
@@ -6072,6 +6226,8 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             crate::preferences::invalidate();
             crate::convwheel::invalidate();
             crate::assistant::invalidate();
+            crate::quicklook::invalidate();
+            crate::welcome::invalidate();
             return LRESULT(0);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
@@ -6079,6 +6235,17 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         if crate::convwheel::hwnd() == Some(hwnd) {
             return crate::convwheel::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::quicklook::hwnd() == Some(hwnd) {
+            let gpu = a.gfx.as_ref().map(|g| &g.gpu);
+            return crate::quicklook::handle(msg, wp, gpu).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::welcome::hwnd() == Some(hwnd) {
+            let (r, out) = crate::welcome::handle(msg, wp, lp);
+            for o in out {
+                a.on_welcome(o);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if crate::assistant::hwnd() == Some(hwnd) {
             let (r, out) = crate::assistant::handle(msg, wp, lp);
@@ -6408,6 +6575,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_BROWSER => a.toggle_browser(),
                     HK_PREFERENCES => a.open_preferences(),
                     HK_CONVERT => a.convert_selection(),
+                    HK_QUICKLOOK => a.quick_look(),
                     HK_AI => {
                         let prev = GetForegroundWindow();
                         a.ai_text_begin(prev, usize::MAX);
@@ -6503,6 +6671,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_QUIT => PostQuitMessage(0),
+                    TIMER_MUSIC_PULSE => a.music_pulse_tick(),
+                    TIMER_WELCOME => {
+                        let _ = KillTimer(Some(hwnd), TIMER_WELCOME);
+                        a.open_welcome();
+                    }
                     TIMER_THEME_FADE => {
                         if crate::appearance::fading() {
                             a.redraw_glass();

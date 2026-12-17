@@ -94,6 +94,11 @@ pub enum Action {
     KeepAwake,
     AiUsage,
     Phone,
+    UiSounds,
+    TintIcons,
+    MusicPulse,
+    QuickLook,
+    Welcome,
     PhonePair,
     PhoneKey,
     Wallpaper,
@@ -238,6 +243,8 @@ const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
 const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
 const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse. O atalho aparece ao parar o mouse na bolinha da barra.");
+const ROW_QUICKLOOK: Row = Row(Action::QuickLook, "Prévia rápida de arquivos", "Ctrl+Alt+P mostra a imagem, o PDF ou o vídeo selecionado no Explorer, sem abrir programa.");
+const ROW_SOUNDS: Row = Row(Action::UiSounds, "Sons do vidro", "Um toque discreto ao abrir a ilha, fixar um app e soltar um ícone arrastado.");
 const ROW_CONVERTER: Row = Row(Action::Converter, "Conversor de arquivos", "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.");
 const ROW_CLIP_AGE: Row = Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado.");
 const ROW_CLIP_IGNORED: Row = Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista.");
@@ -276,6 +283,8 @@ const PAGES: [Page; 21] = [
             Row(Action::DockHide, "Ocultar o dock", "A última linha da tela revela o dock oculto."),
             Row(Action::DockEdge, "Posição do dock", "Embaixo, nas laterais ou em cima; como dock ou barra inteira."),
             Row(Action::DockKeys, "Alt+1 a Alt+9 abrem os apps", "O número é a posição do app no dock. Apertar de novo alterna as janelas dele."),
+            Row(Action::TintIcons, "Ícones tingidos", "Pinta os ícones do dock na cor de destaque, para tudo combinar."),
+            Row(Action::MusicPulse, "Pulsar com a música", "O ícone do app que está tocando pulsa de leve no ritmo da música."),
             Row(Action::ExplorerApps, "Botão direito do Explorer", "Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock."),
             ROW_MINI,
             Row(Action::Taskbar, "Esconder a barra do Windows", "Ctrl+Alt+Shift+F12 devolve a barra do Windows."),
@@ -337,6 +346,7 @@ const PAGES: [Page; 21] = [
             Row(Action::AnimSpeed, "Velocidade das animações", "Abrir, fechar, ampliar e deslizar."),
             Row(Action::AnimBounce, "Elasticidade", "Quanto as animações passam do ponto e voltam."),
             ROW_MOTION,
+            ROW_SOUNDS,
             Row(Action::TweakReset, "Voltar ao padrão", "Desfaz os ajustes finos: refração, borda, reflexos, cantos e animações."),
         ],
     },
@@ -445,6 +455,7 @@ const PAGES: [Page; 21] = [
         rows: &[
             ROW_ASSISTANT,
             ROW_CONVERTER,
+            ROW_QUICKLOOK,
             ROW_EXPANDER,
             Row(Action::TextExpanderEdit, "Editar abreviações", "Abre a lista no Bloco de Notas. Salve e ela vale na hora."),
             ROW_NET,
@@ -504,7 +515,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{E765}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_SEARCH_KEY, ROW_ASSISTANT, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER],
+        rows: &[ROW_SEARCH_KEY, ROW_ASSISTANT, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER, ROW_QUICKLOOK],
     },
     Page {
         name: "Desempenho",
@@ -530,6 +541,7 @@ const PAGES: [Page; 21] = [
         top: Top::None,
         rows: &[
             ROW_USAGE,
+            Row(Action::Welcome, "Rever as boas-vindas", "Mostra de novo os 3 passos do primeiro uso: tema, idioma e lugar do dock."),
             ROW_RESTART,
             Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
             Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),

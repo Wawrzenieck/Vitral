@@ -25,7 +25,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY,
-    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW, ShellLink,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -441,6 +441,43 @@ pub fn load_custom_icon(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> 
 }
 
 /// PNG do disco em `px` × `px` (mantendo a proporção), pelo WIC.
+/// Imagem inteira, reduzida (nunca ampliada) para caber em `max_px` no lado maior.
+pub fn load_image_fit(gpu: &Gpu, path: &std::path::Path, max_px: u32) -> Option<ID2D1Bitmap1> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dec = wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let k = (max_px as f32 / w.max(h) as f32).min(1.0);
+        let (tw, th) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut buf = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut buf).ok()?;
+        bitmap_from_bgra_raw(gpu, tw, th, &buf)
+    }
+}
+
+/// Miniatura grande que o próprio Windows faz (quadro de vídeo, primeira página do PDF).
+pub fn load_shell_preview(gpu: &Gpu, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
+    let item = shell_item(path)?;
+    unsafe {
+        let f: IShellItemImageFactory = item.cast().ok()?;
+        let hbmp = f.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let r = bitmap_from_hbitmap(gpu, hbmp);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        r
+    }
+}
+
 fn load_png(gpu: &Gpu, path: &std::path::Path, px: u32) -> Option<ID2D1Bitmap1> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};

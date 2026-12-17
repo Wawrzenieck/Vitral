@@ -34,6 +34,8 @@ mod netmon;
 mod pinwin;
 mod qrwin;
 mod sounds;
+mod quicklook;
+mod welcome;
 mod reading;
 mod ruler;
 mod app;

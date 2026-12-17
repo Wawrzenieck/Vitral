@@ -513,3 +513,9 @@ CSV: `medicoes/vitral-2026-12-16_01-22-55.csv`.
 Build release, uso normal, medido 3 minutos depois de abrir. 2 minutos: **25,2 MB de RAM privada média** (pico 25,6) e **0,09% de CPU média** (pico 1,7%).
 Isso é 1,8 MB e 0,08 ponto de CPU a mais que a medição anterior (23,4 MB, 0,008%), que foi feita com o app aberto havia mais tempo. O arrastar na grade só roda com a grade aberta; ler a pasta dos portáteis só acontece ao abrir a grade. Medir de novo depois de 1 h aberto.
 CSV: `medicoes/vitral-2026-12-16_23-59-05.csv`.
+
+## 2026-12-17 — Charme: boas-vindas, troca de tema animada, sons do vidro, ícones tingidos, pulso com a música e prévia rápida
+
+Build release, logo depois de abrir (com as boas-vindas na tela). 3 minutos: **24,6 MB de RAM privada média** (pico 25,7) e **0,007% de CPU média** (pico 0,16%).
+Menos que a medição anterior (25,2 MB, 0,09%). Sons, ícones tingidos e pulso vêm desligados; os sons só carregam o winmm.dll no primeiro toque; a prévia e as boas-vindas não gastam nada fechadas; o pulso só roda (33 ms) com a opção ligada e música tocando.
+CSV: `medicoes/vitral-2026-12-17_07-07-58.csv`.

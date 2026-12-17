@@ -398,6 +398,27 @@ pub struct Dock {
     /// Ícones tingidos na cor de destaque (e a cor usada, para recarregar quando ela muda).
     tinted: bool,
     tint_rgb: (f32, f32, f32),
+    /// Pulso com a música: o app que toca (id do Windows) e o nível do som agora (0..1).
+    pulse: Option<(String, f32)>,
+}
+
+/// O id do player (AUMID ou nome do executável) é deste app do dock?
+fn plays_from(app: &AppRef, id: &str) -> bool {
+    let id = id.to_lowercase();
+    if id.is_empty() {
+        return false;
+    }
+    // App da loja: o mesmo AUMID, ou o mesmo pacote (o que vem antes do "_").
+    if let Some(a) = app.aumid.as_deref().map(str::to_lowercase) {
+        let pkg = |s: &str| s.split(['_', '!']).next().unwrap_or("").to_string();
+        if a == id || (!pkg(&a).is_empty() && pkg(&a) == pkg(&id)) {
+            return true;
+        }
+    }
+    // Programa comum: o nome do executável (com ou sem ".exe", ou no fim de um caminho).
+    let Some(exe) = app.exe.as_deref().and_then(|e| std::path::Path::new(e).file_name()).map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    let last = id.rsplit(['\\', '/']).next().unwrap_or(&id);
+    last.trim_end_matches(".exe") == exe.trim_end_matches(".exe")
 }
 
 fn parse_custom_icons(s: Option<&str>) -> HashMap<String, String> {
@@ -422,6 +443,25 @@ fn ease_wave(d: f32) -> f32 {
 }
 
 impl Dock {
+    /// Nível do som do app que toca (o ícone dele pulsa de leve). `None`: ninguém pulsa.
+    pub fn set_pulse(&mut self, p: Option<(&str, f32)>) {
+        // Sobe rápido com a batida e desce devagar (sem tremer).
+        let p = p.map(|(id, peak)| {
+            let old = self.pulse.as_ref().filter(|(a, _)| a == id).map_or(0.0, |x| x.1);
+            let rate = if peak > old { 0.6 } else { 0.2 };
+            (id, old + (peak - old) * rate)
+        });
+        let changed = match (&self.pulse, p) {
+            (None, None) => false,
+            (Some((a, x)), Some((b, y))) => a != b || (x - y).abs() > 0.01,
+            _ => true,
+        };
+        if changed {
+            self.pulse = p.map(|(id, l)| (id.to_string(), l));
+            self.dirty = true;
+        }
+    }
+
     pub fn apply_preferences(&mut self, settings: &Settings) {
         let tinted = settings.get_bool("dock_icones_tingidos", false);
         let rgb = crate::appearance::accent();
@@ -565,6 +605,7 @@ impl Dock {
                 icon_pack: settings.get("dock_pacote_icones").filter(|s| !s.is_empty()).map(String::from),
                 tinted: settings.get_bool("dock_icones_tingidos", false),
                 tint_rgb: crate::appearance::accent(),
+                pulse: None,
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -1125,6 +1166,7 @@ impl Dock {
             added += 1;
         }
         if added > 0 {
+            crate::sounds::play(crate::sounds::Sound::Pin);
             self.save_pins(settings);
             self.dirty = true;
         }
@@ -1138,6 +1180,7 @@ impl Dock {
             return;
         }
         let at = self.pinned_count();
+        crate::sounds::play(crate::sounds::Sound::Pin);
         match self.items.iter().position(|it| !it.pinned && same(it)) {
             Some(j) => {
                 let mut x = self.items.remove(j);
@@ -1721,6 +1764,10 @@ impl Dock {
         let sep = self.separator_after();
         let hover = self.mouse.and_then(|(x, y)| self.hit(x, y));
         let hover_num = hover.and_then(|i| self.number_of(i)).filter(|n| self.alt_keys && *n < 9);
+        let pulse: Option<(usize, f32)> = self
+            .pulse
+            .as_ref()
+            .and_then(|(id, l)| self.items.iter().position(|it| !it.windows.is_empty() && plays_from(&it.app, id)).map(|i| (i, *l)));
         let nums: Vec<Option<usize>> = if self.numbers { (0..self.items.len()).map(|i| self.number_of(i).filter(|n| *n < 9)).collect() } else { Vec::new() };
         match (hover, self.label_since) {
             (Some(i), Some((j, _))) if i == j => {}
@@ -1965,6 +2012,17 @@ impl Dock {
                         }
                     }
                     Some(bmp) => {
+                        // Pulso com a música: cresce um pouco com a batida, preso pela base, e ganha um brilho.
+                        let r = match pulse {
+                            Some((pi, l)) if pi == i => {
+                                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                                let k = 0.09 * l;
+                                ctx.accent(0.22 * l * bmp_alpha);
+                                ctx.fill_round(D2D_RECT_F { left: r.left - w * 0.06, top: r.top - h * 0.06, right: r.right + w * 0.06, bottom: r.bottom + h * 0.06 }, w * 0.3);
+                                D2D_RECT_F { left: r.left - w * k / 2.0, top: r.top - h * k, right: r.right + w * k / 2.0, bottom: r.bottom }
+                            }
+                            _ => r,
+                        };
                         d2d.DrawBitmap(bmp, Some(&r), bmp_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                     }
                     None => {
@@ -2404,6 +2462,7 @@ impl Dock {
                 }
                 let pressed = self.pressed.take();
                 if let Some(i) = self.dragging.take() {
+                    crate::sounds::play(crate::sounds::Sound::Drop);
                     let top = self.body_bottom() - self.body_h();
                     if y < top - REMOVE_ABOVE && !self.items.get(i).is_some_and(is_all_apps) {
                         if let Some(it) = self.items.get_mut(i) {
@@ -2971,6 +3030,9 @@ impl Dock {
                     let mut x = self.items.remove(i);
                     x.pinned = !pinned;
                     log::info!("dock: {} {}", if x.pinned { "fixado" } else { "desafixado" }, x.app.name);
+                    if x.pinned {
+                        crate::sounds::play(crate::sounds::Sound::Pin);
+                    }
                     if x.pinned {
                         let at = self.pinned_count();
                         self.items.insert(at, x);
