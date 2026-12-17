@@ -666,7 +666,51 @@ unsafe fn dib_pixels(hbmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+thread_local! {
+    /// Cor dos ícones tingidos (0xRRGGBB) enquanto `tinted` carrega ícones; `None`: cores do app.
+    static TINT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Carrega ícones pintados na cor `tint` (ícones tingidos do dock). `None`: como são.
+pub fn tinted<T>(tint: Option<u32>, f: impl FnOnce() -> T) -> T {
+    let before = TINT.with(|t| t.replace(tint));
+    let r = f();
+    TINT.with(|t| t.set(before));
+    r
+}
+
+/// Pinta os pixels (BGRA pré-multiplicado) na cor dada, guardando o claro e o escuro do desenho.
+pub fn tint_pixels(px: &mut [u8], rgb: u32) {
+    let (tr, tg, tb) = (((rgb >> 16) & 0xFF) as f32 / 255.0, ((rgb >> 8) & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0);
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as f32 / 255.0;
+        if a <= 0.0 {
+            continue;
+        }
+        // Brilho do pixel (sem o alfa), de 0 a 1.
+        let l = ((0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32) / 255.0 / a).clamp(0.0, 1.0);
+        // Escuro vira a cor funda; claro vira a cor quase branca.
+        let k = 0.30 + 0.85 * l;
+        let ch = |c: f32| {
+            let v = if k <= 1.0 { c * k } else { c + (1.0 - c) * (k - 1.0) * 1.6 };
+            (v.clamp(0.0, 1.0) * a * 255.0).round() as u8
+        };
+        p[0] = ch(tb);
+        p[1] = ch(tg);
+        p[2] = ch(tr);
+    }
+}
+
 fn bitmap_from_bgra(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1> {
+    if let Some(rgb) = TINT.with(|t| t.get()) {
+        let mut own = px.to_vec();
+        tint_pixels(&mut own, rgb);
+        return bitmap_from_bgra_raw(gpu, w, h, &own);
+    }
+    bitmap_from_bgra_raw(gpu, w, h, px)
+}
+
+fn bitmap_from_bgra_raw(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1> {
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
         dpiX: 96.0,
@@ -711,6 +755,9 @@ unsafe fn bitmap_from_hbitmap_with(gpu: &Gpu, hbmp: HBITMAP, round: bool) -> Opt
         premultiply_if_needed(&mut px);
         if round {
             crate::appicon::round_if_square(w, h, &mut px);
+        }
+        if let Some(rgb) = TINT.with(|t| t.get()) {
+            tint_pixels(&mut px, rgb);
         }
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },

@@ -33,6 +33,7 @@ mod msgprof;
 mod netmon;
 mod pinwin;
 mod qrwin;
+mod sounds;
 mod reading;
 mod ruler;
 mod app;

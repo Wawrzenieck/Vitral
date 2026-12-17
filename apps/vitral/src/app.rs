@@ -68,6 +68,8 @@ const TIMER_NIGHT: usize = 53;
 const TIMER_ASSIST_REOPEN: usize = 55;
 /// Alt segurado por um instante: mostrar os números no dock.
 const TIMER_ALT_NUMBERS: usize = 57;
+/// Troca animada entre claro e escuro (um quadro a cada 16 ms enquanto dura).
+const TIMER_THEME_FADE: usize = 61;
 const TIMER_CLOCK: usize = 2;
 const TIMER_QUIT: usize = 3;
 /// Confere se alguma janela encosta no dock (modo "ocultar quando encostar").
@@ -563,6 +565,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         log::info!("idioma: {}", lang.code());
         crate::appearance::refresh(&settings);
         crate::appearance::refresh_look(&settings);
+        crate::sounds::set_enabled(settings.get_bool("sons_vidro", false));
         let app = Box::new(App {
             hwnd,
             hmon,
@@ -1247,6 +1250,7 @@ impl App {
 
     /// Liga o relógio de 1 s só enquanto a ilha aberta mostra a hora.
     fn on_kind_maybe_changed(&mut self) {
+        crate::sounds::island_state(self.island.kind == Kind::Expanded);
         if self.island.kind != Kind::Expanded && self.note_edit.is_some() {
             self.finish_note();
         }
@@ -2308,7 +2312,7 @@ impl App {
         }
         if self.settings.get("modo") == Some("sol") {
             let day = crate::sunlight::is_day(&self.settings);
-            if day != crate::appearance::light() {
+            if day != crate::appearance::light_target() {
                 log::info!("modo segue o sol: {}", if day { "amanheceu, modo claro" } else { "anoiteceu, modo escuro" });
                 crate::appearance::refresh_look(&self.settings);
                 self.redraw_everything();
@@ -4865,6 +4869,23 @@ impl App {
 
     /// Tema, idioma ou destaque mudou: tudo se redesenha.
     fn redraw_everything(&mut self) {
+        // Troca animada entre claro e escuro: um quadro a cada ~16 ms até o fim.
+        if crate::appearance::fading() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_THEME_FADE, 16, None);
+            }
+        }
+        self.redraw_glass();
+        if self.desktop.is_some() {
+            self.sync_desktop();
+            if let Some(d) = &self.desktop {
+                d.rebuild();
+            }
+        }
+    }
+
+    /// Pede um quadro novo do vidro de tudo (sem refazer os widgets da área de trabalho).
+    fn redraw_glass(&mut self) {
         self.bg_dirty = true;
         self.dirty = true;
         if let Some(dock) = &mut self.dock {
@@ -4879,12 +4900,6 @@ impl App {
         }
         if let Some(switcher) = &mut self.switcher {
             switcher.dirty = true;
-        }
-        if self.desktop.is_some() {
-            self.sync_desktop();
-            if let Some(d) = &self.desktop {
-                d.rebuild();
-            }
         }
     }
 
@@ -6488,6 +6503,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_QUIT => PostQuitMessage(0),
+                    TIMER_THEME_FADE => {
+                        if crate::appearance::fading() {
+                            a.redraw_glass();
+                        } else {
+                            let _ = KillTimer(Some(hwnd), TIMER_THEME_FADE);
+                            a.redraw_everything();
+                        }
+                    }
                     TIMER_ALT_NUMBERS => {
                         let _ = KillTimer(Some(hwnd), TIMER_ALT_NUMBERS);
                         // Só se o Alt continua apertado (e nada de Alt+Tab aberto).

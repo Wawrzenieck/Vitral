@@ -17,6 +17,12 @@ static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
 static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
 static THEME: AtomicU8 = AtomicU8::new(0);
 static LIGHT: AtomicBool = AtomicBool::new(false);
+/// Troca animada entre claro e escuro: de onde partiu (0 escuro, 1 claro) e quando começou.
+static FADE: Mutex<Option<(std::time::Instant, f32)>> = Mutex::new(None);
+/// Já leu o modo uma vez? (A primeira leitura, ao abrir, não anima.)
+static LOOK_READ: AtomicBool = AtomicBool::new(false);
+/// Duração da troca de claro para escuro (e vice-versa).
+const FADE_MS: f32 = 520.0;
 /// Cor de destaque em 0xRRGGBB.
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(0x4A8FFF);
 /// Tema instalado pelo usuário (arquivo em `%APPDATA%\Vitral\temas`), aplicado por cima do tema base.
@@ -254,8 +260,55 @@ pub fn theme() -> Theme {
     Theme::ALL[THEME.load(Relaxed) as usize % Theme::ALL.len()]
 }
 
-/// Modo claro (texto escuro sobre vidro claro).
+/// Modo claro (texto escuro sobre vidro claro). Durante a troca animada, o texto vira
+/// no meio do caminho, quando o vidro já está meio claro (ou meio escuro).
 pub fn light() -> bool {
+    light_mix() >= 0.5
+}
+
+/// Quanto o vidro está claro agora: 0 escuro, 1 claro, e os valores do meio durante a troca.
+pub fn light_mix() -> f32 {
+    let target = if LIGHT.load(Relaxed) { 1.0 } else { 0.0 };
+    let Ok(f) = FADE.lock() else { return target };
+    match *f {
+        Some((start, from)) => {
+            let t = (start.elapsed().as_secs_f32() * 1000.0 / FADE_MS).clamp(0.0, 1.0);
+            // Suave nas duas pontas (sem tranco ao começar nem ao chegar).
+            let e = t * t * (3.0 - 2.0 * t);
+            from + (target - from) * e
+        }
+        None => target,
+    }
+}
+
+/// A troca entre claro e escuro ainda está acontecendo? (Quem desenha pede outro quadro.)
+pub fn fading() -> bool {
+    let Ok(mut f) = FADE.lock() else { return false };
+    match *f {
+        Some((start, _)) if start.elapsed().as_secs_f32() * 1000.0 < FADE_MS => true,
+        Some(_) => {
+            *f = None;
+            false
+        }
+        None => false,
+    }
+}
+
+/// Muda o modo; se mudou de verdade (e não é a primeira leitura), começa a troca animada.
+fn set_light(on: bool) {
+    let was_read = LOOK_READ.swap(true, Relaxed);
+    let before = light_mix();
+    let changed = LIGHT.swap(on, Relaxed) != on;
+    if !changed {
+        return;
+    }
+    if let Ok(mut f) = FADE.lock() {
+        *f = if was_read && !reduced_motion() { Some((std::time::Instant::now(), before)) } else { None };
+    }
+}
+
+/// O modo escolhido (sem contar a troca animada em andamento).
+pub fn light_target() -> bool {
     LIGHT.load(Relaxed)
 }
 
@@ -368,15 +421,12 @@ pub fn refresh_look(settings: &Settings) {
     }
     let off = Surface::ALL.iter().filter(|s| !settings.get_bool(s.key(), true)).fold(0u8, |m, s| m | 1 << *s as u8);
     GLASS_OFF.store(off, Relaxed);
-    LIGHT.store(
-        match settings.get("modo") {
-            Some("claro") => true,
-            Some("auto") => windows_light(),
-            Some("sol") => crate::sunlight::is_day(settings),
-            _ => false,
-        },
-        Relaxed,
-    );
+    set_light(match settings.get("modo") {
+        Some("claro") => true,
+        Some("auto") => windows_light(),
+        Some("sol") => crate::sunlight::is_day(settings),
+        _ => false,
+    });
     let accent = match settings.get("destaque") {
         Some("windows") => windows_accent().map(|c| vivid(((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0)),
         Some("papel") => wallpaper_accent(),
@@ -467,10 +517,19 @@ pub fn rendered(mut p: GlassParams) -> GlassParams {
         }
     }
     apply_tweaks(&mut p);
-    if light() {
-        p.tint = [1.0, 1.0, 1.0, if theme() == Theme::Black { 0.92 } else { p.tint[3].max(0.10) + 0.42 }];
-        p.static_tint = [0.92, 0.93, 0.95];
-        p.shadow_opacity *= 0.6;
+    let mix = light_mix();
+    if mix > 0.0 {
+        // Claro: vidro leitoso. No meio da troca, mistura os dois (o vidro clareia ou escurece aos poucos).
+        let lit_tint = [1.0, 1.0, 1.0, if theme() == Theme::Black { 0.92 } else { p.tint[3].max(0.10) + 0.42 }];
+        let lit_static = [0.92, 0.93, 0.95];
+        let mixf = |a: f32, b: f32| a + (b - a) * mix;
+        for i in 0..4 {
+            p.tint[i] = mixf(p.tint[i], lit_tint[i]);
+        }
+        for i in 0..3 {
+            p.static_tint[i] = mixf(p.static_tint[i], lit_static[i]);
+        }
+        p.shadow_opacity *= mixf(1.0, 0.6);
     }
     if high_contrast() {
         p.static_tint = [0.012, 0.016, 0.024];

@@ -395,6 +395,9 @@ pub struct Dock {
     custom_icons: HashMap<String, String>,
     /// Pacote de ícones escolhido (pasta em `pacotes-de-icones`).
     icon_pack: Option<String>,
+    /// Ícones tingidos na cor de destaque (e a cor usada, para recarregar quando ela muda).
+    tinted: bool,
+    tint_rgb: (f32, f32, f32),
 }
 
 fn parse_custom_icons(s: Option<&str>) -> HashMap<String, String> {
@@ -420,6 +423,13 @@ fn ease_wave(d: f32) -> f32 {
 
 impl Dock {
     pub fn apply_preferences(&mut self, settings: &Settings) {
+        let tinted = settings.get_bool("dock_icones_tingidos", false);
+        let rgb = crate::appearance::accent();
+        if tinted != self.tinted || (tinted && rgb != self.tint_rgb) {
+            self.tinted = tinted;
+            self.tint_rgb = rgb;
+            self.reload_icons();
+        }
         self.magnify = settings.get_bool("dock_ampliacao", true);
         self.mini_always = settings.get_bool("dock_mini_sempre", false);
         let autohide = AutoHide::from_key(settings.get("dock_ocultar"));
@@ -553,6 +563,8 @@ impl Dock {
                 reserved: 0,
                 custom_icons: parse_custom_icons(settings.get("dock_icones")),
                 icon_pack: settings.get("dock_pacote_icones").filter(|s| !s.is_empty()).map(String::from),
+                tinted: settings.get_bool("dock_icones_tingidos", false),
+                tint_rgb: crate::appearance::accent(),
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -1765,10 +1777,17 @@ impl Dock {
                     it.minis = files.iter().filter(|f| !f.2).filter_map(|f| apps::load_custom_icon(env.gpu, &f.1, mini_px)).take(4).collect();
                     it.empty_group = it.minis.is_empty();
                 }
-                it.icon = custom
-                    .and_then(|p| apps::load_custom_icon(env.gpu, &p, px))
-                    .or_else(|| pack.and_then(|p| apps::load_custom_icon(env.gpu, &p, px)))
-                    .or_else(|| apps::load_icon(env.gpu, &it.app, px));
+                // Ícones tingidos: todos na cor de destaque (o botão de todos os apps fica como está).
+                let tint = (self.tinted && !is_all_apps(it)).then(|| {
+                    let (r, g, b) = crate::appearance::accent();
+                    ((r * 255.0) as u32) << 16 | ((g * 255.0) as u32) << 8 | (b * 255.0) as u32
+                });
+                it.icon = apps::tinted(tint, || {
+                    custom
+                        .and_then(|p| apps::load_custom_icon(env.gpu, &p, px))
+                        .or_else(|| pack.and_then(|p| apps::load_custom_icon(env.gpu, &p, px)))
+                        .or_else(|| apps::load_icon(env.gpu, &it.app, px))
+                });
                 if it.icon.is_none() {
                     log::info!("dock: sem ícone para {}", it.app.name);
                 }
