@@ -41,6 +41,12 @@ const ROWS: usize = 9;
 const TOP: f32 = 70.0;
 /// Botão "Adicionar app" no topo da grade (x, y, largura, altura).
 const ADD_BTN: (f32, f32, f32, f32) = (GW - 296.0, 20.0, 136.0, 30.0);
+/// Engrenagem ao lado do "Adicionar app": abre as Configurações do Windows.
+const SET_BTN: (f32, f32, f32, f32) = (GW - 334.0, 20.0, 30.0, 30.0);
+
+fn in_btn(b: (f32, f32, f32, f32), p: (f32, f32)) -> bool {
+    p.0 >= b.0 && p.0 < b.0 + b.2 && p.1 >= b.1 && p.1 < b.1 + b.3
+}
 const H: f32 = TOP + ROW * ROWS as f32 + 40.0;
 
 // Grade de todos os apps (botão do dock).
@@ -998,6 +1004,7 @@ impl Launcher {
         let loading = data.apps.lock().unwrap().is_empty();
         let add_hover = self.mouse.is_some_and(|(x, y)| x >= ADD_BTN.0 && x < ADD_BTN.0 + ADD_BTN.2 && y >= ADD_BTN.1 && y < ADD_BTN.1 + ADD_BTN.3);
         let add_label = vitral_core::i18n::tr("Adicionar app").into_owned();
+        let set_hover = self.mouse.is_some_and(|p| in_btn(SET_BTN, p));
         let hint = self.hint.clone().unwrap_or_else(|| {
             // Com o mouse num fixado: ensina a arrastar para mudar a ordem.
             if hover.is_some_and(|i| self.items.get(i).is_some_and(|it| it.1 == 2)) {
@@ -1026,16 +1033,22 @@ impl Launcher {
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
             c.white(0.55);
             text::draw(c.d2d, &c.fonts.icon, c.brush, G_SEARCH, sr(rect(20.0, 14.0, 30.0, 40.0)));
-            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, ADD_BTN.0 - 64.0, 32.0)), true, false);
+            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, SET_BTN.0 - 64.0, 32.0)), true, false);
             c.white(0.38);
             text::draw(c.d2d, &c.fonts.body_right, c.brush, &count, sr(rect(GW - 150.0, 24.0, 126.0, 22.0)));
             // Botão para pôr programas que não aparecem sozinhos (portáteis, por exemplo).
             let (bx, by, bw, bh) = ADD_BTN;
-            c.white(if add_hover { 0.2 } else { 0.1 });
+            c.white(crate::hoverfx::mix(&sr(rect(bx, by, bw, bh)), add_hover, 0.1, 0.2));
             c.fill_round(sr(rect(bx, by, bw, bh)), c.s(bh * 0.5));
             c.white(if add_hover { 0.95 } else { 0.75 });
             text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E710}", sr(rect(bx + 12.0, by + 8.0, 14.0, 14.0)));
             text::draw(c.d2d, &c.fonts.small, c.brush, &add_label, sr(rect(bx + 32.0, by + 7.0, bw - 38.0, 16.0)));
+            // Engrenagem redonda: Configurações do Windows.
+            let (gx, gy, gw2, gh2) = SET_BTN;
+            c.white(crate::hoverfx::mix(&sr(rect(gx, gy, gw2, gh2)), set_hover, 0.1, 0.2));
+            c.fill_round(sr(rect(gx, gy, gw2, gh2)), c.s(gh2 * 0.5));
+            c.white(if set_hover { 0.95 } else { 0.75 });
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E713}", sr(rect(gx + 8.0, gy + 8.0, 14.0, 14.0)));
             c.white(0.1);
             c.fill_round(sr(rect(16.0, TOP - 6.0, GW - 32.0, 1.0)), 0.0);
             if cells.is_empty() {
@@ -1466,7 +1479,7 @@ impl Launcher {
             WM_MOUSEMOVE => {
                 let before = self.mouse;
                 self.mouse = Some(pt);
-                let on_add = |p: (f32, f32)| p.0 >= ADD_BTN.0 && p.0 < ADD_BTN.0 + ADD_BTN.2 && p.1 >= ADD_BTN.1 && p.1 < ADD_BTN.1 + ADD_BTN.3;
+                let on_add = |p: (f32, f32)| in_btn(ADD_BTN, p) as u8 + 2 * in_btn(SET_BTN, p) as u8;
                 if self.grid && before.map(on_add) != Some(on_add(pt)) {
                     self.dirty = true;
                 }
@@ -1589,8 +1602,12 @@ impl Launcher {
                     self.dirty = true;
                     return (done, false, After::None);
                 }
-                if self.grid && pt.0 >= ADD_BTN.0 && pt.0 < ADD_BTN.0 + ADD_BTN.2 && pt.1 >= ADD_BTN.1 && pt.1 < ADD_BTN.1 + ADD_BTN.3 {
+                if self.grid && in_btn(ADD_BTN, pt) {
                     return (done, true, After::AddApp);
+                }
+                if self.grid && in_btn(SET_BTN, pt) {
+                    shell_open("ms-settings:", None, None);
+                    return (done, true, After::None);
                 }
                 if self.grid {
                     // Letra do índice: pula até o primeiro app com ela.

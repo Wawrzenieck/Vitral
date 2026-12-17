@@ -532,3 +532,9 @@ CSV: `medicoes/vitral-2026-12-17_08-01-43.csv`.
 Build release, 3 min com uso leve: **16,0 MB de RAM privada média** (pico 27,9 logo ao abrir) e **0,13% de CPU média** (pico 2,8%).
 Anterior: 17,5 MB / 0,03% em repouso. A entrada dos painéis é animada pelo compositor do Windows (sem quadros nossos); o realce do mouse só pede quadros por ~0,2 s depois de mudar.
 CSV: `medicoes/vitral-2026-12-17_18-06-51.csv`.
+
+## 2026-12-17 — Engrenagem na grade de apps, onda do player lisa, painel de energia e aba Controles no estilo central de controle
+
+Build release, 3 min com o Thiago usando o PC: **17,2 MB de RAM privada média** (pico 19,6) e **0,63% de CPU média**, mas mediana 0% (10 de 73 amostras acima de 0,5%, nos momentos de uso).
+Anterior: 16,0 MB / 0,13% com uso leve. A onda do progresso antes só andava 1 vez por segundo (dava os "pulinhos"); agora anda a ~30 quadros por segundo **só** com a ilha aberta e a música tocando, num número inteiro de quadros do monitor. As barrinhas da pílula foram de 24 para ~30 quadros por segundo (24 num monitor de 60 Hz dava ritmo desigual).
+CSV: `medicoes/vitral-2026-12-17_19-47-08.csv`.

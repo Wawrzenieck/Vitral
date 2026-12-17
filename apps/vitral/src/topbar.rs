@@ -318,6 +318,8 @@ pub struct TopBar {
     fullscreen: bool,
     mouse: Option<(f32, f32)>,
     tracking: bool,
+    /// Botão apertado agora (fica um pouco mais claro enquanto o mouse está pressionado).
+    pressed: Option<Hit>,
     hover_since: Option<(Hit, Instant)>,
     hits: Vec<(Hit, D2D_RECT_F)>,
     app_name: String,
@@ -471,6 +473,7 @@ impl TopBar {
             fullscreen: false,
             mouse: None,
             tracking: false,
+            pressed: None,
             hover_since: None,
             hits: Vec::new(),
             app_name: String::new(),
@@ -1041,6 +1044,7 @@ impl TopBar {
         };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
+        let pressed = self.pressed.filter(|p| hover == Some(*p));
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         let dw = self.dwrite.clone();
         // Largura real de um texto (DIP), para os grupos não sobrarem vazios.
@@ -1204,7 +1208,7 @@ impl TopBar {
             let cy = bh * 0.5;
             let hl = |c: &Ctx, r: D2D_RECT_F, id: Hit| {
                 {
-                    let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.13);
+                    let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.13) + if pressed == Some(id) { 0.09 } else { 0.0 };
                     if a > 0.002 {
                         c.white(a);
                         c.fill_round(sr(c, r), c.s(6.0));
@@ -1705,7 +1709,7 @@ impl TopBar {
         let (pw, ph) = match kind {
             PanelKind::Net => (330.0, 316.0),
             PanelKind::Sound => (330.0, 178.0 + audio.extra_h()),
-            PanelKind::Power => (330.0, 190.0),
+            PanelKind::Power => (330.0, 226.0),
             PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (if self.cal_wide { 680.0 } else { 320.0 }, 570.0),
@@ -1917,7 +1921,14 @@ impl TopBar {
                 self.dirty = true;
                 Some(LRESULT(0))
             }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let (x, y) = pt();
+                self.pressed = self.hit(x, y).map(|(h, _)| h);
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
             0x02A3 /* WM_MOUSELEAVE */ => {
+                self.pressed = None;
                 self.tracking = false;
                 self.mouse = None;
                 self.hover_since = None;
@@ -1927,6 +1938,7 @@ impl TopBar {
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
                 let (x, y) = pt();
+                self.pressed = None;
                 self.hover_since = None;
                 self.tip = None;
                 match self.hit(x, y) {
@@ -4019,38 +4031,59 @@ fn draw_sound(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Optio
     draw_audio(c, pw, pad, y, hits, hover, audio) - 10.0 + pad
 }
 
-/// Painel da energia: bateria e brilho.
+/// Painel da energia: cartão da bateria à esquerda, barra vertical do brilho à direita
+/// (mesmo estilo dos painéis do Wi-Fi e do som) e os atalhos em pílulas embaixo.
 fn draw_power(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, bat: Option<(bool, u8)>, bright: Option<u32>) -> f32 {
     let pad = 14.0;
     let mut y = pad;
-    if let Some((charging, pct)) = bat {
-        let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
-        draw::battery_icon(c, c.s(pad + 2.0), c.s(y + 14.0), pct as f32 / 100.0, col, charging);
-        c.white(0.95);
-        let t = format!("{pct}%{}", if charging { " · carregando" } else { "" });
-        text::draw(c.d2d, &c.fonts.title, c.brush, &t, sr(c, rect(pad + 38.0, y, pw - pad * 2.0 - 38.0, 28.0)));
-        y += 28.0 + 12.0;
-    }
+    let top_h = 150.0;
+    let bar_w = 74.0;
+    let mut card_right = pw - pad;
     if let Some(b) = bright {
-        c.white(0.6);
-        text::draw(c.d2d, &c.fonts.small, c.brush, "Brilho", sr(c, rect(pad, y, 100.0, 14.0)));
-        y += 18.0;
-        c.white(0.92);
-        text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::BRIGHTNESS, sr(c, rect(pad, y, 28.0, 28.0)));
-        let r = rect(pad + 38.0, y, pw - pad * 2.0 - 38.0 - 44.0, 28.0);
-        slider(c, r, b as f32 / 100.0);
-        hits.push((PHit::Brightness, r));
-        c.white(0.8);
-        text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{b}%"), sr(c, rect(pw - pad - 40.0, y, 40.0, 28.0)));
-        y += 28.0 + 14.0;
+        let bar = rect(pw - pad - bar_w, y, bar_w, top_h);
+        tall_slider(c, bar, b as f32 / 100.0, glyph::BRIGHTNESS, false);
+        hits.push((PHit::Brightness, bar));
+        card_right = bar.left - 10.0;
     }
+    let card = rect(pad, y, card_right - pad, top_h);
+    c.white(0.09);
+    c.fill_round(sr(c, card), c.s(26.0));
+    let tw = card.right - card.left - 28.0;
+    match bat {
+        Some((charging, pct)) => {
+            let low = pct <= 20 && !charging;
+            let col = if low { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
+            draw::battery_icon(c, c.s(card.left + 16.0), c.s(card.top + 30.0), pct as f32 / 100.0, col, charging);
+            // Porcentagem grande, como no celular.
+            c.white(0.97);
+            text::draw(c.d2d, &c.fonts.big, c.brush, &format!("{pct}%"), sr(c, rect(card.left + 14.0, card.top + 46.0, tw, 50.0)));
+            if low { c.color(1.0, 0.45, 0.4, 0.95) } else if charging { c.color(0.45, 0.9, 0.55, 0.95) } else { c.white(0.55) }
+            text::draw(c.d2d, &c.fonts.small, c.brush, if charging { "Carregando" } else { "Na bateria" }, sr(c, rect(card.left + 14.0, card.top + 98.0, tw, 16.0)));
+            // Barrinha do nível no pé do cartão.
+            let lb = rect(card.left + 14.0, card.bottom - 22.0, tw, 6.0);
+            c.white(0.12);
+            c.fill_round(sr(c, lb), c.s(3.0));
+            c.color(col.0, col.1, col.2, 0.9);
+            c.fill_round(sr(c, rect(lb.left, lb.top, (tw * pct as f32 / 100.0).max(6.0), 6.0)), c.s(3.0));
+        }
+        None => {
+            let ic = rect(card.left + 14.0, card.top + 14.0, 40.0, 40.0);
+            lit(c, 0.95);
+            c.fill_round(sr(c, ic), c.s(20.0));
+            lit_icon(c);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, "\u{E7E8}", sr(c, ic));
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, "Energia e suspensão", sr(c, rect(card.left + 14.0, card.top + 62.0, tw, 20.0)));
+        }
+    }
+    y += top_h + 14.0;
     let lw = (pw - pad * 2.0 - 8.0) * 0.5;
     for (k, (id, label)) in [(PHit::Power, "Economia de energia"), (PHit::PowerSettings, "Energia e suspensão")].into_iter().enumerate() {
-        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
-        link(c, r, hover == Some(id), label);
+        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 34.0);
+        pill_link(c, r, hover == Some(id), label);
         hits.push((id, r));
     }
-    y + 30.0 + pad
+    y + 34.0 + pad
 }
 
 /// Grade do mês. Devolve onde a parte de baixo (clima e agenda) começa.

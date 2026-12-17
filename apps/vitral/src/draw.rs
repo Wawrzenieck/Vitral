@@ -95,6 +95,8 @@ pub struct MediaView<'a> {
     pub app_vol: Option<(&'a str, f32, bool, bool)>,
     /// O som sai num fone (ícone de fone em vez de alto-falante).
     pub headphone: bool,
+    /// Fase da onda do progresso (anda lisa com o relógio).
+    pub wave_phase: f32,
     /// O mini player está aberto.
     pub mini: bool,
 }
@@ -228,7 +230,8 @@ pub fn controls_layout(body: ShapeRect, scale: f32) -> [(D2D_RECT_F, D2D_RECT_F,
     std::array::from_fn(|i| {
         let y = body.y + s(16.0) + i as f32 * s(50.0);
         let icon = rect(body.x + s(18.0), y, s(36.0), s(36.0));
-        let bar = rect(body.x + s(66.0), y + s(15.0), body.w - s(66.0 + 70.0), s(6.0));
+        // Barra grossa em pílula (estilo central de controle): enche da esquerda para a direita.
+        let bar = rect(body.x + s(66.0), y + s(3.0), body.w - s(66.0 + 70.0), s(30.0));
         let hit = rect(bar.left - s(6.0), y, bar.right - bar.left + s(12.0), s(36.0));
         (icon, bar, hit)
     })
@@ -247,8 +250,9 @@ fn draw_tab_bar(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect, accent: [
             c.white(0.14);
             c.fill_round(rect(r.left - c.s(9.0), r.top + c.s(5.0), c.s(1.0), (r.bottom - r.top) - c.s(10.0)), 0.0);
         }
-        if on || hovered(e, r) {
-            c.white(if on { 0.14 } else { 0.07 });
+        let a = if on { 0.14 } else { crate::hoverfx::mix(r, hovered(e, r), 0.0, 0.07) };
+        if a > 0.002 {
+            c.white(a);
             c.fill_round(*r, c.s(9.0));
         }
         c.white(if on { 0.98 } else { 0.55 });
@@ -280,7 +284,7 @@ fn draw_list(c: &Ctx, e: &Extra, body: ShapeRect, empty: &str, accent: [f32; 3])
     }
     for (it, r) in e.list.iter().zip(list_rows(body, c.scale, e.list.len())) {
         let h = r.bottom - r.top;
-        c.white(if hovered(e, &r) { 0.11 } else { 0.055 });
+        c.white(crate::hoverfx::mix(&r, hovered(e, &r), 0.055, 0.11));
         c.fill_round(r, c.s(11.0));
         if it.on {
             c.color(accent[0], accent[1], accent[2], 0.95);
@@ -311,45 +315,70 @@ fn draw_list(c: &Ctx, e: &Extra, body: ShapeRect, empty: &str, accent: [f32; 3])
     }
 }
 
-/// Barrinha de nível com bolinha na ponta (volume e brilho).
+/// Barra grossa em pílula (volume e brilho): o trilho apagado e a parte cheia clara, recortada
+/// para manter as pontas redondas, como no celular.
 fn slider(c: &Ctx, bar: D2D_RECT_F, frac: f32, col: [f32; 3], dim: bool) {
     let h = bar.bottom - bar.top;
-    c.white(0.14);
+    c.white(0.12);
     c.fill_round(bar, h * 0.5);
     let w = (bar.right - bar.left) * frac.clamp(0.0, 1.0);
-    if dim {
-        c.white(0.35);
-    } else {
-        c.color(col[0], col[1], col[2], 0.95);
+    if w > 0.5 {
+        unsafe {
+            c.d2d.PushAxisAlignedClip(&D2D_RECT_F { right: bar.left + w, ..bar }, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        if dim {
+            c.white(0.35);
+        } else {
+            c.color(col[0], col[1], col[2], 0.95);
+        }
+        c.fill_round(bar, h * 0.5);
+        unsafe {
+            c.d2d.PopAxisAlignedClip();
+        }
     }
-    c.fill_round(D2D_RECT_F { right: bar.left + w.max(h), ..bar }, h * 0.5);
-    let k = h * 2.2;
-    let (kx, ky) = (bar.left + w, (bar.top + bar.bottom) * 0.5);
-    c.white(0.97);
-    c.fill_round(rect(kx - k * 0.5, ky - k * 0.5, k, k), k * 0.5);
+    // Tracinho de pega na ponta da parte cheia.
+    if !dim && w > h * 0.6 {
+        let kx = (bar.left + w - h * 0.32).max(bar.left + h * 0.3);
+        c.color(1.0, 1.0, 1.0, 0.75);
+        c.fill_round(rect(kx - c.s(1.5), bar.top + h * 0.3, c.s(3.0), h * 0.4), c.s(1.5));
+    }
+}
+
+/// Botão redondo do volume/brilho: aceso (claro com o ícone colorido) ou apagado.
+fn round_icon(c: &Ctx, e: &Extra, r: D2D_RECT_F, on: bool, g: &str, col: [f32; 3]) {
+    let d = r.right - r.left;
+    let lv = crate::hoverfx::level(&r, hovered(e, &r));
+    if on {
+        c.color(0.96, 0.96, 0.97, 0.9 + 0.1 * lv);
+    } else {
+        c.white(0.10 + 0.08 * lv);
+    }
+    c.fill_round(r, d * 0.5);
+    if on {
+        c.color(col[0] * 0.8, col[1] * 0.8, col[2] * 0.8, 1.0);
+    } else {
+        c.white(0.9);
+    }
+    text::draw(c.d2d, &c.fonts.icon, c.brush, g, r);
 }
 
 fn draw_controls(c: &Ctx, e: &Extra, body: ShapeRect, accent: [f32; 3]) {
     let [(vi, vb, _), (bi, bb, _)] = controls_layout(body, c.scale);
-    let pct_r = |b: D2D_RECT_F| rect(b.right + c.s(12.0), b.top - c.s(10.0), c.s(46.0), c.s(26.0));
+    let pct_r = |b: D2D_RECT_F| rect(b.right + c.s(10.0), b.top + c.s(2.0), c.s(50.0), b.bottom - b.top - c.s(4.0));
     // Volume
     let (v, mute) = e.volume.unwrap_or((0.0, false));
-    c.white(if mute { 0.06 } else { 0.10 });
-    c.fill_round(vi, c.s(12.0));
-    c.white(0.9);
     let g = if mute { glyph::MUTE } else if v < 0.01 { glyph::VOL0 } else if v < 0.34 { glyph::VOL1 } else if v < 0.67 { glyph::VOL2 } else { glyph::VOL3 };
-    text::draw(c.d2d, &c.fonts.icon, c.brush, g, vi);
+    round_icon(c, e, vi, !mute && e.volume.is_some(), g, accent);
     slider(c, vb, v, accent, mute || e.volume.is_none());
-    c.white(0.75);
-    text::draw(c.d2d, &c.fonts.body_right, c.brush, &if e.volume.is_some() { format!("{}%", (v * 100.0).round()) } else { "—".into() }, pct_r(vb));
+    c.white(0.85);
+    let vt = if e.volume.is_none() { "—".into() } else if mute { vitral_core::i18n::tr("Mudo").into_owned() } else { format!("{}%", (v * 100.0).round()) };
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, &vt, pct_r(vb));
     // Brilho
-    c.white(0.10);
-    c.fill_round(bi, c.s(12.0));
-    c.white(0.9);
-    text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::BRIGHTNESS, bi);
     let b = e.brightness.map(|b| b.min(100) as f32 / 100.0);
-    slider(c, bb, b.unwrap_or(0.0), [1.0, 0.82, 0.35], b.is_none());
-    c.white(0.75);
+    let sun = [1.0, 0.82, 0.35];
+    round_icon(c, e, bi, b.is_some(), glyph::BRIGHTNESS, sun);
+    slider(c, bb, b.unwrap_or(0.0), sun, b.is_none());
+    c.white(0.85);
     text::draw(c.d2d, &c.fonts.body_right, c.brush, &b.map_or("—".into(), |b| format!("{}%", (b * 100.0).round())), pct_r(bb));
 }
 
@@ -804,7 +833,7 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     if known {
         let calm = crate::appearance::reduced_motion() || !m.info.playing;
         c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
-        wave(c, l.bar.left, kx - c.s(4.0), cy, pos.as_secs_f32() * 5.0, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
+        wave(c, l.bar.left, kx - c.s(4.0), cy, m.wave_phase, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
         // Marcador vertical na posição atual.
         c.white(0.97);
         c.fill_round(rect(kx - c.s(2.0), cy - c.s(8.0), c.s(4.0), c.s(16.0)), c.s(2.0));

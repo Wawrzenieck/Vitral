@@ -242,7 +242,16 @@ const CMD_MON_FOLLOW: usize = 149;
 const SIZES: [(&str, f32, &str); 3] = [("Pequena", 0.88, "pequena"), ("Normal", 1.0, "normal"), ("Grande", 1.14, "grande")];
 
 /// Quadros por segundo das barrinhas que dançam com o som.
-const BARS_FPS: u64 = 24;
+/// Ritmo das barrinhas e da onda do progresso: ~30 quadros por segundo, sempre um número
+/// inteiro de quadros do monitor (24 q/s num monitor de 60 Hz dava 2-3-2-3 quadros: tranquinhos).
+const BARS_FPS: f32 = 30.0;
+
+fn anim_interval() -> Duration {
+    let p = crate::frameclock::period().max(1.0 / 360.0);
+    let n = ((1.0 / BARS_FPS) / p).round().max(1.0);
+    // Meio quadro antes: o desenho espera o próximo quadro do monitor de qualquer jeito.
+    Duration::from_secs_f32((n - 0.5) * p)
+}
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
 
@@ -397,6 +406,9 @@ pub struct App {
     /// Barrinhas que dançam com o som (ligável no menu).
     bars_on: bool,
     levels: [f32; 3],
+    /// Fase da onda do progresso: anda com o relógio (não com a posição da música, que vem
+    /// aos saltos do Windows).
+    wave_phase: f32,
     /// Último estado da energia: (na tomada, %).
     power: Option<(bool, u8)>,
     /// Menor aviso de bateria fraca já dado nesta descarga (20 ou 10).
@@ -710,6 +722,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             size_k: 1.0,
             bars_on: false,
             levels: [0.0; 3],
+            wave_phase: 0.0,
             power: None,
             low_warned: 100,
             timer_minutes: 0,
@@ -1210,6 +1223,14 @@ impl App {
         let switch_now = self.switcher.as_ref().is_some_and(|s| s.dirty && s.show_at().is_none_or(|t| t <= now));
         if crate::hoverfx::busy() {
             crate::preferences::invalidate();
+            if let Some(l) = self.launcher.as_mut() {
+                l.dirty = true;
+            }
+            // Mouse em cima da ilha: o realce que acende/apaga também precisa de quadros.
+            if self.cursor.is_some() && self.visible() && self.gfx.is_some() {
+                self.dirty = true;
+                self.want_island = true;
+            }
         }
         if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() {
             return Action::Render;
@@ -1279,8 +1300,8 @@ impl App {
             }
         }
         // Barrinhas dançando: ~24 quadros por segundo só enquanto a música toca na pílula.
-        if self.bars_live() {
-            let t = self.last_frame + Duration::from_millis(1000 / BARS_FPS);
+        if self.bars_live() || self.wave_live() {
+            let t = self.last_frame + anim_interval();
             if now >= t {
                 return Action::Render;
             }
@@ -1315,6 +1336,14 @@ impl App {
         }
     }
 
+    /// A onda do progresso (ilha aberta, música tocando) está andando agora?
+    fn wave_live(&self) -> bool {
+        !crate::appearance::reduced_motion()
+            && self.island.kind == Kind::Expanded
+            && self.island.has_media
+            && self.media_info.as_ref().is_some_and(|i| i.playing && i.duration.as_secs() > 0)
+    }
+
     /// As barrinhas estão animando agora?
     fn bars_live(&self) -> bool {
         self.bars_on
@@ -1326,7 +1355,7 @@ impl App {
     }
 
     /// Avança as barrinhas a partir do pico do som (sobe rápido, desce devagar).
-    fn update_levels(&mut self) {
+    fn update_levels(&mut self, dt: f32) {
         if !self.bars_live() {
             self.levels = [0.0; 3];
             return;
@@ -1338,8 +1367,10 @@ impl App {
         let shape = [0.75 + 0.25 * (t * 7.3).sin(), 1.0 - 0.2 * (t * 5.1 + 1.0).sin(), 0.65 + 0.3 * (t * 9.7 + 2.0).sin()];
         for (l, k) in self.levels.iter_mut().zip(shape) {
             let target = 0.18 + 0.82 * p * k;
-            let rate = if target > *l { 0.55 } else { 0.18 };
-            *l += (target - *l) * rate;
+            // Mesma suavidade em qualquer ritmo de quadros (os números valiam para 24 q/s).
+            let rate: f32 = if target > *l { 0.55 } else { 0.18 };
+            let k = 1.0 - (1.0 - rate).powf(dt * 24.0);
+            *l += (target - *l) * k;
         }
     }
 
@@ -1374,7 +1405,10 @@ impl App {
         } else {
             self.island.step(dt);
         }
-        self.update_levels();
+        self.update_levels(dt);
+        if self.wave_live() {
+            self.wave_phase = (self.wave_phase + dt * 5.0) % (std::f32::consts::TAU * 64.0);
+        }
         if let Err(e) = self.render() {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
                 log::warn!("placa de vídeo reiniciou; recriando tudo");
@@ -1543,6 +1577,7 @@ impl App {
                 sleep: sleep_label.clone(),
                 app_vol: self.player_vol.as_ref().map(|(_, lv, mt)| (app_name.as_str(), *lv, *mt, app_mode)),
                 headphone,
+                wave_phase: self.wave_phase,
                 mini: crate::miniplayer::is_open(),
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
