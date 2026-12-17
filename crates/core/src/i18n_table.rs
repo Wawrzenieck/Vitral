@@ -769,6 +769,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("{} saiu dos fixados.", "{} unpinned.", "{} ya no está fijado.", "{} 已取消固定。"),
     ("{} fixado no dock.", "{} pinned to the dock.", "{} fijado en el dock.", "{} 已固定到程序坞。"),
     ("Fixado no topo da grade.", "Pinned to the top of the grid.", "Fijado arriba en la cuadrícula.", "已固定到网格顶部。"),
+    ("Nova ordem dos fixados guardada.", "New order of pinned apps saved.", "Nuevo orden de los fijados guardado.", "已保存固定项的新顺序。"),
+    ("Arraste os fixados para mudar a ordem  ·  botão direito: mais opções", "Drag pinned apps to reorder  ·  right-click: more options", "Arrastra los fijados para cambiar el orden  ·  clic derecho: más opciones", "拖动固定的应用即可调整顺序  ·  右键：更多选项"),
     ("Tirado dos fixados.", "Unpinned.", "Quitado de los fijados.", "已取消固定。"),
     ("App do Google fixo no centro (o X volta à tela inicial)", "Google app pinned to the center (X goes back to its home)", "App de Google fijo en el centro (la X vuelve al inicio)", "Google 应用固定在中央（X 返回首页）"),
     ("App do Google no centro", "Google app in the center", "App de Google en el centro", "Google 应用居中"),

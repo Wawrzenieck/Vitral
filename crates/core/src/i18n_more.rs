@@ -749,6 +749,8 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("{} saiu dos fixados.", "{} a été désépinglé.", "{} non è più fissato.", "{} откреплено.", "{} のピン留めを外しました。"),
     ("{} fixado no dock.", "{} épinglé au dock.", "{} fissato nel dock.", "{} закреплено в доке.", "{} をドックにピン留めしました。"),
     ("Fixado no topo da grade.", "Épinglé en haut de la grille.", "Fissato in cima alla griglia.", "Закреплено вверху сетки.", "グリッドの上部にピン留めしました。"),
+    ("Nova ordem dos fixados guardada.", "Nouvel ordre des épinglés enregistré.", "Nuovo ordine dei fissati salvato.", "Новый порядок закреплённых сохранён.", "ピン留めの新しい順序を保存しました。"),
+    ("Arraste os fixados para mudar a ordem  ·  botão direito: mais opções", "Faites glisser les épinglés pour changer l'ordre  ·  clic droit : plus d'options", "Trascina i fissati per cambiare l'ordine  ·  clic destro: altre opzioni", "Перетащите закреплённые, чтобы изменить порядок  ·  правый клик: другие действия", "ピン留めをドラッグして順序を変更  ·  右クリック：その他のオプション"),
     ("Tirado dos fixados.", "Désépinglé.", "Non più fissato.", "Откреплено.", "ピン留めを外しました。"),
     ("App do Google fixo no centro (o X volta à tela inicial)", "App Google fixée au centre (le X revient à l’accueil)", "App Google fissa al centro (la X torna alla home)", "Приложение Google по центру (X возвращает на главный экран)", "Google アプリを中央に固定 (X でホームに戻る)"),
     ("App do Google no centro", "App Google au centre", "App Google al centro", "Google по центру", "Google アプリを中央に"),

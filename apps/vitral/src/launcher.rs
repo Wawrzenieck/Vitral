@@ -193,6 +193,15 @@ impl SearchData {
         on
     }
 
+    /// Guarda a nova ordem dos fixados da grade (os que não estão na lista agora ficam no fim).
+    fn reorder_grid_pins(&mut self, order: Vec<String>) {
+        let rest: Vec<String> = self.grid_pins.iter().filter(|p| !order.contains(p)).cloned().collect();
+        self.grid_pins = order;
+        self.grid_pins.extend(rest);
+        let body: String = self.grid_pins.iter().map(|p| format!("{p}\n")).collect();
+        let _ = std::fs::write(&self.grid_pins_path, body);
+    }
+
     fn used(&mut self, key: &str) {
         *self.usage.entry(key.to_string()).or_insert(0) += 1;
         let mut v: Vec<(&String, &u32)> = self.usage.iter().collect();
@@ -360,6 +369,8 @@ pub struct Launcher {
     press: Option<(usize, (f32, f32))>,
     /// Arrastando para fora: perder o foco não fecha a busca.
     pub dragging: bool,
+    /// Grade: app fixado sendo arrastado para mudar de lugar entre os fixados.
+    pin_drag: Option<usize>,
     /// Grade: rolagem animada (em linhas), destaque que desliza até o app escolhido e o
     /// relógio das animações.
     grid_y: f32,
@@ -433,6 +444,7 @@ impl Launcher {
             power_hits: Vec::new(),
             grid,
             power_armed: None,
+            pin_drag: None,
             press: None,
             dragging: false,
             grid_y: 0.0,
@@ -985,7 +997,14 @@ impl Launcher {
         let loading = data.apps.lock().unwrap().is_empty();
         let add_hover = self.mouse.is_some_and(|(x, y)| x >= ADD_BTN.0 && x < ADD_BTN.0 + ADD_BTN.2 && y >= ADD_BTN.1 && y < ADD_BTN.1 + ADD_BTN.3);
         let add_label = vitral_core::i18n::tr("Adicionar app").into_owned();
-        let hint = self.hint.clone().unwrap_or_else(|| "Enter abre  ·  Ctrl+Shift+Enter como administrador  ·  Ctrl+Enter mostra o arquivo  ·  botão direito: mais opções  ·  Esc fecha".to_string());
+        let hint = self.hint.clone().unwrap_or_else(|| {
+            // Com o mouse num fixado: ensina a arrastar para mudar a ordem.
+            if hover.is_some_and(|i| self.items.get(i).is_some_and(|it| it.1 == 2)) {
+                "Arraste os fixados para mudar a ordem  ·  botão direito: mais opções".to_string()
+            } else {
+                "Enter abre  ·  Ctrl+Shift+Enter como administrador  ·  Ctrl+Enter mostra o arquivo  ·  botão direito: mais opções  ·  Esc fecha".to_string()
+            }
+        });
         let count = if loading { String::new() } else { crate::text::trf("{} apps", &total.to_string()) };
         let t_open = self.opened.elapsed().as_secs_f32();
         if self.name_fmt.as_ref().is_none_or(|(sc, _)| *sc != s) {
@@ -996,6 +1015,7 @@ impl Launcher {
         }
         let name_fmt = self.name_fmt.as_ref().map(|(_, f)| f.clone());
         let dw = gpu.dwrite.clone();
+        let pin_drag = self.pin_drag;
         let icons = &self.icons;
         let edit = &mut self.edit;
         let (sel, first) = (self.sel, self.first);
@@ -1048,9 +1068,15 @@ impl Launcher {
                     hits.push((*i, r));
                 }
                 // O ícone cresce um pouco com o mouse em cima e no escolhido.
-                let grow = if *i == sel { 4.0 } else if hover == Some(*i) { 2.0 } else { 0.0 };
+                let lifted = pin_drag == Some(*i);
+                let grow = if lifted { 10.0 } else if *i == sel { 4.0 } else if hover == Some(*i) { 2.0 } else { 0.0 };
                 let gi = GICON + grow;
-                let ir = rect(r.left + (CELL_W - gi) * 0.5, r.top + 9.0 - grow * 0.5, gi, gi);
+                let ir = rect(r.left + (CELL_W - gi) * 0.5, r.top + 9.0 - grow * 0.5 - if lifted { 6.0 } else { 0.0 }, gi, gi);
+                if lifted {
+                    // Sombra embaixo do ícone levantado.
+                    cc.color(0.0, 0.0, 0.02, 0.28);
+                    cc.fill_round(sr(rect(ir.left + 6.0, ir.bottom - 2.0, gi - 12.0, 8.0)), c.s(4.0));
+                }
                 match icons.get(id).and_then(|b| b.as_ref()) {
                     Some(bmp) => unsafe {
                         c.d2d.DrawBitmap(bmp, Some(&sr(ir)), cc.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
@@ -1450,6 +1476,31 @@ impl Launcher {
                         self.sel = i;
                     }
                 }
+                // Grade: arrastar um app fixado muda o lugar dele entre os fixados.
+                if self.grid {
+                    if let (Some((i, p0)), None) = (self.press, self.pin_drag) {
+                        let moved = (pt.0 - p0.0).abs() > 6.0 || (pt.1 - p0.1).abs() > 6.0;
+                        if (wp.0 & 0x0001) != 0 && moved && self.items.get(i).is_some_and(|it| it.1 == 2) {
+                            self.press = None;
+                            self.pin_drag = Some(i);
+                            self.sel = i;
+                            unsafe {
+                                SetCapture(self.win.hwnd);
+                            }
+                        }
+                    }
+                    if let Some(i) = self.pin_drag {
+                        let over = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(j, _)| *j);
+                        if let Some(j) = over.filter(|j| *j != i && self.items.get(*j).is_some_and(|it| it.1 == 2)) {
+                            let it = self.items.remove(i);
+                            self.items.insert(j, it);
+                            self.pin_drag = Some(j);
+                        }
+                        self.sel = self.pin_drag.unwrap_or(i);
+                        self.dirty = true;
+                        return (done, false, After::None);
+                    }
+                }
                 // Arrastar um arquivo da prateleira para fora.
                 if let Some((i, p0)) = self.press {
                     if (wp.0 & 0x0001) != 0 && ((pt.0 - p0.0).abs() > 6.0 || (pt.1 - p0.1).abs() > 6.0) {
@@ -1510,6 +1561,23 @@ impl Launcher {
             }
             WM_LBUTTONUP => {
                 self.press = None;
+                if self.pin_drag.take().is_some() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    let order: Vec<String> = self
+                        .items
+                        .iter()
+                        .filter_map(|(it, sc)| match it {
+                            Item::App { id, .. } if *sc == 2 => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    data.reorder_grid_pins(order);
+                    self.hint = Some("Nova ordem dos fixados guardada.".into());
+                    self.dirty = true;
+                    return (done, false, After::None);
+                }
                 if let Some(k) = self.power_hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(k, _)| *k) {
                     if self.power_armed.is_some_and(|(a, t)| a == k && t.elapsed() < Duration::from_secs(4)) {
                         power(k);

@@ -507,3 +507,9 @@ CSV: `medicoes/vitral-2026-12-16_00-59-03.csv`.
 Build release, uso normal. 2 minutos: **23,4 MB de RAM privada média** e **0,008% de CPU média** (pico 0,32%).
 Os arquivos recentes só são lidos ao abrir o menu do app; os números do dock só desenham com o Alt segurado.
 CSV: `medicoes/vitral-2026-12-16_01-22-55.csv`.
+
+## 2026-12-17 — Apps portáteis, botão direito do Explorer e ordem dos fixados na grade
+
+Build release, uso normal, medido 3 minutos depois de abrir. 2 minutos: **25,2 MB de RAM privada média** (pico 25,6) e **0,09% de CPU média** (pico 1,7%).
+Isso é 1,8 MB e 0,08 ponto de CPU a mais que a medição anterior (23,4 MB, 0,008%), que foi feita com o app aberto havia mais tempo. O arrastar na grade só roda com a grade aberta; ler a pasta dos portáteis só acontece ao abrir a grade. Medir de novo depois de 1 h aberto.
+CSV: `medicoes/vitral-2026-12-16_23-59-05.csv`.
