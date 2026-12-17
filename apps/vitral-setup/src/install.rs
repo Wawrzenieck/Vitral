@@ -427,6 +427,15 @@ pub fn uninstall(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Resul
     }
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, UNINSTALL);
+        // Itens do botão direito do Explorer que o Vitral criou (conversor e "Vitral" dos programas).
+        for key in [
+            w!("Software\\Classes\\*\\shell\\VitralConverter"),
+            w!("Software\\Classes\\Directory\\shell\\VitralConverter"),
+            w!("Software\\Classes\\exefile\\shell\\VitralApps"),
+            w!("Software\\Classes\\lnkfile\\shell\\VitralApps"),
+        ] {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, key);
+        }
     }
     for name in ["vitral.exe", "vitral-guard.exe", SETUP_NAME] {
         let p = dir.join(name);

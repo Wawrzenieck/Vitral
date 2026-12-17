@@ -39,6 +39,8 @@ const W: f32 = 680.0;
 const ROW: f32 = 48.0;
 const ROWS: usize = 9;
 const TOP: f32 = 70.0;
+/// Botão "Adicionar app" no topo da grade (x, y, largura, altura).
+const ADD_BTN: (f32, f32, f32, f32) = (GW - 296.0, 20.0, 136.0, 30.0);
 const H: f32 = TOP + ROW * ROWS as f32 + 40.0;
 
 // Grade de todos os apps (botão do dock).
@@ -199,6 +201,11 @@ impl SearchData {
         let _ = std::fs::write(&self.usage_path, body);
     }
 
+    /// A lista de apps mudou (um app posto ou tirado): lê de novo na próxima vez.
+    pub fn apps_changed(&mut self) {
+        self.apps_at = None;
+    }
+
     /// A busca fechou: solta a lista de arquivos (volta a ser lida na próxima vez).
     pub fn closed(&mut self) {
         *self.files.lock().unwrap() = Vec::new();
@@ -224,7 +231,8 @@ impl SearchData {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
-                let mut list = apps::all_apps();
+                let mut list = apps::portable_apps();
+                list.extend(apps::all_apps());
                 list.sort_by_key(|a| a.0.to_lowercase());
                 list.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
                 *apps.lock().unwrap() = list;
@@ -294,6 +302,8 @@ pub enum After {
     Command(crate::command::Cmd, HWND),
     /// Não guardar mais as cópias deste programa (nome do .exe).
     IgnoreApp(String),
+    /// Escolher um programa (portátil ou não) para pôr nos apps e reabrir a grade.
+    AddApp,
 }
 
 enum ClipFilter {
@@ -783,7 +793,7 @@ impl Launcher {
             .map(|(it, _)| {
                 let (a, b, g) = self.label(data, it);
                 let icon = match it {
-                    Item::App { id, .. } => Some(format!("shell:AppsFolder\\{id}")),
+                    Item::App { id, .. } => Some(apps::app_launch(&id)),
                     Item::File(p) | Item::Recent(_, p) => Some(p.to_string_lossy().into_owned()),
                     Item::Shelf(i) => data.shelf.files.get(*i).map(|p| p.to_string_lossy().into_owned()),
                     Item::Image(i) => data.images.get(*i).map(|m| format!("thumb:{}", m.path.display())),
@@ -933,7 +943,7 @@ impl Launcher {
                     let row = i / COLS;
                     let x = 20.0 + (i % COLS) as f32 * CELL_W;
                     let y = TOP + (row as f32 - grid_y) * CELL_H;
-                    Some((i, name.clone(), format!("shell:AppsFolder\\{id}"), data.grid_pins.contains(id), frequent, x, y, row - row0))
+                    Some((i, name.clone(), apps::app_launch(&id), data.grid_pins.contains(id), frequent, x, y, row - row0))
                 }
                 _ => None,
             })
@@ -973,6 +983,8 @@ impl Launcher {
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
         let hover_letter = self.mouse.and_then(|(x, y)| self.letter_hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(i, _)| *i));
         let loading = data.apps.lock().unwrap().is_empty();
+        let add_hover = self.mouse.is_some_and(|(x, y)| x >= ADD_BTN.0 && x < ADD_BTN.0 + ADD_BTN.2 && y >= ADD_BTN.1 && y < ADD_BTN.1 + ADD_BTN.3);
+        let add_label = vitral_core::i18n::tr("Adicionar app").into_owned();
         let hint = self.hint.clone().unwrap_or_else(|| "Enter abre  ·  Ctrl+Shift+Enter como administrador  ·  Ctrl+Enter mostra o arquivo  ·  botão direito: mais opções  ·  Esc fecha".to_string());
         let count = if loading { String::new() } else { crate::text::trf("{} apps", &total.to_string()) };
         let t_open = self.opened.elapsed().as_secs_f32();
@@ -993,9 +1005,16 @@ impl Launcher {
             let sr = |r: D2D_RECT_F| D2D_RECT_F { left: c.s(r.left), top: c.s(r.top), right: c.s(r.right), bottom: c.s(r.bottom) };
             c.white(0.55);
             text::draw(c.d2d, &c.fonts.icon, c.brush, G_SEARCH, sr(rect(20.0, 14.0, 30.0, 40.0)));
-            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, GW - 74.0 - 120.0, 32.0)), true, false);
+            edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, ADD_BTN.0 - 64.0, 32.0)), true, false);
             c.white(0.38);
             text::draw(c.d2d, &c.fonts.body_right, c.brush, &count, sr(rect(GW - 150.0, 24.0, 126.0, 22.0)));
+            // Botão para pôr programas que não aparecem sozinhos (portáteis, por exemplo).
+            let (bx, by, bw, bh) = ADD_BTN;
+            c.white(if add_hover { 0.2 } else { 0.1 });
+            c.fill_round(sr(rect(bx, by, bw, bh)), c.s(bh * 0.5));
+            c.white(if add_hover { 0.95 } else { 0.75 });
+            text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E710}", sr(rect(bx + 12.0, by + 8.0, 14.0, 14.0)));
+            text::draw(c.d2d, &c.fonts.small, c.brush, &add_label, sr(rect(bx + 32.0, by + 7.0, bw - 38.0, 16.0)));
             c.white(0.1);
             c.fill_round(sr(rect(16.0, TOP - 6.0, GW - 32.0, 1.0)), 0.0);
             if cells.is_empty() {
@@ -1142,6 +1161,8 @@ impl Launcher {
         let pinned = data.grid_pins.contains(&id);
         let file = apps::apps_folder_path(&id);
         let admin = file.as_ref().is_some_and(|f| apps::can_run_as_admin(&f.to_string_lossy()));
+        // Posto pelo Vitral (programa portátil): sai da lista apagando só o nosso atalho.
+        let portable = apps::portable_link_for(&id);
         // Pela tecla: o menu sai embaixo do app escolhido.
         let at = at.unwrap_or_else(|| {
             let s = self.win.scale;
@@ -1170,8 +1191,15 @@ impl Launcher {
             let _ = AppendMenuW(menu, MF_STRING, 3, &text::tw("Fixar no dock"));
             crate::menu::set_icon(menu, 3, '\u{E8A0}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, 6, &text::tw("Desinstalar ou alterar…"));
-            crate::menu::set_icon(menu, 6, '\u{E74D}');
+            let _ = AppendMenuW(menu, MF_STRING, 7, &text::tw("Adicionar um app que não está na lista…"));
+            crate::menu::set_icon(menu, 7, '\u{E710}');
+            if portable.is_some() {
+                let _ = AppendMenuW(menu, MF_STRING, 8, &text::tw("Tirar dos apps do Vitral"));
+                crate::menu::set_icon(menu, 8, '\u{E738}');
+            } else {
+                let _ = AppendMenuW(menu, MF_STRING, 6, &text::tw("Desinstalar ou alterar…"));
+                crate::menu::set_icon(menu, 6, '\u{E74D}');
+            }
             let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, self.win.hwnd);
             let _ = DestroyMenu(menu);
             c
@@ -1187,7 +1215,20 @@ impl Launcher {
             }
             3 => {
                 self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
-                return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
+                return (done, false, After::PinDock(apps::app_launch(&id)));
+            }
+            7 => return (done, true, After::AddApp),
+            8 => {
+                if let Some(lnk) = portable {
+                    if std::fs::remove_file(&lnk).is_ok() {
+                        log::info!("apps: {name} tirado dos apps do Vitral");
+                        data.apps.lock().unwrap().retain(|(_, i)| *i != id);
+                        data.grid_pins.retain(|p| *p != id);
+                        data.apps_changed();
+                        self.rebuild_keep(data);
+                        self.hint = Some(crate::text::trf("{} saiu dos apps do Vitral (o programa continua na pasta dele).", &name));
+                    }
+                }
             }
             6 => {
                 // As opções de desinstalar ficam nas Configurações do Windows (Aplicativos).
@@ -1243,7 +1284,7 @@ impl Launcher {
                         if let Some((Item::App { name, id }, _)) = self.items.get(self.sel).cloned() {
                             self.hint = Some(crate::text::trf("{} fixado no dock.", &name));
                             self.dirty = true;
-                            return (done, false, After::PinDock(format!("shell:AppsFolder\\{id}")));
+                            return (done, false, After::PinDock(apps::app_launch(&id)));
                         }
                     }
                     VK_HOME | VK_END if self.grid && self.edit.text.is_empty() => {
@@ -1398,6 +1439,10 @@ impl Launcher {
             WM_MOUSEMOVE => {
                 let before = self.mouse;
                 self.mouse = Some(pt);
+                let on_add = |p: (f32, f32)| p.0 >= ADD_BTN.0 && p.0 < ADD_BTN.0 + ADD_BTN.2 && p.1 >= ADD_BTN.1 && p.1 < ADD_BTN.1 + ADD_BTN.3;
+                if self.grid && before.map(on_add) != Some(on_add(pt)) {
+                    self.dirty = true;
+                }
                 // Grade: o escolhido segue o mouse (só quando ele anda de verdade), e o teclado
                 // continua dali.
                 if self.grid && before.is_none_or(|b| (b.0 - pt.0).abs() + (b.1 - pt.1).abs() > 0.5) {
@@ -1474,6 +1519,9 @@ impl Launcher {
                     self.dirty = true;
                     return (done, false, After::None);
                 }
+                if self.grid && pt.0 >= ADD_BTN.0 && pt.0 < ADD_BTN.0 + ADD_BTN.2 && pt.1 >= ADD_BTN.1 && pt.1 < ADD_BTN.1 + ADD_BTN.3 {
+                    return (done, true, After::AddApp);
+                }
                 if self.grid {
                     // Letra do índice: pula até o primeiro app com ela.
                     if let Some(t) = self.letter_hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(t, _)| *t) {
@@ -1496,11 +1544,22 @@ impl Launcher {
                 (done, false, After::None)
             }
             WM_RBUTTONUP if self.grid => {
-                let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) else { return (done, false, After::None) };
                 let mut p = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut p);
                 }
+                let Some(i) = self.hits.iter().find(|(_, r)| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).map(|(i, _)| *i) else {
+                    // Espaço vazio da grade: só a opção de pôr um app que não está na lista.
+                    let c = unsafe {
+                        let Ok(menu) = CreatePopupMenu() else { return (done, false, After::None) };
+                        let _ = AppendMenuW(menu, MF_STRING, 1, &text::tw("Adicionar um app que não está na lista…"));
+                        crate::menu::set_icon(menu, 1, '\u{E710}');
+                        let c = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, self.win.hwnd);
+                        let _ = DestroyMenu(menu);
+                        c
+                    };
+                    return if c == 1 { (done, true, After::AddApp) } else { (done, false, After::None) };
+                };
                 self.grid_menu(i, Some(p), data)
             }
             WM_MOUSEACTIVATE => (Some(LRESULT(MA_ACTIVATE as isize)), false, After::None),
@@ -1527,7 +1586,7 @@ impl Launcher {
             Item::App { name, id } => {
                 log::info!("busca: abrindo {name}");
                 data.used(&id);
-                apps::launch(&format!("shell:AppsFolder\\{id}"));
+                apps::launch(&apps::app_launch(&id));
                 After::None
             }
             Item::Project(k) => {

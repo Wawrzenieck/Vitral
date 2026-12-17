@@ -60,3 +60,61 @@ pub fn remove() {
         }
     }
 }
+
+/// Item "Vitral" no botão direito de programas e atalhos, com duas opções: pôr nos apps do
+/// Vitral (a grade de todos os apps) e fixar no dock. Serve para programas portáteis, que o
+/// Windows não lista sozinho.
+const APP_KEYS: [&str; 2] = ["Software\\Classes\\exefile\\shell\\VitralApps", "Software\\Classes\\lnkfile\\shell\\VitralApps"];
+
+pub fn install_apps() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.display().to_string();
+    let tr = |t: &str| vitral_core::i18n::tr(t).into_owned();
+    let mut ok = true;
+    for path in APP_KEYS {
+        let Some(k) = create(path) else {
+            ok = false;
+            continue;
+        };
+        ok &= set(k, Some("MUIVerb"), "Vitral");
+        ok &= set(k, Some("Icon"), &format!("\"{exe}\",0"));
+        // Submenu com as opções abaixo (chaves "shell\\…" dentro desta).
+        ok &= set(k, Some("SubCommands"), "");
+        unsafe {
+            let _ = RegCloseKey(k);
+        }
+        for (sub, label, icon, arg) in [
+            ("1apps", tr("Adicionar aos apps do Vitral"), "imageres.dll,-1023", "--adicionar-app"),
+            ("2dock", tr("Fixar no dock do Vitral"), "imageres.dll,-5100", "--fixar-dock"),
+        ] {
+            let Some(s) = create(&format!("{path}\\shell\\{sub}")) else {
+                ok = false;
+                continue;
+            };
+            ok &= set(s, Some("MUIVerb"), &label);
+            ok &= set(s, Some("Icon"), icon);
+            unsafe {
+                let _ = RegCloseKey(s);
+            }
+            let Some(c) = create(&format!("{path}\\shell\\{sub}\\command")) else {
+                ok = false;
+                continue;
+            };
+            ok &= set(c, None, &format!("\"{exe}\" {arg} \"%1\""));
+            unsafe {
+                let _ = RegCloseKey(c);
+            }
+        }
+    }
+    if !ok {
+        log::warn!("apps: não deu para criar o item do botão direito");
+    }
+}
+
+pub fn remove_apps() {
+    for path in APP_KEYS {
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(path));
+        }
+    }
+}

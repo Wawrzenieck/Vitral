@@ -453,3 +453,35 @@ pub fn toggle_desktop(hmon: HMONITOR) {
     }
     log::info!("área de trabalho: {} janela(s) minimizada(s)", shown.len());
 }
+
+/// Janela "Abrir" para escolher programas (um ou vários) e pô-los nos apps do Vitral.
+pub fn choose_programs(owner: HWND) -> Vec<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_NODEREFERENCELINKS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows_core::w;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return out };
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Programas"), pszSpec: w!("*.exe;*.lnk;*.bat;*.cmd;*.appref-ms;*.url") }];
+        let _ = d.SetFileTypes(&filters);
+        let _ = d.SetTitle(&crate::text::tw("Escolha os programas para pôr nos apps"));
+        if let Ok(o) = d.GetOptions() {
+            let _ = d.SetOptions(o | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT | FOS_NODEREFERENCELINKS);
+        }
+        if d.Show(Some(owner)).is_err() {
+            return out;
+        }
+        let Ok(items) = d.GetResults() else { return out };
+        let n = items.GetCount().unwrap_or(0);
+        for k in 0..n {
+            let Ok(it) = items.GetItemAt(k) else { continue };
+            let Ok(name) = it.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+            if let Ok(s) = name.to_string() {
+                out.push(s.into());
+            }
+            CoTaskMemFree(Some(name.0 as *const _));
+        }
+    }
+    out
+}

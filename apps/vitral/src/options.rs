@@ -31,6 +31,9 @@ pub struct Options {
     pub at_login: bool,
     /// Arquivos para a roda de conversão (`--converter "arquivo"`, chamado pelo botão direito do Explorer).
     pub convert: Vec<std::path::PathBuf>,
+    /// Programa para pôr nos apps do Vitral (`--adicionar-app "arquivo"`) e se também vai para o
+    /// dock (`--fixar-dock "arquivo"`). Chamado pelo botão direito do Explorer.
+    pub add_app: Option<(std::path::PathBuf, bool)>,
 }
 
 impl Options {
@@ -72,6 +75,8 @@ impl Options {
                         i += 1;
                     }
                 }
+                "--adicionar-app" => o.add_app = next(&mut i).map(|f| (f.into(), false)),
+                "--fixar-dock" => o.add_app = next(&mut i).map(|f| (f.into(), true)),
                 "--reinicio" => o.restart = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(1),
                 "--projeto" => o.agent_project = next(&mut i),
                 "--sessao" => o.agent_session = next(&mut i),

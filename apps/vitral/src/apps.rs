@@ -818,6 +818,10 @@ pub fn launch_as_admin(target: &str) {
 /// inteiro; apps da Microsoft Store não têm arquivo (devolve None).
 pub fn apps_folder_path(id: &str) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Com::CLSIDFromString;
+    // App posto pelo Vitral: o ID é o próprio atalho; o arquivo é o programa para onde ele aponta.
+    if is_link_id(id) {
+        return link_target(Path::new(id)).map(std::path::PathBuf::from).filter(|p| p.is_file());
+    }
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     let p = if id.starts_with('{') {
         let (guid, rest) = id.split_once('}')?;
@@ -1039,6 +1043,14 @@ mod tests {
         let b = AppRef { exe: store.exe.clone(), ..Default::default() };
         assert!(!b.owns(&store), "apps da loja só pelo ID");
         assert_eq!(stem("C:\\x\\Google Chrome.lnk"), "Google Chrome");
+        // Apps portáteis: o ID é o atalho e abre direto; os do Windows passam pelo AppsFolder.
+        assert!(is_link_id("C:\\Users\\a\\Portable.lnk"));
+        assert!(!is_link_id("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!is_link_id("C:\\Tools\\app.exe"));
+        assert_eq!(app_launch("C:\\p\\x.lnk"), "C:\\p\\x.lnk");
+        assert_eq!(app_launch("Foo!App"), "shell:AppsFolder\\Foo!App");
+        assert!(can_be_app(Path::new("C:\\x\\Tool.EXE")));
+        assert!(!can_be_app(Path::new("C:\\x\\foto.png")));
     }
 }
 
@@ -1076,4 +1088,81 @@ pub fn all_apps() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Pasta do menu Iniciar onde ficam os atalhos dos programas portáteis que você pôs nos apps do
+/// Vitral. Estando lá, o programa aparece na grade de apps, na busca e no próprio Iniciar do Windows.
+pub fn portable_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(Path::new(&base).join("Microsoft\\Windows\\Start Menu\\Programs\\Vitral - apps portáteis"))
+}
+
+/// Tipos de arquivo que podem virar um app da grade.
+pub fn can_be_app(file: &Path) -> bool {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    ["exe", "lnk", "bat", "cmd", "appref-ms", "url"].contains(&ext.as_str())
+}
+
+/// Põe um programa (portátil ou não) nos apps do Vitral: cria o atalho na pasta de [`portable_dir`].
+/// Devolve (nome, caminho do programa) ou o motivo de não ter dado. Chamar com COM iniciado.
+pub fn add_portable(file: &Path) -> Result<(String, String), &'static str> {
+    if !file.exists() {
+        return Err("O arquivo não existe mais.");
+    }
+    if !can_be_app(file) {
+        return Err("Só programas (.exe), atalhos e scripts podem virar app.");
+    }
+    let dir = portable_dir().ok_or("Não achei a pasta do menu Iniciar.")?;
+    std::fs::create_dir_all(&dir).map_err(|_| "Não deu para criar a pasta dos apps portáteis.")?;
+    let is_lnk = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    // Atalho para um programa: usa o programa; atalho para outra coisa: copia o atalho como está.
+    let target = if is_lnk { link_target(file).filter(|t| t.to_lowercase().ends_with(".exe")) } else { Some(file.to_string_lossy().into_owned()) };
+    let name = match &target {
+        Some(t) if t.to_lowercase().ends_with(".exe") => file_description(t)
+            .filter(|d| d.chars().count() <= 40)
+            .unwrap_or_else(|| stem(&file.to_string_lossy()).to_string()),
+        _ => stem(&file.to_string_lossy()).to_string(),
+    };
+    let ok = match &target {
+        Some(t) => shortcut(t, "", &name, &dir),
+        None => file.file_name().is_some_and(|f| std::fs::copy(file, dir.join(f)).is_ok()),
+    };
+    if !ok {
+        return Err("O Windows não deixou criar o atalho.");
+    }
+    log::info!("apps: {name} posto nos apps do Vitral");
+    Ok((name, target.unwrap_or_else(|| file.to_string_lossy().into_owned())))
+}
+
+/// O atalho (na pasta dos portáteis) que abre este app da grade, se ele foi posto pelo Vitral.
+pub fn portable_link_for(id: &str) -> Option<std::path::PathBuf> {
+    let dir = portable_dir()?;
+    let file = apps_folder_path(id)?;
+    let want = file.to_string_lossy().to_lowercase();
+    std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        p.to_string_lossy().to_lowercase() == want || link_target(p).is_some_and(|t| t.to_lowercase() == want)
+    })
+}
+
+/// O ID é o caminho de um atalho da pasta dos portáteis (e não um ID do `shell:AppsFolder`).
+pub fn is_link_id(id: &str) -> bool {
+    let low = id.to_lowercase();
+    id.len() > 3 && id.as_bytes()[1] == b':' && (low.ends_with(".lnk") || low.ends_with(".url"))
+}
+
+/// Como abrir um app da grade: pelo `shell:AppsFolder` ou, para os portáteis, pelo atalho.
+pub fn app_launch(id: &str) -> String {
+    if is_link_id(id) { id.to_string() } else { format!("shell:AppsFolder\\{id}") }
+}
+
+/// Os apps da pasta dos portáteis: (nome, caminho do atalho). O Windows demora (ou nem chega) a
+/// pôr atalhos novos na lista dele, então o Vitral lê a pasta direto.
+pub fn portable_apps() -> Vec<(String, String)> {
+    let Some(dir) = portable_dir() else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")))
+        .map(|p| (stem(&p.to_string_lossy()).to_string(), p.to_string_lossy().into_owned()))
+        .collect()
 }

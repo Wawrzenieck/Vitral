@@ -4,7 +4,7 @@
 //! sem reservar espaço na tela e sem roubar o foco. A região da janela
 //! acompanha a forma da ilha, então os cliques fora dela passam para as janelas de baixo.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use crate::autostart;
 use crate::watchdog;
 use std::collections::HashMap;
@@ -804,11 +804,16 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.apply_window_keys();
             app.sync_rules_hook();
             app.apply_converter();
+            app.apply_explorer_apps();
             app.apply_assistant();
             app.apply_island_activities();
             app.flow_init();
         }
         app.island.priority = island::Priority::from_key(app.settings.get("ilha_prioridade"));
+        // Aberto pelo "Adicionar aos apps do Vitral" do Explorer com o Vitral fechado.
+        if let Some((file, pin)) = app.opts.add_app.take() {
+            app.add_app(&file, pin);
+        }
         // Aberto pelo botão direito do Explorer com o Vitral fechado: já mostra a roda.
         if !app.opts.convert.is_empty() {
             let files = std::mem::take(&mut app.opts.convert);
@@ -2581,6 +2586,15 @@ impl App {
                     let _ = SetTimer(Some(self.hwnd), TIMER_PASTE, 60, None);
                 },
                 crate::launcher::After::Command(cmd, prev) => self.run_command(cmd, prev),
+                crate::launcher::After::AddApp => {
+                    let files = crate::sys::choose_programs(self.hwnd);
+                    if !files.is_empty() {
+                        for f in &files {
+                            self.add_app(f, false);
+                        }
+                        self.toggle_launcher(crate::launcher::Mode::Apps);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2861,6 +2875,36 @@ impl App {
                 self.island.show_popup(Popup::Agent { name: "Conversor".into(), working: false, text }, Instant::now());
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Põe um programa (portátil ou não) nos apps do Vitral e, se pedido, no dock. Avisa na ilha.
+    fn add_app(&mut self, file: &Path, pin: bool) {
+        let text = match crate::apps::add_portable(file) {
+            Ok((name, target)) => {
+                if let Some(d) = &mut self.search {
+                    d.apps_changed();
+                }
+                if pin {
+                    if let Some(dk) = &mut self.dock {
+                        dk.pin_launch(&target, &mut self.settings);
+                    }
+                    self.sync_regions();
+                }
+                crate::text::trf(if pin { "{} está no dock e nos apps do Vitral." } else { "{} agora está nos apps do Vitral." }, &name)
+            }
+            Err(why) => vitral_core::i18n::tr(why).into_owned(),
+        };
+        self.island.show_popup(Popup::Agent { name: "Apps".into(), working: false, text }, Instant::now());
+        self.dirty = true;
+    }
+
+    /// Liga ou desliga o item "Vitral" (pôr nos apps / no dock) do botão direito do Explorer.
+    fn apply_explorer_apps(&mut self) {
+        if self.settings.get_bool("menu_explorer_apps", true) {
+            crate::ctxmenu::install_apps();
+        } else {
+            crate::ctxmenu::remove_apps();
         }
     }
 
@@ -4601,6 +4645,7 @@ impl App {
             (Action::SearchKey, find_key),
             (Action::AltTab, state(flag("alt_tab_vitral", true))),
             (Action::Converter, state(flag("conversor", true))),
+            (Action::ExplorerApps, state(flag("menu_explorer_apps", true))),
             (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
@@ -5130,6 +5175,10 @@ impl App {
             Converter => {
                 self.toggle_preference("conversor", true);
                 self.apply_converter();
+            }
+            ExplorerApps => {
+                self.toggle_preference("menu_explorer_apps", true);
+                self.apply_explorer_apps();
             }
             Assistant => {
                 let next = crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).next();
@@ -6600,6 +6649,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             let _ = GetCursorPos(&mut at);
                             a.open_converter(files, at, false, true);
                         }
+                        return LRESULT(1);
+                    }
+                    if parts.first().map(|s| s.as_str()) == Some("app") && parts.len() >= 3 {
+                        a.add_app(Path::new(&parts[2]), parts[1] == "1");
                         return LRESULT(1);
                     }
                     if parts.first().map(|s| s.as_str()) == Some("agente") && parts.len() >= 3 {

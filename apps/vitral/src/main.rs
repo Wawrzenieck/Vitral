@@ -136,6 +136,17 @@ fn send_convert(files: &[std::path::PathBuf]) -> bool {
     }
 }
 
+/// Entrega ao Vitral aberto um programa para pôr nos apps (e talvez no dock).
+fn send_add_app(file: &std::path::Path, pin: bool) -> bool {
+    unsafe {
+        let Ok(hwnd) = FindWindowW(app::CLASS_NAME, None) else { return false };
+        let payload = format!("app\x1f{}\x1f{}", if pin { "1" } else { "0" }, file.display().to_string().replace('\x1f', " "));
+        let cds = COPYDATASTRUCT { dwData: COPYDATA_MAGIC, cbData: payload.len() as u32, lpData: payload.as_ptr() as *mut _ };
+        let mut result = 0usize;
+        SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut result)).0 != 0
+    }
+}
+
 fn main() {
     let start = Instant::now();
     let opts = options::Options::parse(std::env::args().skip(1));
@@ -163,6 +174,11 @@ fn main() {
     // Botão direito do Explorer: entrega os arquivos ao Vitral aberto (se não estiver, abre e mostra a roda).
     if !opts.convert.is_empty() && send_convert(&opts.convert) {
         std::process::exit(0);
+    }
+    if let Some((file, pin)) = &opts.add_app {
+        if send_add_app(file, *pin) {
+            std::process::exit(0);
+        }
     }
 
     let level = if std::env::var_os("VITRAL_DEBUG").is_some() { log::LevelFilter::Debug } else { log::LevelFilter::Info };
