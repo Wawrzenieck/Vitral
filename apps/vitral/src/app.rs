@@ -414,6 +414,8 @@ pub struct App {
     /// Posição da música mostrada (s) e quando foi calculada: desliza até a do Windows, que
     /// chega aos saltinhos, em vez de pular.
     shown_pos: Option<(f32, Instant)>,
+    /// Arrastando o marcador do progresso: onde ele está (0..1); solta = pula para lá.
+    seek_drag: Option<f32>,
     /// Último estado da energia: (na tomada, %).
     power: Option<(bool, u8)>,
     /// Menor aviso de bateria fraca já dado nesta descarga (20 ou 10).
@@ -729,6 +731,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             levels: [0.0; 3],
             wave_phase: 0.0,
             shown_pos: None,
+            seek_drag: None,
             power: None,
             low_warned: 100,
             timer_minutes: 0,
@@ -825,7 +828,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if app.island.pos != island::Pos::Center {
             app.reposition();
         }
-        app.bars_on = app.settings.get_bool("barras_animadas", false);
+        app.bars_on = app.settings.get_bool("barras_animadas", true);
         app.size_k = SIZES.iter().find(|s| Some(s.2) == app.settings.get("tamanho")).map(|s| s.1).unwrap_or(1.0);
         app.power = power_status();
         if app.opts.demo.is_none() {
@@ -1347,6 +1350,22 @@ impl App {
         }
     }
 
+    /// Pula para um ponto da música (0..1 da duração) e mostra já, sem esperar o player.
+    fn seek_to_frac(&mut self, frac: f32) {
+        let now = Instant::now();
+        if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
+            if info.duration.as_secs() > 0 {
+                let to = info.duration.mul_f32(frac.clamp(0.0, 1.0));
+                log::info!("música: pulando para {}s", to.as_secs());
+                m.send(Command::Seek(to));
+                info.position = to;
+                info.position_at = Some(now);
+                self.shown_pos = Some((to.as_secs_f32(), now));
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Avança a posição mostrada junto com a música e corrige aos poucos a diferença para a
     /// do Windows (que às vezes chega atrasada e fazia o tracinho saltar). Saltos grandes
     /// (o usuário pulou para outro ponto, trocou de música) vão direto.
@@ -1355,6 +1374,10 @@ impl App {
             self.shown_pos = None;
             return;
         };
+        if let Some(f) = self.seek_drag {
+            self.shown_pos = Some((info.duration.as_secs_f32() * f, now));
+            return;
+        }
         let target = info.position_now().as_secs_f32();
         let next = match self.shown_pos {
             Some((p, at)) if info.playing && now.duration_since(at) < Duration::from_millis(400) => {
@@ -1385,7 +1408,6 @@ impl App {
             && matches!(self.island.kind, Kind::Compact | Kind::Expanded)
             && self.island.has_media
             && self.media_info.as_ref().is_some_and(|i| i.playing)
-            && self.volume.is_some()
     }
 
     /// Avança as barrinhas a partir do pico do som (sobe rápido, desce devagar).
@@ -1394,13 +1416,25 @@ impl App {
             self.levels = [0.0; 3];
             return;
         }
-        let Some(v) = &self.volume else { return };
-        let vol = v.get().map(|(l, m)| if m { 0.0 } else { l }).unwrap_or(1.0).max(0.05);
-        let p = (v.peak() / vol).clamp(0.0, 1.0).sqrt();
+        // Força do som agora (sem medidor do Windows: uma força média fixa).
+        let p = match &self.volume {
+            Some(v) => {
+                let vol = v.get().map(|(l, m)| if m { 0.0 } else { l }).unwrap_or(1.0).max(0.05);
+                (v.peak() / vol).clamp(0.0, 1.0).sqrt()
+            }
+            None => 0.6,
+        };
         let t = self.start.elapsed().as_secs_f32();
-        let shape = [0.75 + 0.25 * (t * 7.3).sin(), 1.0 - 0.2 * (t * 5.1 + 1.0).sin(), 0.65 + 0.3 * (t * 9.7 + 2.0).sin()];
+        // Onda que anda da esquerda para a direita pelas três barrinhas (sempre ondula
+        // tocando, até com som baixo); o som deixa a onda mais alta.
+        let energy = 0.45 + 0.55 * p;
+        let shape: [f32; 3] = std::array::from_fn(|i| {
+            let wave = 0.5 + 0.5 * (t * 5.2 - i as f32 * 1.15).sin();
+            let jitter = 0.85 + 0.15 * (t * (7.3 + i as f32 * 2.1) + i as f32).sin();
+            wave * jitter
+        });
         for (l, k) in self.levels.iter_mut().zip(shape) {
-            let target = 0.18 + 0.82 * p * k;
+            let target = 0.2 + 0.8 * energy * k;
             // Mesma suavidade em qualquer ritmo de quadros (os números valiam para 24 q/s).
             let rate: f32 = if target > *l { 0.55 } else { 0.18 };
             let k = 1.0 - (1.0 - rate).powf(dt * 24.0);
@@ -1617,6 +1651,7 @@ impl App {
                 headphone,
                 wave_phase: self.wave_phase,
                 shown_pos: self.shown_pos.map(|(p, _)| Duration::from_secs_f32(p)),
+                scrubbing: self.seek_drag.is_some(),
                 mini: crate::miniplayer::is_open(),
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
@@ -4429,20 +4464,9 @@ impl App {
             }
         }
         // Barra de progresso: pula para o ponto clicado.
-        if draw::hit(&l.bar_hit, x, y) {
-            if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
-                if info.duration.as_secs() > 0 {
-                    let frac = ((x - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0);
-                    let to = info.duration.mul_f32(frac);
-                    log::info!("música: pulando para {}s", to.as_secs());
-                    m.send(Command::Seek(to));
-                    // Mostra já, sem esperar o player confirmar.
-                    info.position = to;
-                    info.position_at = Some(Instant::now());
-                    self.dirty = true;
-                    return true;
-                }
-            }
+        if draw::hit(&l.bar_hit, x, y) && self.media_info.as_ref().is_some_and(|i| i.duration.as_secs() > 0) {
+            self.seek_to_frac(((x - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0));
+            return true;
         }
         // Capa ou título: traz o player para a frente.
         let title_area = draw::rect(l.title.left, l.title.top, l.title.right - l.title.left, l.source.bottom - l.title.top);
@@ -7059,6 +7083,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             crate::island::Tab::Music => {
                                 let l = draw::media_layout(a.body_shape(), a.scale);
+                                // Segurando o marcador do progresso: ele segue o mouse.
+                                if a.seek_drag.is_some() {
+                                    a.seek_drag = Some(((x - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0));
+                                    return LRESULT(0);
+                                }
                                 // Capa arrastada para fora da ilha: vira o mini player.
                                 if let Some((sx, sy, false)) = a.art_drag {
                                     if (x - sx).hypot(y - sy) > 36.0 * a.scale {
@@ -7100,6 +7129,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if draw::hit(&l.art, x, y) {
                         a.art_drag = Some((x, y, false));
                         windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                    } else if draw::hit(&l.bar_hit, x, y) && a.media_info.as_ref().is_some_and(|i| i.can_seek && i.duration.as_secs() > 0) {
+                        // Pegou a barra do progresso: arrasta até onde quiser e solta.
+                        a.seek_drag = Some(((x - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0));
+                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                        a.dirty = true;
                     }
                 }
                 LRESULT(0)
@@ -7112,6 +7146,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if turned {
                         return LRESULT(0);
                     }
+                }
+                if let Some(f) = a.seek_drag.take() {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    a.seek_to_frac(f);
+                    return LRESULT(0);
                 }
                 if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);

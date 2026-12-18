@@ -99,6 +99,8 @@ pub struct MediaView<'a> {
     pub wave_phase: f32,
     /// Posição mostrada no progresso (desliza; None = a do Windows).
     pub shown_pos: Option<std::time::Duration>,
+    /// O marcador do progresso está sendo arrastado (fica maior).
+    pub scrubbing: bool,
     /// O mini player está aberto.
     pub mini: bool,
 }
@@ -882,10 +884,14 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     if known {
         let calm = crate::appearance::reduced_motion() || !m.info.playing;
         c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
-        wave(c, l.bar.left, kx - c.s(4.0), cy, m.wave_phase, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
-        // Marcador vertical na posição atual.
-        c.white(0.97);
-        c.fill_round(rect(kx - c.s(2.0), cy - c.s(8.0), c.s(4.0), c.s(16.0)), c.s(2.0));
+        let calm = calm || m.scrubbing;
+        wave(c, l.bar.left, kx - c.s(3.0), cy, m.wave_phase, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
+        // Bolinha na posição atual (maior enquanto é arrastada), com uma sombra leve.
+        let kr = c.s(if m.scrubbing { 8.5 } else { 6.5 });
+        c.color(0.0, 0.0, 0.0, 0.25);
+        c.fill_round(rect(kx - kr - c.s(1.0), cy - kr - c.s(0.2), 2.0 * kr + c.s(2.0), 2.0 * kr + c.s(2.0)), kr + c.s(1.0));
+        c.white(0.98);
+        c.fill_round(rect(kx - kr, cy - kr, 2.0 * kr, 2.0 * kr), kr);
         c.white(0.62);
         text::draw(c.d2d, &c.fonts.body, c.brush, &fmt_time(pos), l.t_left);
         text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("-{}", fmt_time(m.info.duration.saturating_sub(pos))), l.t_right);
@@ -961,14 +967,9 @@ fn media_controls(c: &Ctx, m: &MediaView, l: &MediaLayout) {
         }
     }
     let seek = m.info.can_seek && m.info.duration.as_secs() > 0;
-    let skip = |r: D2D_RECT_F, g: &str| {
-        c.white(if seek { 0.78 } else { 0.24 });
-        let gi = rect(r.left, r.top - c.s(3.0), r.right - r.left, r.bottom - r.top);
-        text::draw(c.d2d, &c.fonts.icon, c.brush, g, gi);
-        text::draw(c.d2d, &c.fonts.tiny_center, c.brush, "10", rect(r.left, r.top + c.s(15.0), r.right - r.left, c.s(12.0)));
-    };
-    skip(l.back10, "\u{E7A7}");
-    skip(l.fwd10, "\u{E7A6}");
+    c.white(if seek { 0.82 } else { 0.24 });
+    skip_icon(c, l.back10, false);
+    skip_icon(c, l.fwd10, true);
     // Velocidade: 1×, 1.25×...
     let h = l.rate.bottom - l.rate.top;
     let fast = m.info.rate.is_some_and(|r| (r - 1.0).abs() > 0.01);
@@ -987,6 +988,54 @@ fn media_controls(c: &Ctx, m: &MediaView, l: &MediaLayout) {
     }
     btn(l.output, if m.headphone { glyph::HEADPHONE } else { glyph::VOLUME }, Some(false));
     btn(l.mini, "\u{E8A7}", Some(m.mini));
+}
+
+/// Ícone de voltar/avançar 10 s (desenho nosso): círculo aberto no alto, com uma setinha
+/// apontando para o lado do salto, e o "10" dentro.
+fn skip_icon(c: &Ctx, r: D2D_RECT_F, fwd: bool) {
+    use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN};
+    use windows::Win32::Graphics::Direct2D::{D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE};
+    use windows_numerics::Vector2 as D2D_POINT_2F;
+    let (cx, cy) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let rad = c.s(9.5);
+    let dir = if fwd { 1.0 } else { -1.0 };
+    // Ponto do círculo pelo ângulo (0 = alto, positivo = sentido horário).
+    let pt = |deg: f32| {
+        let a = deg.to_radians();
+        D2D_POINT_2F { x: cx + rad * a.sin(), y: cy - rad * a.cos() }
+    };
+    unsafe {
+        let Ok(factory) = c.d2d.GetFactory() else { return };
+        // Arco: começa um pouco depois do alto e dá a volta até o alto.
+        if let Ok(geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                sink.BeginFigure(pt(dir * 55.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: pt(0.0),
+                    size: D2D_SIZE_F { width: rad, height: rad },
+                    rotationAngle: 0.0,
+                    sweepDirection: if fwd { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                    arcSize: D2D1_ARC_SIZE_LARGE,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                let _ = sink.Close();
+                c.d2d.DrawGeometry(&geo, c.brush, c.s(1.7), None);
+            }
+        }
+        // Setinha cheia no alto, apontando para o lado do salto.
+        if let Ok(geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                let (tx, ty) = (cx + dir * c.s(4.0), cy - rad);
+                sink.BeginFigure(D2D_POINT_2F { x: tx, y: ty }, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(D2D_POINT_2F { x: cx - dir * c.s(1.0), y: ty - c.s(3.6) });
+                sink.AddLine(D2D_POINT_2F { x: cx - dir * c.s(1.0), y: ty + c.s(3.6) });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let _ = sink.Close();
+                c.d2d.FillGeometry(&geo, c.brush, None);
+            }
+        }
+    }
+    text::draw(c.d2d, &c.fonts.tiny_center, c.brush, "10", rect(cx - c.s(9.0), cy - c.s(5.5), c.s(18.0), c.s(12.0)));
 }
 
 fn fmt_left(d: std::time::Duration) -> String {
