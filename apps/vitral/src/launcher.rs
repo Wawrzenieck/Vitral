@@ -425,7 +425,7 @@ impl Launcher {
         params.tint = [0.04, 0.045, 0.06, 0.72];
         let win = GlassWin::new(gpu, rc, s, true, prints, params)?;
         crate::shelf::accept_drops(win.hwnd);
-        win.show(true);
+        win.show_animated(true, 0.5, if grid { 0.5 } else { 0.0 });
         unsafe {
             let _ = SetForegroundWindow(win.hwnd);
             let _ = SetFocus(Some(win.hwnd));
@@ -1017,7 +1017,8 @@ impl Launcher {
             }
         });
         let count = if loading { String::new() } else { crate::text::trf("{} apps", &total.to_string()) };
-        let t_open = self.opened.elapsed().as_secs_f32();
+        // Movimento reduzido: as linhas já aparecem prontas (sem a cascata).
+        let t_open = if crate::appearance::reduced_motion() { 60.0 } else { self.opened.elapsed().as_secs_f32() };
         if self.name_fmt.as_ref().is_none_or(|(sc, _)| *sc != s) {
             use windows::Win32::Graphics::DirectWrite::*;
             self.name_fmt = text::format(&gpu.dwrite, w!("Segoe UI"), DWRITE_FONT_WEIGHT_NORMAL, 12.5 * s, DWRITE_TEXT_ALIGNMENT_CENTER)

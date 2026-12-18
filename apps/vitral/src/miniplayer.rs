@@ -138,7 +138,9 @@ pub fn close() {
         }
         log::info!("mini player: fechado");
     }
-    drop(m);
+    if let Some(m) = m {
+        crate::fadeout::push(m.win, 0.5, 0.5);
+    }
 }
 
 pub fn is_open() -> bool {

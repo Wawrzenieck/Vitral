@@ -776,6 +776,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Ícones tingidos", "Tinted icons", "Iconos teñidos", "着色图标"),
     ("Pinta os ícones do dock na cor de destaque, para tudo combinar.", "Paints the dock icons in the accent color so everything matches.", "Pinta los iconos del dock con el color de énfasis para que todo combine.", "用强调色为程序坞图标着色，让一切更协调。"),
     ("Pulsar com a música", "Pulse with the music", "Latir con la música", "随音乐律动"),
+    ("Cores da música", "Music colors", "Colores de la música", "音乐色彩"),
+    ("Enquanto toca, o dock e a Central de controle ganham um tom leve da capa.", "While music plays, the dock and Control center take on a light tint from the cover art.", "Mientras suena, el dock y el Centro de control toman un tono suave de la portada.", "播放音乐时，程序坞和控制中心会带上封面的淡淡色调。"),
     ("O ícone do app que está tocando pulsa de leve no ritmo da música.", "The icon of the app that is playing pulses gently to the beat.", "El icono de la app que está sonando late suavemente al ritmo de la música.", "正在播放的应用图标会随着音乐节奏轻轻跳动。"),
     ("Prévia rápida de arquivos", "Quick file preview", "Vista previa rápida de archivos", "快速预览文件"),
     ("Ctrl+Alt+P mostra a imagem, o PDF ou o vídeo selecionado no Explorer, sem abrir programa.", "Ctrl+Alt+P shows the image, PDF or video selected in Explorer without opening an app.", "Ctrl+Alt+P muestra la imagen, el PDF o el vídeo seleccionado en el Explorador sin abrir ningún programa.", "Ctrl+Alt+P 可显示资源管理器中选中的图片、PDF 或视频，无需打开程序。"),

@@ -975,6 +975,9 @@ impl TopBar {
         if self.icon_anim.iter().flatten().any(|(t, _)| now.duration_since(*t).as_millis() < 1300) {
             self.dirty = true;
         }
+        if crate::musictint::busy() {
+            self.music_tint_changed();
+        }
         if crate::hoverfx::busy() {
             // Realce do mouse acendendo/apagando.
             self.dirty = true;
@@ -1828,7 +1831,8 @@ impl TopBar {
         let min_left = m.left as f32 + 6.0;
         let left = (if ax_left { ax_l } else { ax - pw * s }).clamp(min_left, (m.right as f32 - pw * s - 6.0).max(min_left)) as i32;
         let rc = RECT { left, top, right: left + (pw * s).round().max(1.0) as i32, bottom: top + (ph * s).round().max(1.0) as i32 };
-        let win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
+        let mut win = GlassWin::new(gpu, rc, s, true, self.prints, panel_params(16.0))?;
+        win.music_tint = kind == PanelKind::Control;
         // Desce da barra: cresce a partir da borda de cima, do lado do botão que abriu.
         win.show_animated(true, if ax_left { 0.1 } else { 0.9 }, 0.0);
         let data = Arc::new(Mutex::new(PanelData::default()));
@@ -1899,6 +1903,13 @@ impl TopBar {
 
     /// Atalho da central de controle: abre embaixo do botão dela (ou no canto) e fecha se já
     /// estiver aberta.
+    /// A cor da música mudou: a Central de controle aberta redesenha o vidro.
+    pub fn music_tint_changed(&mut self) {
+        if let Some(p) = self.panel.as_mut().filter(|p| p.kind == PanelKind::Control) {
+            p.dirty = true;
+        }
+    }
+
     pub fn toggle_control(&mut self, gpu: &Gpu) {
         if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Control) {
             fade_panel(self.panel.take());
@@ -3197,7 +3208,7 @@ impl TopBar {
     pub fn set_volume(&mut self, v: Option<(f32, bool)>) {
         if v != self.volume {
             // Mudou de verdade (não é a primeira leitura): pulinho no ícone do som.
-            if self.volume.is_some() && v.is_some() {
+            if self.volume.is_some() && v.is_some() && !crate::appearance::reduced_motion() {
                 let now = Instant::now();
                 let running = self.icon_anim[ANIM_VOL].is_some_and(|(t, _)| now.duration_since(t).as_secs_f32() * 1000.0 < ANIM_MS[ANIM_VOL] * 0.5);
                 if !running {

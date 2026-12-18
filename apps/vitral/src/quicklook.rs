@@ -300,7 +300,9 @@ pub fn close() {
             let _ = KillTimer(Some(l.win.hwnd), TIMER);
         }
     }
-    drop(l);
+    if let Some(l) = l {
+        crate::fadeout::push(l.win, 0.5, 0.5);
+    }
 }
 
 pub fn is_open() -> bool {

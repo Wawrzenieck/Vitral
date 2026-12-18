@@ -551,3 +551,10 @@ Build release em repouso, começando 25 s depois de abrir, 3 min: **11,8 MB de m
 Anterior: 8,9 MB de média (11,3 MB no fim). O fim da medição ficou parecido (12,0 contra 11,3 MB): a média subiu porque esta começou mais tarde (25 s, contra 12 s), quando a memória já tinha voltado a ser usada. Continua muito abaixo da meta de 40 MB.
 O que foi adicionado não gasta nada parado: as animações de fechar são feitas pelo compositor do Windows (a janela que some fica viva só 0,15 s); o relógio anima 0,42 s por minuto; o realce do dock e da busca anima só enquanto o mouse se mexe; o marcador do progresso só desliza com a ilha aberta tocando música (já estava a ~30 q/s nesse caso).
 CSV: `medicoes/vitral-2026-12-17_21-01-52.csv`.
+
+## 2026-12-17 — Aberturas suaves em mais janelas, cores da música no dock e na Central de controle, movimento reduzido completo
+
+Build release, 3 min **com o Thiago usando o PC e música tocando** (trocou de música, pulou trechos, trocou a saída de som, abriu abas da ilha): **14,0 MB de RAM privada média** (pico 34 MB num momento de uso; 17,6 MB no fim) e **3,7% de CPU média, mediana 2,5%** (38 de 73 amostras acima de 0,5%).
+**Não serve de comparação com o repouso** (0,05% na medição anterior): com a ilha aberta tocando, a onda do progresso anda a ~30 quadros por segundo de propósito. Repetir com o PC parado.
+O que foi adicionado não gasta nada parado: a cor da música só redesenha o dock/Central por 0,8 s quando a música troca ou para; a abertura da busca/grade é feita pelo compositor do Windows; no movimento reduzido o assistente, os menus e a grade deixam de redesenhar durante as animações.
+CSV: `medicoes/vitral-2026-12-17_22-54-09.csv`.

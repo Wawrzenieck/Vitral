@@ -97,6 +97,7 @@ pub enum Action {
     UiSounds,
     TintIcons,
     MusicPulse,
+    MusicColors,
     QuickLook,
     Welcome,
     PhonePair,
@@ -285,6 +286,7 @@ const PAGES: [Page; 21] = [
             Row(Action::DockKeys, "Alt+1 a Alt+9 abrem os apps", "O número é a posição do app no dock. Apertar de novo alterna as janelas dele."),
             Row(Action::TintIcons, "Ícones tingidos", "Pinta os ícones do dock na cor de destaque, para tudo combinar."),
             Row(Action::MusicPulse, "Pulsar com a música", "O ícone do app que está tocando pulsa de leve no ritmo da música."),
+            Row(Action::MusicColors, "Cores da música", "Enquanto toca, o dock e a Central de controle ganham um tom leve da capa."),
             Row(Action::ExplorerApps, "Botão direito do Explorer", "Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock."),
             ROW_MINI,
             Row(Action::Taskbar, "Esconder a barra do Windows", "Ctrl+Alt+Shift+F12 devolve a barra do Windows."),
@@ -1248,6 +1250,9 @@ impl Prefs {
 
     fn preview_size(&self) -> f32 {
         let target = self.snapshot.scale;
+        if crate::appearance::reduced_motion() {
+            return target;
+        }
         self.preview_started.map_or(target, |start| {
             let t = (start.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
             self.preview_from + (target - self.preview_from) * (1.0 - (1.0 - t).powi(3))

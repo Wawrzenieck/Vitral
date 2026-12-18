@@ -38,6 +38,8 @@ pub struct GlassWin {
     pub kind: crate::appearance::Surface,
     /// Fica por cima das outras janelas (painéis); as Configurações não.
     topmost: bool,
+    /// Ganha o tom da capa enquanto a música toca (Central de controle).
+    pub music_tint: bool,
 }
 
 /// Parâmetros do vidro dos painéis: escuro o bastante para o texto branco.
@@ -102,6 +104,7 @@ impl GlassWin {
                 region_many: None,
             kind: crate::appearance::Surface::Panels,
             topmost: true,
+            music_tint: false,
             })
         }
     }
@@ -235,7 +238,10 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        let params = crate::appearance::rendered(self.params);
+        let mut params = crate::appearance::rendered(self.params);
+        if self.music_tint {
+            crate::musictint::apply(&mut params);
+        }
         self.glass.composite_many(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shapes, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {
@@ -312,7 +318,10 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        let params = crate::appearance::rendered(self.params);
+        let mut params = crate::appearance::rendered(self.params);
+        if self.music_tint {
+            crate::musictint::apply(&mut params);
+        }
         self.glass.composite(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shape, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {

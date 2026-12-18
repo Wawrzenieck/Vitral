@@ -194,13 +194,14 @@ impl Level {
     }
 
     fn animating(&self) -> bool {
-        self.opened.elapsed() < OPEN_ANIM
+        self.opened.elapsed() < OPEN_ANIM && !crate::appearance::reduced_motion()
     }
 
     fn draw(&mut self, env: &Env) -> windows_core::Result<()> {
         let s = self.win.scale;
         let t = (self.opened.elapsed().as_secs_f32() / OPEN_ANIM.as_secs_f32()).min(1.0);
-        let e = 1.0 - (1.0 - t).powi(3);
+        // Movimento reduzido: aparece já pronto.
+        let e = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 - (1.0 - t).powi(3) };
         let f = 0.92 + 0.08 * e;
         let h = (self.h * f).round().max(1.0);
         let shape = ShapeRect { x: 0.0, y: if self.up { self.h - h } else { 0.0 }, w: self.w, h };

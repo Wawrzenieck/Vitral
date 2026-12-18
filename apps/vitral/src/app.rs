@@ -3733,6 +3733,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// Cores da música no dock e na Central de controle: a cor da capa enquanto toca.
+    fn update_music_tint(&mut self) {
+        let on = self.settings.get_bool("cores_musica", true);
+        let color = self
+            .media_info
+            .as_ref()
+            .filter(|i| on && i.playing)
+            .and(self.media_art.as_ref())
+            .map(|a| a.accent);
+        if crate::musictint::set(color) {
+            if let Some(d) = &mut self.dock {
+                d.music_tint_changed();
+            }
+            if let Some(b) = &mut self.topbar {
+                b.music_tint_changed();
+            }
+        }
+    }
+
     /// Liga ou desliga o pulso do player no dock (só com a opção ligada e a música tocando).
     fn music_pulse_tick(&mut self) {
         let playing = self.media_info.as_ref().filter(|i| i.playing && !i.app_id.is_empty()).map(|i| i.app_id.clone());
@@ -3767,6 +3786,7 @@ impl App {
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
         self.players = m.players();
+        self.update_music_tint();
         self.refresh_player_vol(false);
         crate::miniplayer::invalidate();
         self.request_lyrics();
@@ -5384,6 +5404,7 @@ impl App {
             (Action::UiSounds, state(flag("sons_vidro", false))),
             (Action::TintIcons, state(flag("dock_icones_tingidos", false))),
             (Action::MusicPulse, state(flag("dock_pulso_musica", false))),
+            (Action::MusicColors, state(flag("cores_musica", true))),
             (Action::QuickLook, state(flag("previa_rapida", true))),
             (Action::Welcome, "Abrir"),
             (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
@@ -5944,6 +5965,10 @@ impl App {
                     dock.apply_preferences(&self.settings);
                 }
                 self.music_pulse_tick();
+            }
+            MusicColors => {
+                self.toggle_preference("cores_musica", true);
+                self.update_music_tint();
             }
             QuickLook => {
                 self.toggle_preference("previa_rapida", true);

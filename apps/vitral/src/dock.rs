@@ -444,6 +444,11 @@ fn ease_wave(d: f32) -> f32 {
 
 impl Dock {
     /// Nível do som do app que toca (o ícone dele pulsa de leve). `None`: ninguém pulsa.
+    /// A cor da música mudou: redesenha o vidro.
+    pub fn music_tint_changed(&mut self) {
+        self.dirty = true;
+    }
+
     pub fn set_pulse(&mut self, p: Option<(&str, f32)>) {
         // Sobe rápido com a batida e desce devagar (sem tremer).
         let p = p.map(|(id, peak)| {
@@ -1416,6 +1421,10 @@ impl Dock {
         if self.mouse.is_some() && crate::hoverfx::busy() {
             self.dirty = true;
         }
+        // Cor da música trocando (menos de 1 s, só quando a música muda).
+        if crate::musictint::busy() {
+            self.dirty = true;
+        }
         let mut wake: Option<Instant> = self.windows_dirty;
         // Mouse encostado na borda: depois de um instante, o dock aparece (até em outro monitor).
         if let Some((t, mon)) = self.edge_since {
@@ -1884,7 +1893,11 @@ impl Dock {
             (self.win_rect.left, self.win_rect.top),
             shape,
             cursor,
-            &crate::appearance::rendered(self.params),
+            &{
+                let mut p = crate::appearance::rendered(self.params);
+                crate::musictint::apply(&mut p);
+                p
+            },
             live,
             s,
         );

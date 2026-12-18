@@ -461,7 +461,8 @@ fn send_to(target: usize, q: &str) -> Option<&'static str> {
 
 impl Assistant {
     fn animating(&self) -> bool {
-        matches!(self.state, State::Listening | State::Thinking(_)) || self.opened.elapsed() < Duration::from_millis(700)
+        // Movimento reduzido: a bolinha, o microfone e os pontinhos ficam parados (sem redesenhar).
+        !crate::appearance::reduced_motion() && (matches!(self.state, State::Listening | State::Thinking(_)) || self.opened.elapsed() < Duration::from_millis(700))
     }
 
     /// Fixa: vem para a frente com o foco.
@@ -787,10 +788,11 @@ impl Assistant {
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(h, _)| *h));
-        let t = self.opened.elapsed().as_secs_f32();
+        let reduced = crate::appearance::reduced_motion();
+        let t = if reduced { 0.7 } else { self.opened.elapsed().as_secs_f32() };
         let listening = matches!(self.state, State::Listening);
         let think_t = match &self.state {
-            State::Thinking(at) => Some(at.elapsed().as_secs_f32()),
+            State::Thinking(at) => Some(if reduced { 0.0 } else { at.elapsed().as_secs_f32() }),
             _ => None,
         };
         let is_answer = matches!(self.state, State::Answer { .. });
