@@ -38,6 +38,7 @@ mod quicklook;
 mod miniplayer;
 mod frameclock;
 mod hoverfx;
+mod fadeout;
 mod welcome;
 mod reading;
 mod ruler;

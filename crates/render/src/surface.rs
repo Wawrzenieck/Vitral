@@ -168,6 +168,28 @@ impl Surface {
         }
     }
 
+    /// Saída feita pelo compositor do Windows (sem quadros nossos): esmaece e encolhe até
+    /// `to_scale` em volta do ponto (`ox`, `oy`), em `secs` segundos, acelerando no fim.
+    pub fn animate_out(&self, ox: f32, oy: f32, to_scale: f32, secs: f32) -> windows_core::Result<()> {
+        unsafe {
+            let d = &self.dcomp;
+            let fade = d.CreateAnimation()?;
+            ease_in_cubic(&fade, 1.0, 0.0, secs)?;
+            let effect = d.CreateEffectGroup()?;
+            effect.SetOpacity(&fade)?;
+            let shrink = d.CreateAnimation()?;
+            ease_in_cubic(&shrink, 1.0, to_scale, secs)?;
+            let scale = d.CreateScaleTransform()?;
+            scale.SetCenterX2(ox * self.width as f32)?;
+            scale.SetCenterY2(oy * self.height as f32)?;
+            scale.SetScaleX(&shrink)?;
+            scale.SetScaleY(&shrink)?;
+            self._visual.SetEffect(&effect)?;
+            self._visual.SetTransform(&scale)?;
+            d.Commit()
+        }
+    }
+
     /// Apresenta sincronizado com o monitor.
     pub fn present(&self) -> windows_core::Result<()> {
         unsafe { self.swapchain.Present(1, DXGI_PRESENT(0)).ok() }
@@ -180,6 +202,15 @@ fn ease_out_cubic(a: &IDCompositionAnimation, v0: f32, v1: f32, secs: f32) -> wi
     let (d, t) = (v1 - v0, secs.max(0.01));
     unsafe {
         a.AddCubic(0.0, v0, 3.0 * d / t, -3.0 * d / (t * t), d / (t * t * t))?;
+        a.End(t as f64, v1)
+    }
+}
+
+/// Curva que começa devagar e acelera: v(t) = v0 + (v1 - v0) · (t/T)².
+fn ease_in_cubic(a: &IDCompositionAnimation, v0: f32, v1: f32, secs: f32) -> windows_core::Result<()> {
+    let (d, t) = (v1 - v0, secs.max(0.01));
+    unsafe {
+        a.AddCubic(0.0, v0, 0.0, d / (t * t), 0.0)?;
         a.End(t as f64, v1)
     }
 }

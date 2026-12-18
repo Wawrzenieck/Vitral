@@ -797,6 +797,7 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Timer para dormir", "Sleep timer", "Temporizador para dormir", "睡眠定时"),
     ("Nada tocando agora", "Nothing playing", "No se está reproduciendo nada", "当前没有播放"),
     ("Mudo", "Muted", "Silenciado", "静音"),
+    ("Central de controle", "Control center", "Centro de control", "控制中心"),
     ("Tirado dos fixados.", "Unpinned.", "Quitado de los fijados.", "已取消固定。"),
     ("App do Google fixo no centro (o X volta à tela inicial)", "Google app pinned to the center (X goes back to its home)", "App de Google fijo en el centro (la X vuelve al inicio)", "Google 应用固定在中央（X 返回首页）"),
     ("App do Google no centro", "Google app in the center", "App de Google en el centro", "Google 应用居中"),

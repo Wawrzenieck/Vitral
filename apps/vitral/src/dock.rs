@@ -1412,6 +1412,10 @@ impl Dock {
             self.left_at = None;
             self.dirty = true;
         }
+        // Realce do mouse acendendo/apagando com o mouse no dock.
+        if self.mouse.is_some() && crate::hoverfx::busy() {
+            self.dirty = true;
+        }
         let mut wake: Option<Instant> = self.windows_dirty;
         // Mouse encostado na borda: depois de um instante, o dock aparece (até em outro monitor).
         if let Some((t, mon)) = self.edge_since {
@@ -1924,15 +1928,20 @@ impl Dock {
                     }
                 }
                 // Apertado: o ícone encolhe um pouquinho (resposta ao clique).
-                let down = pressed == Some(i);
-                let sz = size * it.press.value.clamp(0.7, 1.25);
+                let _down = pressed == Some(i);
+                // Chave do realce deste ícone (pela posição na lista: o ícone anda com a ampliação).
+                let hkey = rect(i as f32 * 3.0, -7000.0, 1.0, 1.0);
+                let hv = crate::hoverfx::level(&hkey, hover == Some(i) && !dragged);
+                // Sem ampliação: o ícone sob o mouse cresce um pouco, aos poucos.
+                let lift = if (!magnify || mini) && !crate::appearance::reduced_motion() { 1.0 + 0.07 * hv } else { 1.0 };
+                let sz = size * it.press.value.clamp(0.7, 1.25) * lift;
                 let cy = bottom - size * 0.5;
                 let r = map.px(x - sz * 0.5, cy - sz * 0.5, sz, sz);
                 let alpha = it.appear.value.clamp(0.0, 1.0) * if dragged { 0.85 } else { 1.0 } * fade;
                 // Separador do usuário: uma linha fina no meio do espaço (mais forte sob o mouse).
                 if is_sep(it) {
-                    let lit = hover == Some(i) || dragged;
-                    ctx.white(if lit { 0.45 } else { 0.24 } * alpha);
+                    let lit = if dragged { 1.0 } else { hv };
+                    ctx.white((0.24 + 0.21 * lit) * alpha);
                     let h = sz * 0.62;
                     ctx.fill_round(map.px(x - 0.75, cy - h * 0.5, 1.5, h), 0.75 * s);
                     continue;
@@ -1962,12 +1971,14 @@ impl Dock {
                     }
                 }
                 // Sem ampliação: um brilho discreto atrás do ícone sob o mouse.
-                if (!magnify || mini) && hover == Some(i) && !dragged {
+                if (!magnify || mini) && hv > 0.002 {
                     let e = if mini { 3.0 } else { 5.0 };
-                    ctx.white(0.13 * fade);
+                    ctx.white(0.13 * hv * fade);
                     ctx.fill_round(map.px(x - sz * 0.5 - e, cy - sz * 0.5 - e, sz + e * 2.0, sz + e * 2.0), (sz * 0.24 + e) * s);
                 }
-                let bmp_alpha = alpha * if down { 0.82 } else { 1.0 };
+                // Apertado: escurece junto com a mola do aperto (sem trocar de uma vez).
+                let dim = ((1.0 - it.press.value) / 0.14).clamp(0.0, 1.0) * 0.18;
+                let bmp_alpha = alpha * (1.0 - dim);
                 match &it.icon {
                     // Todos os apps: as quatro janelas do logo do Windows.
                     _ if is_all_apps(it) => {

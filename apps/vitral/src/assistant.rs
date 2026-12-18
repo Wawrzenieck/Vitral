@@ -255,7 +255,9 @@ pub fn close() {
         // Resposta que ainda vem: fica para ninguém.
         GEN.fetch_add(1, Ordering::Relaxed);
     }
-    drop(a);
+    if let Some(a) = a {
+        crate::fadeout::push(a.win, 0.5, 0.5);
+    }
 }
 
 pub fn is_open() -> bool {

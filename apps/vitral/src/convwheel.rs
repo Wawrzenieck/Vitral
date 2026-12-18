@@ -331,7 +331,9 @@ pub fn close() {
             }
         }
     }
-    drop(w);
+    if let Some(w) = w {
+        crate::fadeout::push(w.win, 0.5, 0.5);
+    }
 }
 
 pub fn is_open() -> bool {

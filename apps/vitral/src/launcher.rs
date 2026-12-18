@@ -860,8 +860,11 @@ impl Launcher {
             for (k, (title, sub, glyph, icon)) in rows.iter().enumerate() {
                 let y = TOP + k as f32 * ROW;
                 let r = rect(10.0, y, W - 20.0, ROW - 4.0);
-                if k == sel || hover == Some(first + k) {
-                    c.white(if k == sel { 0.14 } else { 0.08 });
+                // Escolhido e mouse em cima acendem e apagam aos poucos.
+                let a = crate::hoverfx::mix(&rect(r.left, r.top + 9000.0, r.right - r.left, r.bottom - r.top), k == sel, 0.0, 0.14)
+                    .max(crate::hoverfx::mix(&r, hover == Some(first + k), 0.0, 0.08));
+                if a > 0.002 {
+                    c.white(a);
                     c.fill_round(sr(r), c.s(10.0));
                 }
                 hits.push((first + k, r));
@@ -900,7 +903,7 @@ impl Launcher {
                     if on {
                         c.color(1.0, 0.42, 0.42, 0.9);
                     } else {
-                        c.white(if hover_power(&cursor_pt, &r) { 0.16 } else { 0.07 });
+                        c.white(crate::hoverfx::mix(&r, hover_power(&cursor_pt, &r), 0.07, 0.16));
                     }
                     c.fill_round(sr(r), c.s(8.0));
                     c.white(0.9);
@@ -1072,10 +1075,15 @@ impl Launcher {
                 let a = ((t_open - *vis_row as f32 * 0.035) / 0.22).clamp(0.0, 1.0);
                 let a = 1.0 - (1.0 - a).powi(3);
                 let cc = crate::draw::Ctx { d2d: c.d2d, brush: c.brush, fonts: c.fonts, scale: c.scale, alpha: c.alpha * a };
-                let y = *y + (1.0 - a) * 10.0;
+                let y0 = *y;
+                let y = y0 + (1.0 - a) * 10.0;
                 let r = rect(*x, y, CELL_W, CELL_H - 4.0);
-                if hover == Some(*i) && *i != sel {
-                    cc.white(0.06);
+                // Chave do realce: a célula parada (sem o deslize de abertura).
+                let key = rect(*x, y0, CELL_W, CELL_H - 4.0);
+                let hv = crate::hoverfx::level(&key, hover == Some(*i) && *i != sel);
+                let sv = crate::hoverfx::level(&rect(key.left, key.top + 9000.0, CELL_W, CELL_H - 4.0), *i == sel);
+                if hv > 0.002 {
+                    cc.white(0.06 * hv);
                     cc.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(14.0));
                 }
                 if r.bottom > TOP - 4.0 && r.top < TOP + CELL_H * GRID_ROWS as f32 {
@@ -1083,7 +1091,8 @@ impl Launcher {
                 }
                 // O ícone cresce um pouco com o mouse em cima e no escolhido.
                 let lifted = pin_drag == Some(*i);
-                let grow = if lifted { 10.0 } else if *i == sel { 4.0 } else if hover == Some(*i) { 2.0 } else { 0.0 };
+                // Cresce aos poucos (sem pular) ao virar o escolhido ou ganhar o mouse.
+                let grow = if lifted { 10.0 } else { (4.0 * sv).max(2.0 * hv) };
                 let gi = GICON + grow;
                 let ir = rect(r.left + (CELL_W - gi) * 0.5, r.top + 9.0 - grow * 0.5 - if lifted { 6.0 } else { 0.0 }, gi, gi);
                 if lifted {

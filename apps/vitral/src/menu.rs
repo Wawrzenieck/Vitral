@@ -224,10 +224,12 @@ fn paint(c: &Ctx, items: &[Entry], rows: &[(f32, f32)], hover: Option<usize>, w:
             unsafe { c.d2d.FillRectangle(&draw::rect(PAD * 2.0 * s, y, w - PAD * 4.0 * s, s.max(1.0)), c.brush) };
             continue;
         }
-        let lit = hover == Some(i) && !e.disabled;
         let row = draw::rect(PAD * s, *top, w - PAD * 2.0 * s, *h);
-        if lit {
-            c.accent(0.92);
+        // O realce acende rápido e apaga devagar ao passar o mouse (sem piscar).
+        let lv = crate::hoverfx::level(&row, hover == Some(i) && !e.disabled);
+        let lit = lv > 0.5;
+        if lv > 0.002 {
+            c.accent(0.92 * lv);
             c.fill_round(row, 6.0 * s);
         }
         let ink = |a: f32| {
@@ -336,6 +338,15 @@ struct Tracker {
     pending: Option<(usize, Option<usize>, Instant)>,
     pressed_inside: bool,
     started: Instant,
+}
+
+/// Ao fechar, os níveis do menu somem esmaecendo (o compositor anima; destruídos no fim).
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        for l in self.levels.drain(..).rev() {
+            crate::fadeout::push(l.win, 0.5, if l.up { 1.0 } else { 0.0 });
+        }
+    }
 }
 
 impl Tracker {
@@ -661,6 +672,11 @@ fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
         crate::watchdog::busy(crate::watchdog::Ui::Menu);
         let Some(env) = crate::app::menu_env() else { return 0 };
         t.fire_pending(&env);
+        if crate::hoverfx::busy() {
+            for l in t.levels.iter_mut() {
+                l.dirty = true;
+            }
+        }
         for l in t.levels.iter_mut() {
             if l.dirty || l.animating() {
                 if let Err(e) = l.draw(&env) {
@@ -669,7 +685,7 @@ fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
                 }
             }
         }
-        let busy = t.levels.iter().any(|l| l.animating() || l.dirty);
+        let busy = t.levels.iter().any(|l| l.animating() || l.dirty) || crate::hoverfx::busy();
         let wait = if busy {
             8
         } else if t.pending.is_some() {

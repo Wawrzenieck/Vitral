@@ -544,3 +544,10 @@ CSV: `medicoes/vitral-2026-12-17_19-47-08.csv`.
 Build release em repouso, logo depois de abrir: antes **28,4–28,9 MB** (o Vitral só devolvia a memória sobrando da montagem depois que alguém abria e fechava um menu; nas medições anteriores o Thiago estava usando o PC, então isso acontecia). Agora ele devolve sozinho 12 s depois do primeiro quadro: **8,9 MB de média nos 3 min seguintes** (sobe aos poucos, 11,3 MB no fim, conforme as páginas voltam a ser usadas) e **0,03% de CPU**.
 Os ícones crescem/afundam com o realce que já existia (quadros só por ~0,2 s depois de o mouse mudar); o pulinho do volume dura 0,38 s.
 CSVs: `medicoes/vitral-2026-12-17_20-27-25.csv` (antes), `medicoes/vitral-2026-12-17_20-33-26.csv` (depois).
+
+## 2026-12-17 — Animações de fechar, Central de controle, dock e relógio animados, teclado nos painéis
+
+Build release em repouso, começando 25 s depois de abrir, 3 min: **11,8 MB de média** (11,3 → 12,0 MB, pico 12,7 MB) e **0,05% de CPU** (pico 1,3%).
+Anterior: 8,9 MB de média (11,3 MB no fim). O fim da medição ficou parecido (12,0 contra 11,3 MB): a média subiu porque esta começou mais tarde (25 s, contra 12 s), quando a memória já tinha voltado a ser usada. Continua muito abaixo da meta de 40 MB.
+O que foi adicionado não gasta nada parado: as animações de fechar são feitas pelo compositor do Windows (a janela que some fica viva só 0,15 s); o relógio anima 0,42 s por minuto; o realce do dock e da busca anima só enquanto o mouse se mexe; o marcador do progresso só desliza com a ilha aberta tocando música (já estava a ~30 q/s nesse caso).
+CSV: `medicoes/vitral-2026-12-17_21-01-52.csv`.

@@ -69,6 +69,8 @@ enum Hit {
     Focus,
     Ai,
     Dev,
+    /// Central de controle (todos os ajustes rápidos num painel só).
+    Control,
     More,
 }
 
@@ -119,6 +121,8 @@ pub enum PanelKind {
     Focus,
     /// Só o clima: agora, hoje e os próximos dias.
     Weather,
+    /// Central de controle: rádios, volume, brilho, bateria, saída de som e atalhos.
+    Control,
 }
 
 #[derive(Default)]
@@ -204,9 +208,13 @@ pub(crate) enum PHit {
     AiPin(u8),
     AiHide(u8),
     AiUnhide,
+    /// Abre as Configurações do Windows (central de controle).
+    WinSettings,
 }
 
 struct Panel {
+    /// Item escolhido pelo teclado (setas/Tab andam, Enter/Espaço apertam).
+    kfocus: Option<PHit>,
     kind: PanelKind,
     win: GlassWin,
     mouse: Option<(f32, f32)>,
@@ -320,6 +328,9 @@ pub struct TopBar {
     tracking: bool,
     /// Botão apertado agora (fica um pouco mais claro enquanto o mouse está pressionado).
     pressed: Option<Hit>,
+    /// Relógio mostrado no último quadro e a troca animada (texto antigo, quando trocou).
+    last_clock: String,
+    clock_anim: Option<(String, Instant)>,
     hover_since: Option<(Hit, Instant)>,
     hits: Vec<(Hit, D2D_RECT_F)>,
     app_name: String,
@@ -474,6 +485,8 @@ impl TopBar {
             mouse: None,
             tracking: false,
             pressed: None,
+            last_clock: String::new(),
+            clock_anim: None,
             hover_since: None,
             hits: Vec::new(),
             app_name: String::new(),
@@ -956,6 +969,9 @@ impl TopBar {
                 self.dirty = true;
             }
         }
+        if self.clock_anim.as_ref().is_some_and(|(_, t)| now.duration_since(*t).as_secs_f32() < CLOCK_ROLL + 0.05) {
+            self.dirty = true;
+        }
         if self.icon_anim.iter().flatten().any(|(t, _)| now.duration_since(*t).as_millis() < 1300) {
             self.dirty = true;
         }
@@ -1068,6 +1084,27 @@ impl TopBar {
             format!("{:02}:{:02}", t.wHour, t.wMinute)
         };
         let clock_w = measure(&self.win.fonts.body_right, &clock) + 18.0;
+        // Minuto novo: só a parte que mudou desliza (a antiga sobe e some, a nova sobe de baixo).
+        if !self.last_clock.is_empty() && self.last_clock != clock && !crate::appearance::reduced_motion() {
+            self.clock_anim = Some((std::mem::take(&mut self.last_clock), now));
+        }
+        self.last_clock = clock.clone();
+        let clock_roll: Option<(String, String, String, f32, f32)> = self.clock_anim.as_ref().and_then(|(old, t)| {
+            let p = now.duration_since(*t).as_secs_f32() / CLOCK_ROLL;
+            if p >= 1.0 {
+                return None;
+            }
+            // Parte comum no começo (data, hora que não mudou) fica parada.
+            let k = old.chars().zip(clock.chars()).take_while(|(a, b)| a == b).count();
+            let prefix: String = clock.chars().take(k).collect();
+            let new_tail: String = clock.chars().skip(k).collect();
+            let old_tail: String = old.chars().skip(k).collect();
+            let w_new = measure(&self.win.fonts.body_right, &new_tail);
+            Some((prefix, old_tail, new_tail, w_new, p))
+        });
+        if clock_roll.is_none() {
+            self.clock_anim = None;
+        }
         let mut overflow = Vec::new();
         // Uma ficha por IA: ícone (ou o nome) e os limites lado a lado: "5h 0%  sem 16%".
         let ai_chips: Vec<AiChipView> = if self.ai_on {
@@ -1455,7 +1492,21 @@ impl TopBar {
             let r = rect(right - cw, 3.0, cw, bh - 6.0);
             hl(c, r, Hit::Clock);
             c.white(0.95);
-            text::draw(c.d2d, &c.fonts.body_right, c.brush, &clock, sr(c, rect(r.left, 0.0, cw - 8.0, bh)));
+            match &clock_roll {
+                None => text::draw(c.d2d, &c.fonts.body_right, c.brush, &clock, sr(c, rect(r.left, 0.0, cw - 8.0, bh))),
+                Some((prefix, old_tail, new_tail, w_new, p)) => {
+                    let tr = r.left + cw - 8.0;
+                    text::draw(c.d2d, &c.fonts.body_right, c.brush, prefix, sr(c, rect(r.left, 0.0, cw - 8.0 - w_new, bh)));
+                    let e = ease_out(*p);
+                    let clip = sr(c, rect(tr - w_new - 30.0, 4.0, w_new + 34.0, bh - 8.0));
+                    unsafe { c.d2d.PushAxisAlignedClip(&clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                    c.white(0.95 * (1.0 - e));
+                    text::draw(c.d2d, &c.fonts.body_right, c.brush, old_tail, sr(c, rect(r.left, -10.0 * e, cw - 8.0, bh)));
+                    c.white(0.95 * e);
+                    text::draw(c.d2d, &c.fonts.body_right, c.brush, new_tail, sr(c, rect(r.left, 10.0 * (1.0 - e), cw - 8.0, bh)));
+                    unsafe { c.d2d.PopAxisAlignedClip() };
+                }
+            }
             hits.push((Hit::Clock, r));
             // Clima colado na data e hora (mesma cápsula).
             let mut wx = right - cw - 2.0;
@@ -1522,6 +1573,28 @@ impl TopBar {
             let bump = vol_anim.map_or(0.0, |(p, _)| 0.16 * (p * std::f32::consts::PI).sin() * (1.0 - p * 0.5));
             pop(c, r, Hit::Volume, bump, &|| icon(c, &c.fonts.icon, g, r, 0.92));
             hits.push((Hit::Volume, r));
+            x -= 32.0;
+            }
+            // Central de controle: duas chavinhas desenhadas (uma ligada, outra desligada).
+            if x - 30.0 < floor { overflow.push(Hit::Control); } else {
+            let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
+            hl(c, r, Hit::Control);
+            pop(c, r, Hit::Control, 0.0, &|| {
+                let (mx, my) = (r.left + 15.0, cy);
+                for (k, on) in [(0.0f32, true), (1.0, false)] {
+                    let ty = my - 5.5 + k * 7.0;
+                    c.white(if on { 0.92 } else { 0.5 });
+                    c.fill_round(sr(c, rect(mx - 8.0, ty, 16.0, 6.0)), c.s(3.0));
+                    let kx = if on { mx + 2.5 } else { mx - 7.5 };
+                    if on {
+                        if crate::appearance::light() { c.color(1.0, 1.0, 1.0, 1.0) } else { c.color(0.1, 0.1, 0.12, 1.0) }
+                    } else {
+                        c.white(0.95);
+                    }
+                    c.fill_round(sr(c, rect(kx + 0.5, ty + 0.75, 4.5, 4.5)), c.s(2.25));
+                }
+            });
+            hits.push((Hit::Control, r));
             x -= 32.0;
             }
             // Rede.
@@ -1726,17 +1799,18 @@ impl TopBar {
         // mensagens (perdeu o foco) e não pode achar o painel pela metade.
         let old = self.panel.take();
         let same = old.as_ref().is_some_and(|p| p.kind == kind);
-        drop(old);
+        fade_panel(old);
         if same {
             return Ok(());
         }
         self.tip = None;
         let s = self.scale;
-        let audio = if kind == PanelKind::Sound { AudioView::load() } else { AudioView::default() };
+        let audio = if matches!(kind, PanelKind::Sound | PanelKind::Control) { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
             PanelKind::Net => (330.0, 316.0),
             PanelKind::Sound => (330.0, 178.0 + audio.extra_h()),
             PanelKind::Power => (330.0, 226.0),
+            PanelKind::Control => (360.0, 420.0),
             PanelKind::Ai => (360.0, 200.0),
             PanelKind::Dev => (360.0, 64.0 + 62.0 * self.dev.lock().unwrap().len().clamp(1, 8) as f32),
             PanelKind::Calendar => (if self.cal_wide { 680.0 } else { 320.0 }, 570.0),
@@ -1758,7 +1832,7 @@ impl TopBar {
         // Desce da barra: cresce a partir da borda de cima, do lado do botão que abriu.
         win.show_animated(true, if ax_left { 0.1 } else { 0.9 }, 0.0);
         let data = Arc::new(Mutex::new(PanelData::default()));
-        if matches!(kind, PanelKind::Net | PanelKind::Power) {
+        if matches!(kind, PanelKind::Net | PanelKind::Power | PanelKind::Control) {
             // Rádios e brilho externo demoram: busca fora da interface.
             let d = data.clone();
             let hmon = self.hmon.0 as isize;
@@ -1780,7 +1854,7 @@ impl TopBar {
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
             PanelKind::Calendar | PanelKind::Weather => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
-            PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Vec::new(),
+            PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev | PanelKind::Control => Vec::new(),
         };
         self.panel = Some(Panel {
             kind,
@@ -1802,6 +1876,7 @@ impl TopBar {
             day: None,
             setup: false,
             surrogate: None,
+            kfocus: None,
             shown_secs: None,
             audio,
             ai_keys: Vec::new(),
@@ -1820,6 +1895,25 @@ impl TopBar {
                 p.setup = true;
             }
         }
+    }
+
+    /// Atalho da central de controle: abre embaixo do botão dela (ou no canto) e fecha se já
+    /// estiver aberta.
+    pub fn toggle_control(&mut self, gpu: &Gpu) {
+        if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Control) {
+            fade_panel(self.panel.take());
+            crate::app::schedule_trim();
+            self.dirty = true;
+            return;
+        }
+        let w = self.win.size_px().0 / self.scale;
+        let r = self.hits.iter().find(|(h, _)| *h == Hit::Control).map_or(rect(w - 160.0, 3.0, 150.0, BAR_H - 6.0), |(_, r)| *r);
+        let _ = self.open_panel(gpu, PanelKind::Control, r);
+        if let Some(p) = &mut self.panel {
+            // Pelo teclado: já começa com o primeiro item escolhido.
+            p.kfocus = p.hits.first().map(|(h, _)| *h).or(Some(PHit::Wifi));
+        }
+        self.dirty = true;
     }
 
     pub fn panel_hwnd(&self) -> Option<HWND> {
@@ -1843,6 +1937,7 @@ impl TopBar {
             p.audio = AudioView::load();
             p.audio.before = before;
         }
+        let kfocus = p.kfocus;
         let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, .. } = p;
         let (w, h) = win.size_px();
         let s = win.scale;
@@ -1862,10 +1957,11 @@ impl TopBar {
         }
         let mut ch = 0.0;
         let today = prod::now_min().div_euclid(1440);
-        win.draw(gpu, capture, quality, shape, cursor, |c| match kind {
+        win.draw(gpu, capture, quality, shape, cursor, |c| { match kind {
             PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net, bt_denied),
             PanelKind::Sound => ch = draw_sound(c, pw, &mut hits, hover, vol, audio),
             PanelKind::Power => ch = draw_power(c, pw, &mut hits, hover, bat, bright),
+            PanelKind::Control => ch = draw_control(c, pw, &mut hits, hover, &ControlView { radios, net: &net, bt_denied, vol, bat, bright, audio }),
             PanelKind::Ai => ch = draw_ai(c, pw, &mut hits, hover, &ai, &ai_pinned, &ai_hidden, ai_keys, &ai_icons),
             PanelKind::Dev => draw_dev(c, pw, &mut hits, hover, &dev),
             PanelKind::Calendar => {
@@ -1900,11 +1996,27 @@ impl TopBar {
                     ch = prodpanel::draw_focus(c, &dw, pw, ph, &mut hits, hover, &v, edits);
                 }
             }
+        }
+            // Anel do item escolhido pelo teclado.
+            if let Some(r) = kfocus.and_then(|f| hits.iter().find(|(h, _)| *h == f)).map(|(_, r)| *r) {
+                let e = 3.0;
+                let rr = rect(r.left - e, r.top - e, r.right - r.left + e * 2.0, r.bottom - r.top + e * 2.0);
+                let rad = ((rr.bottom - rr.top) * 0.5).min((rr.right - rr.left) * 0.5).min(18.0);
+                c.accent(0.95);
+                unsafe {
+                    c.d2d.DrawRoundedRectangle(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT { rect: sr(c, rr), radiusX: c.s(rad), radiusY: c.s(rad) },
+                        c.brush,
+                        c.s(2.0),
+                        None,
+                    );
+                }
+            }
         })?;
         *phits = hits;
         *content_h = ch;
         *dirty = false;
-        if matches!(kind, PanelKind::Ai | PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Weather) && ch > 0.0 && (ch - ph).abs() > 2.0 {
+        if matches!(kind, PanelKind::Ai | PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Weather | PanelKind::Control) && ch > 0.0 && (ch - ph).abs() > 2.0 {
             // O conteúdo mudou de tamanho: ajusta a janela e redesenha.
             let m = sys::monitor_info(self.hmon).rcMonitor;
             let mut rc = win.rect;
@@ -2070,6 +2182,11 @@ impl TopBar {
                 self.refresh_ai();
             }
         }
+        Hit::Control => {
+            if let Some(g) = gpu {
+                let _ = self.open_panel(g, PanelKind::Control, r);
+            }
+        }
         Hit::Net | Hit::Volume | Hit::Battery => {
             let kind = match h {
                 Hit::Net => PanelKind::Net,
@@ -2103,6 +2220,7 @@ impl TopBar {
                     Hit::Desk(i) => Some(self.desk_names.get(i).filter(|n| !n.is_empty())
                         .map_or_else(|| format!("Área de trabalho {}", i + 1), |n| format!("Área {} · {n}", i + 1))),
                     Hit::Net => Some("Rede".into()),
+                    Hit::Control => Some("Central de controle".into()),
                     Hit::Volume => Some("Volume".into()),
                     Hit::Battery => Some("Bateria".into()),
                     Hit::Lang => self.lang.as_ref().map(|(l, _)| crate::text::trf("Teclado: {}", l)),
@@ -2439,7 +2557,7 @@ impl TopBar {
                 } else {
                     self.dev.lock().unwrap().clear();
                     if self.panel.as_ref().is_some_and(|p| p.kind == PanelKind::Dev) {
-                        self.panel = None;
+                        fade_panel(self.panel.take());
                     }
                 }
             }
@@ -2589,7 +2707,7 @@ impl TopBar {
                     if let Some(pr) = prod.as_deref_mut() {
                         close_note(p, pr);
                     }
-                    drop(self.panel.take());
+                    fade_panel(self.panel.take());
         crate::app::schedule_trim();
                     self.dirty = true;
                 }
@@ -2607,13 +2725,51 @@ impl TopBar {
                             close_note(p, pr);
                         }
                     } else {
-                        drop(self.panel.take());
+                        fade_panel(self.panel.take());
         crate::app::schedule_trim();
                         self.dirty = true;
                         return (done, req);
                     }
                     p.dirty = true;
                     return (done, req);
+                }
+                if p.focus_edit.is_none() {
+                    if let Some(act) = key_nav(p, vk) {
+                        p.dirty = true;
+                        if let Some(c) = act {
+                            // Enter/Espaço: aperta o item como um clique do mouse no meio dele.
+                            let s = p.win.scale;
+                            let lp = LPARAM(((((c.1 * s) as i32 & 0xffff) << 16) | ((c.0 * s) as i32 & 0xffff)) as isize);
+                            let _ = self.handle_panel(WM_LBUTTONDOWN, WPARAM(0), lp, volume, prod.as_deref_mut(), settings);
+                            if self.panel.as_ref().is_some_and(|p| p.drag.is_none()) {
+                                return self.handle_panel(WM_LBUTTONUP, WPARAM(0), lp, volume, prod, settings);
+                            }
+                            if let Some(p) = self.panel.as_mut() {
+                                p.drag = None;
+                            }
+                        }
+                        return (done, req);
+                    }
+                    // Barras com o foco: +/- e PageUp/PageDown mudam 5%.
+                    let step = match vk {
+                        0xBB | 0x6B | 0x21 => 0.05,
+                        0xBD | 0x6D | 0x22 => -0.05,
+                        _ => 0.0,
+                    };
+                    if step != 0.0 {
+                        let cur = match p.kfocus {
+                            Some(h @ PHit::Volume) => volume.and_then(|v| v.get()).map(|(l, _)| (h, l)),
+                            Some(h @ PHit::Brightness) => self.brightness.map(|b| (h, b as f32 / 100.0)),
+                            Some(h @ PHit::AppVol(i)) => p.audio.apps.get(i as usize).map(|(a, _)| (h, a.volume)),
+                            _ => None,
+                        };
+                        if let Some((h, level)) = cur {
+                            p.audio.remember(volume);
+                            apply_slider(h, (level + step).clamp(0.0, 1.0), volume, self.hmon, &mut self.brightness, p);
+                            p.dirty = true;
+                            return (done, req);
+                        }
+                    }
                 }
                 let Some(i) = p.focus_edit else { return (None, req) };
                 match p.edits[i].key(vk, p.win.hwnd) {
@@ -2900,6 +3056,10 @@ impl TopBar {
                         open_uri("ms-settings:batterysaver");
                         close = true;
                     }
+                    Some(PHit::WinSettings) => {
+                        open_uri("ms-settings:");
+                        close = true;
+                    }
                     Some(PHit::CalWide) => {
                         self.cal_wide = !self.cal_wide;
                         settings.set_bool("calendario_amplo", self.cal_wide);
@@ -2972,7 +3132,8 @@ impl TopBar {
                     None => {}
                 }
                 if close {
-                    drop(self.panel.take());
+                    // O calendário reabre na hora (ampliado/normal): sem animação de saída.
+                    if reopen_cal { drop(self.panel.take()) } else { fade_panel(self.panel.take()) }
         crate::app::schedule_trim();
                     self.dirty = true;
                     // Reabre no próximo quadro (aqui não temos a placa de vídeo).
@@ -3085,6 +3246,8 @@ struct IconSeen {
 }
 
 /// Qual animação: lixeira recebeu algo, lixeira esvaziou, Wi-Fi conectou, bateria começou a carregar.
+/// Duração da troca animada do relógio (s).
+const CLOCK_ROLL: f32 = 0.42;
 const ANIM_TRASH: usize = 0;
 const ANIM_NET: usize = 1;
 const ANIM_BATTERY: usize = 2;
@@ -3093,6 +3256,13 @@ const ANIM_VOL: usize = 3;
 const TRASH_IN: u8 = 0;
 const TRASH_EMPTY: u8 = 1;
 const ANIM_MS: [f32; 4] = [900.0, 1100.0, 1200.0, 380.0];
+
+/// Fecha o painel sumindo aos poucos (o compositor anima; a janela é destruída no fim).
+fn fade_panel(p: Option<Panel>) {
+    if let Some(p) = p {
+        crate::fadeout::push(p.win, 0.5, 0.0);
+    }
+}
 
 /// Saída suave (começa rápido e assenta).
 fn ease_out(t: f32) -> f32 {
@@ -3234,7 +3404,7 @@ fn submit(p: &mut Panel, i: usize, prod: Option<&mut Prod>, settings: &mut Setti
                 _ => Request::None,
             }
         }
-        PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Request::None,
+        PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev | PanelKind::Control => Request::None,
     }
 }
 
@@ -3739,6 +3909,68 @@ fn ai_brand(name: &str) -> (f32, f32, f32) {
 }
 
 /// Valor (0 a 1) do ponto `pt` numa barra: de baixo para cima se ela for em pé.
+/// Teclado nos painéis: setas e Tab mudam o item escolhido (o mais perto naquela direção),
+/// Enter e Espaço devolvem o meio dele para ser apertado. None = tecla não é de navegação;
+/// Some(None) = só andou o foco; Some(Some(ponto)) = apertar ali.
+fn key_nav(p: &mut Panel, vk: u16) -> Option<Option<(f32, f32)>> {
+    let center = |r: &D2D_RECT_F| ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let cur = p.kfocus.and_then(|f| p.hits.iter().position(|(h, _)| *h == f));
+    let dir: (f32, f32) = match vk {
+        0x25 => (-1.0, 0.0),
+        0x27 => (1.0, 0.0),
+        0x26 => (0.0, -1.0),
+        0x28 => (0.0, 1.0),
+        0x09 => {
+            // Tab: próximo na ordem (Shift+Tab: anterior).
+            let back = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+            let n = p.hits.len();
+            if n > 0 {
+                let i = match cur {
+                    Some(i) if back => (i + n - 1) % n,
+                    Some(i) => (i + 1) % n,
+                    None => 0,
+                };
+                p.kfocus = Some(p.hits[i].0);
+            }
+            return Some(None);
+        }
+        0x0D | 0x20 => {
+            let r = cur.map(|i| p.hits[i].1)?;
+            // As barras não são "apertadas": ficam com +/-.
+            if matches!(p.kfocus, Some(PHit::Volume | PHit::Brightness | PHit::AppVol(_))) {
+                return Some(None);
+            }
+            return Some(Some(center(&r)));
+        }
+        _ => return None,
+    };
+    let Some(i) = cur else {
+        p.kfocus = p.hits.first().map(|(h, _)| *h);
+        return Some(None);
+    };
+    let (cx, cy) = center(&p.hits[i].1);
+    let best = p
+        .hits
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != i)
+        .filter_map(|(_, (h, r))| {
+            let (x, y) = center(r);
+            let (dx, dy) = (x - cx, y - cy);
+            let along = dx * dir.0 + dy * dir.1;
+            if along <= 2.0 {
+                return None;
+            }
+            let side = (dx * dir.1).abs() + (dy * dir.0).abs();
+            Some((along + side * 2.0, *h))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, h)) = best {
+        p.kfocus = Some(h);
+    }
+    Some(None)
+}
+
 fn slider_value(r: &D2D_RECT_F, pt: (f32, f32)) -> f32 {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if h > w * 1.4 {
@@ -3939,6 +4171,112 @@ fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
         hits.push((id, r));
     }
     y + 30.0 + pad
+}
+
+/// O que a central de controle mostra.
+struct ControlView<'a> {
+    radios: Option<Radios>,
+    net: &'a NetState,
+    bt_denied: bool,
+    vol: Option<(f32, bool)>,
+    bat: Option<(bool, u8)>,
+    bright: Option<u32>,
+    audio: &'a AudioView,
+}
+
+/// Central de controle: tudo de ajuste rápido num painel, no estilo dos celulares (feito à
+/// nossa maneira). Em cima, um cartão com as quatro chaves dos rádios e as barras em pé do
+/// brilho e do volume; no meio, bateria e saída de som; embaixo, mais chaves e atalhos.
+fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, v: &ControlView) -> f32 {
+    let pad = 14.0;
+    let gap = 10.0;
+    let mut y = pad;
+    let top_h = 156.0;
+    let half = (pw - pad * 2.0 - gap) * 0.5;
+    // Cartão dos rádios: 2 × 2 botões redondos com o nome embaixo.
+    let card = rect(pad, y, half, top_h);
+    c.white(0.09);
+    c.fill_round(sr(c, card), c.s(26.0));
+    let wifi_on = v.radios.and_then(|r| r.wifi);
+    let bt = if v.bt_denied { None } else { v.radios.and_then(|r| r.bluetooth) };
+    let radios: [(PHit, Option<bool>, &str, &str); 4] = [
+        // Conectado: mostra o nome da rede no lugar de "Wi-Fi".
+        (PHit::Wifi, wifi_on, glyph::WIFI, if v.net.kind == NetKind::Wifi && !v.net.name.is_empty() { v.net.name.as_str() } else { "Wi-Fi" }),
+        (PHit::Bluetooth, bt, glyph::BLUETOOTH, "Bluetooth"),
+        (PHit::Airplane, Some(false), "\u{E709}", "Modo avião"),
+        (PHit::Hotspot, Some(false), "\u{E88A}", "Ponto de acesso"),
+    ];
+    let (cw, rh) = (half / 2.0, top_h / 2.0);
+    for (k, (id, on, g, title)) in radios.iter().enumerate() {
+        let (col, row) = ((k % 2) as f32, (k / 2) as f32);
+        let d = 46.0;
+        let r = rect(card.left + col * cw + (cw - d) * 0.5, card.top + row * rh + 8.0, d, d);
+        round_toggle(c, r, if *on == Some(false) && matches!(id, PHit::Airplane | PHit::Hotspot) { None } else { *on }, hover == Some(*id), g);
+        c.white(0.75);
+        text::draw(c.d2d, &c.fonts.tiny_center, c.brush, title, sr(c, rect(card.left + col * cw + 2.0, r.bottom + 3.0, cw - 4.0, 14.0)));
+        hits.push((*id, r));
+    }
+    // Barras em pé: brilho (se o monitor deixar) e volume.
+    let (lv, muted) = v.vol.unwrap_or((0.0, false));
+    let bx = pad + half + gap;
+    let bw = (half - gap) * 0.5;
+    match v.bright {
+        Some(b) => {
+            let br = rect(bx, y, bw, top_h);
+            tall_slider(c, br, b as f32 / 100.0, glyph::BRIGHTNESS, false);
+            hits.push((PHit::Brightness, br));
+            let vr = rect(bx + bw + gap, y, bw, top_h);
+            tall_slider(c, vr, if muted { 0.0 } else { lv }, if muted { glyph::MUTE } else { glyph::VOLUME }, muted);
+            hits.push((PHit::Volume, vr));
+        }
+        None => {
+            // Estreita (em pé) e no meio, para ser arrastada para cima e para baixo.
+            let vr = rect(bx + (half - bw) * 0.5, y, bw, top_h);
+            tall_slider(c, vr, if muted { 0.0 } else { lv }, if muted { glyph::MUTE } else { glyph::VOLUME }, muted);
+            hits.push((PHit::Volume, vr));
+        }
+    }
+    y += top_h + gap;
+    // Bateria e saída de som em blocos largos.
+    let (bt_title, bt_sub) = match v.bat {
+        Some((charging, pct)) => (format!("{pct}%"), vitral_core::i18n::tr(if charging { "Carregando" } else { "Na bateria" }).into_owned()),
+        None => (vitral_core::i18n::tr("Energia e suspensão").into_owned(), String::new()),
+    };
+    let r = rect(pad, y, half, 62.0);
+    wide_tile(c, r, Some(false), hover == Some(PHit::PowerSettings), "\u{E7E8}", &bt_title, &bt_sub);
+    hits.push((PHit::PowerSettings, r));
+    let out = v.audio.outputs.iter().find(|o| o.default);
+    let out_name = out.map_or_else(|| vitral_core::i18n::tr("Saída de som").into_owned(), |o| o.name.clone());
+    let low = out.map(|o| o.full.to_lowercase()).unwrap_or_default();
+    let og = if ["fone", "headphone", "headset", "buds", "airpods"].iter().any(|k| low.contains(k)) { glyph::HEADPHONE } else { glyph::VOLUME };
+    let r = rect(pad + half + gap, y, half, 62.0);
+    wide_tile(c, r, Some(false), hover == Some(PHit::SoundSettings), og, &out_name, &vitral_core::i18n::tr("Saída de som"));
+    hits.push((PHit::SoundSettings, r));
+    y += 62.0 + 14.0;
+    // Mais chaves: projetar, VPN, mudo e economia de energia.
+    let more: [(PHit, Option<bool>, &str, &str); 4] = [
+        (PHit::Cast, None, "\u{EC15}", "Projetar"),
+        (PHit::Vpn, None, "\u{E705}", "VPN"),
+        (PHit::Mute, Some(muted), if muted { glyph::MUTE } else { glyph::VOLUME }, "Mudo"),
+        (PHit::Power, None, "\u{EC48}", "Economia"),
+    ];
+    let cw = (pw - pad * 2.0) / 4.0;
+    for (k, (id, on, g, title)) in more.iter().enumerate() {
+        let d = 50.0;
+        let r = rect(pad + k as f32 * cw + (cw - d) * 0.5, y, d, d);
+        round_toggle(c, r, *on, hover == Some(*id), g);
+        c.white(0.8);
+        text::draw(c.d2d, &c.fonts.small_center, c.brush, title, sr(c, rect(pad + k as f32 * cw, y + d + 5.0, cw, 15.0)));
+        hits.push((*id, r));
+    }
+    y += 50.0 + 5.0 + 15.0 + 14.0;
+    let lw = (pw - pad * 2.0 - 16.0) / 3.0;
+    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::Mixer, "Som"), (PHit::WinSettings, "Configurações")].into_iter().enumerate() {
+        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 32.0);
+        pill_link(c, r, hover == Some(id), label);
+        hits.push((id, r));
+    }
+    y + 32.0 + pad
 }
 
 /// Fundo claro dos itens ligados (como um interruptor aceso).

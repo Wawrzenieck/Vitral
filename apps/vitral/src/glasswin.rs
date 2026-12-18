@@ -131,6 +131,17 @@ impl GlassWin {
         self.show(activate);
     }
 
+    /// Começa a sumir (esmaece e encolhe pelo compositor); quem chama guarda a janela viva
+    /// até o fim (ver `fadeout`). Devolve quanto tempo leva.
+    pub fn animate_out(&self, ox: f32, oy: f32) -> Option<std::time::Duration> {
+        if crate::appearance::reduced_motion() {
+            return None;
+        }
+        let secs = 0.13;
+        self.surface.animate_out(ox, oy, 0.95, secs).ok()?;
+        Some(std::time::Duration::from_secs_f32(secs + 0.02))
+    }
+
     pub fn size_px(&self) -> (f32, f32) {
         ((self.rect.right - self.rect.left) as f32, (self.rect.bottom - self.rect.top) as f32)
     }

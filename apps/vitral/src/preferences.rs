@@ -916,7 +916,9 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
 pub fn close() {
     // Tira primeiro: destruir a janela manda mensagens para ela mesma.
     let p = OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.take()));
-    drop(p);
+    if let Some(p) = p {
+        crate::fadeout::push(p.win, 0.5, 0.5);
+    }
 }
 
 pub fn is_open() -> bool {

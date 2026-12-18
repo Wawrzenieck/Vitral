@@ -97,6 +97,8 @@ pub struct MediaView<'a> {
     pub headphone: bool,
     /// Fase da onda do progresso (anda lisa com o relógio).
     pub wave_phase: f32,
+    /// Posição mostrada no progresso (desliza; None = a do Windows).
+    pub shown_pos: Option<std::time::Duration>,
     /// O mini player está aberto.
     pub mini: bool,
 }
@@ -310,6 +312,53 @@ fn draw_list(c: &Ctx, e: &Extra, body: ShapeRect, empty: &str, accent: [f32; 3])
         }
         if it.on {
             c.color(accent[0], accent[1], accent[2], 0.95);
+            text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CHECK, rect(right, r.top, c.s(24.0), h));
+        }
+    }
+}
+
+/// Aba das saídas de som no estilo central de controle: cada saída é uma pílula com o ícone
+/// num círculo; a que está tocando fica clara, com o círculo na cor de destaque.
+fn draw_outputs(c: &Ctx, e: &Extra, body: ShapeRect, accent: [f32; 3]) {
+    if e.list.is_empty() {
+        c.white(0.45);
+        text::draw(c.d2d, &c.fonts.body_center, c.brush, "Nenhuma saída de som encontrada", rect(body.x, body.y + c.s(4.0), body.w, c.s(LIST_ROW - 4.0)));
+        return;
+    }
+    for (it, r) in e.list.iter().zip(list_rows(body, c.scale, e.list.len())) {
+        let h = r.bottom - r.top;
+        let lv = crate::hoverfx::level(&r, hovered(e, &r));
+        if it.on {
+            c.color(0.96, 0.96, 0.97, 0.9 + 0.08 * lv);
+        } else {
+            c.white(0.07 + 0.06 * lv);
+        }
+        c.fill_round(r, h * 0.5);
+        // Ícone num círculo.
+        let d = h - c.s(10.0);
+        let ic = rect(r.left + c.s(5.0), r.top + c.s(5.0), d, d);
+        if it.on {
+            c.color(accent[0], accent[1], accent[2], 0.95);
+        } else {
+            c.white(0.12);
+        }
+        c.fill_round(ic, d * 0.5);
+        if it.on { c.color(1.0, 1.0, 1.0, 1.0) } else { c.white(0.9) }
+        text::draw(c.d2d, &c.fonts.icon, c.brush, it.glyph, ic);
+        let tx = ic.right + c.s(10.0);
+        let right = r.right - c.s(if it.on { 34.0 } else { 12.0 });
+        let ink = |a: f32| if it.on { c.color(0.08, 0.09, 0.11, a) } else { c.white(a) };
+        if it.sub.is_empty() {
+            ink(0.95);
+            text::draw(c.d2d, &c.fonts.body, c.brush, &it.title, rect(tx, r.top, right - tx, h));
+        } else {
+            ink(0.95);
+            text::draw(c.d2d, &c.fonts.body, c.brush, &it.title, rect(tx, r.top + c.s(3.0), right - tx, h * 0.5));
+            ink(0.55);
+            text::draw(c.d2d, &c.fonts.small, c.brush, &it.sub, rect(tx, r.top + h * 0.5, right - tx, h * 0.5 - c.s(2.0)));
+        }
+        if it.on {
+            c.color(accent[0] * 0.85, accent[1] * 0.85, accent[2] * 0.85, 1.0);
             text::draw(c.d2d, &c.fonts.icon, c.brush, glyph::CHECK, rect(right, r.top, c.s(24.0), h));
         }
     }
@@ -825,7 +874,7 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     // Progresso ondulado: a parte tocada ondula na cor da capa; o resto é uma linha fina.
     let cy = (l.bar.top + l.bar.bottom) * 0.5;
     let known = m.info.duration.as_secs() > 0;
-    let pos = m.info.position_now();
+    let pos = m.shown_pos.unwrap_or_else(|| m.info.position_now());
     let frac = if known { (pos.as_secs_f32() / m.info.duration.as_secs_f32()).clamp(0.0, 1.0) } else { 0.0 };
     let kx = l.bar.left + (l.bar.right - l.bar.left) * frac;
     c.white(0.16);
@@ -1411,7 +1460,7 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
                 }
                 (Tab::Clips, _) => draw_list(c, e, body, "Nada copiado ainda", accent),
                 (Tab::Shelf, _) => draw_list(c, e, body, "Arraste arquivos para a ilha para guardá-los aqui", accent),
-                (Tab::Audio, _) => draw_list(c, e, body, "Nenhuma saída de som encontrada", accent),
+                (Tab::Audio, _) => draw_outputs(c, e, body, accent),
                 (Tab::Controls, _) => draw_controls(c, e, body, accent),
                 _ => {
                     home(c, island, e, body);

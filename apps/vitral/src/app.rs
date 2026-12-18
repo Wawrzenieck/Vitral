@@ -170,6 +170,8 @@ const HK_DOCK: i32 = 70;
 const HK_QUICKLOOK: i32 = 31;
 /// Teclas do player (Espaço, ←, →, ↑, ↓) só enquanto o mouse está na ilha aberta com música.
 const HK_MEDIA: i32 = 32;
+/// Central de controle da barra (Ctrl+Alt+Shift+C).
+const HK_CONTROL: i32 = 33;
 /// Timer para dormir (1 s; 200 ms enquanto abaixa o som).
 const TIMER_SLEEP: usize = 64;
 /// Quanto tempo a troca de capa leva.
@@ -409,6 +411,9 @@ pub struct App {
     /// Fase da onda do progresso: anda com o relógio (não com a posição da música, que vem
     /// aos saltos do Windows).
     wave_phase: f32,
+    /// Posição da música mostrada (s) e quando foi calculada: desliza até a do Windows, que
+    /// chega aos saltinhos, em vez de pular.
+    shown_pos: Option<(f32, Instant)>,
     /// Último estado da energia: (na tomada, %).
     power: Option<(bool, u8)>,
     /// Menor aviso de bateria fraca já dado nesta descarga (20 ou 10).
@@ -723,6 +728,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             bars_on: false,
             levels: [0.0; 3],
             wave_phase: 0.0,
+            shown_pos: None,
             power: None,
             low_warned: 100,
             timer_minutes: 0,
@@ -867,7 +873,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             Err(e) => log::warn!("câmera/microfone: indisponível ({e})"),
         }
         let m = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F'), (HK_BROWSER, 'B'), (HK_PREFERENCES, 'S')] {
+        for (id, k) in [(HK_TOGGLE, 'I'), (HK_QUIT, 'Q'), (HK_GAME_OVERLAY, 'F'), (HK_BROWSER, 'B'), (HK_PREFERENCES, 'S'), (HK_CONTROL, 'C')] {
             if let Err(e) = RegisterHotKey(Some(hwnd), id, m, k as u32) {
                 log::warn!("atalho Ctrl+Alt+Shift+{k} indisponível: {e}");
             }
@@ -1239,6 +1245,11 @@ impl App {
             Action::WaitMs(ms) => Some(ms),
             _ => None,
         };
+        // Janelas sumindo: acorda quando a animação de saída acaba, para destruí-las.
+        if let Some(t) = crate::fadeout::tick(now) {
+            let d = t.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32;
+            ms = Some(ms.map_or(d, |m| m.min(d)));
+        }
         if let Some(t) = self.switcher.as_ref().and_then(|s| s.show_at()) {
             let d = t.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32;
             ms = Some(ms.map_or(d, |m| m.min(d)));
@@ -1336,6 +1347,29 @@ impl App {
         }
     }
 
+    /// Avança a posição mostrada junto com a música e corrige aos poucos a diferença para a
+    /// do Windows (que às vezes chega atrasada e fazia o tracinho saltar). Saltos grandes
+    /// (o usuário pulou para outro ponto, trocou de música) vão direto.
+    fn update_shown_pos(&mut self, now: Instant, dt: f32) {
+        let Some(info) = self.media_info.as_ref().filter(|i| i.duration.as_secs() > 0) else {
+            self.shown_pos = None;
+            return;
+        };
+        let target = info.position_now().as_secs_f32();
+        let next = match self.shown_pos {
+            Some((p, at)) if info.playing && now.duration_since(at) < Duration::from_millis(400) => {
+                let p = p + dt;
+                if (target - p).abs() > 1.5 || crate::appearance::reduced_motion() {
+                    target
+                } else {
+                    p + (target - p) * (1.0 - (-dt * 6.0).exp())
+                }
+            }
+            _ => target,
+        };
+        self.shown_pos = Some((next.clamp(0.0, info.duration.as_secs_f32()), now));
+    }
+
     /// A onda do progresso (ilha aberta, música tocando) está andando agora?
     fn wave_live(&self) -> bool {
         !crate::appearance::reduced_motion()
@@ -1406,6 +1440,7 @@ impl App {
             self.island.step(dt);
         }
         self.update_levels(dt);
+        self.update_shown_pos(now, dt);
         if self.wave_live() {
             self.wave_phase = (self.wave_phase + dt * 5.0) % (std::f32::consts::TAU * 64.0);
         }
@@ -1581,6 +1616,7 @@ impl App {
                 app_vol: self.player_vol.as_ref().map(|(_, lv, mt)| (app_name.as_str(), *lv, *mt, app_mode)),
                 headphone,
                 wave_phase: self.wave_phase,
+                shown_pos: self.shown_pos.map(|(p, _)| Duration::from_secs_f32(p)),
                 mini: crate::miniplayer::is_open(),
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
@@ -2700,7 +2736,8 @@ impl App {
             self.launcher_close_pending = true;
             return;
         }
-        if self.launcher.take().is_some() {
+        if let Some(l) = self.launcher.take() {
+            crate::fadeout::push(l.win, 0.5, 0.5);
             schedule_trim();
             if let Some(d) = &mut self.search {
                 d.closed();
@@ -2743,7 +2780,9 @@ impl App {
         if close {
             // take() primeiro: fechar a janela manda mensagens para ela mesma, que não podem achar
             // a busca pela metade.
-            drop(self.launcher.take());
+            if let Some(l) = self.launcher.take() {
+                crate::fadeout::push(l.win, 0.5, 0.5);
+            }
             schedule_trim();
             if let Some(d) = &mut self.search {
                 d.closed();
@@ -4883,9 +4922,10 @@ impl App {
                 self.island.agents_shown = 4;
                 self.island.agents_panel = true;
             }
-            "barra-controles" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-clima" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
+            "barra-controles" | "barra-central" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-clima" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
                 let (kind, tab) = match what {
                     "barra-controles" => (topbar::PanelKind::Net, 0),
+                    "barra-central" => (topbar::PanelKind::Control, 0),
                     "barra-som" => (topbar::PanelKind::Sound, 0),
                     "barra-energia" => (topbar::PanelKind::Power, 0),
                     "barra-ias" => (topbar::PanelKind::Ai, 0),
@@ -7191,6 +7231,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_PREFERENCES => a.open_preferences(),
                     HK_CONVERT => a.convert_selection(),
                     HK_QUICKLOOK => a.quick_look(),
+                    HK_CONTROL => {
+                        if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
+                            b.toggle_control(&g.gpu);
+                        }
+                    }
                     id if (HK_MEDIA..HK_MEDIA + 5).contains(&id) => a.media_key(id - HK_MEDIA),
                     HK_AI => {
                         let prev = GetForegroundWindow();
