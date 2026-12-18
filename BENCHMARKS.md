@@ -3,6 +3,8 @@
 Medido com `scripts/medir.ps1` (RAM = "Working Set - Private", a coluna "Memória" do
 Gerenciador de Tarefas; CPU = % da máquina inteira). Build release.
 Os CSVs ficam em `medicoes/` (fora do git); os resumos em `medicoes/resumos.jsonl`.
+Em 17/12/2026 os CSVs antigos foram apagados na limpeza do projeto: os números de cada medição
+continuam aqui e em `medicoes/resumos.jsonl`; os nomes de CSV citados abaixo são só referência.
 
 ## Máquina de teste
 Notebook, Windows 10 Pro 22H2 (build 19045), Intel HD 630 + NVIDIA GTX 1050, 8 núcleos lógicos,
