@@ -71,8 +71,10 @@ pub struct Tray {
     pub hwnd: HWND,
     pub icons: Vec<TrayIcon>,
     notify: HWND,
-    /// Ícones que o programa tirou (janela + id): o Explorer pode ficar com uma cópia velha
-    /// se não repassamos a remoção a tempo, e a cópia periódica não deve trazê-los de volta.
+    /// Ícones que o programa tirou enquanto o Explorer não respondia (janela + id): o Explorer
+    /// ficou com uma cópia velha, e a cópia periódica não deve trazê-los de volta. Se o Explorer
+    /// recebeu a remoção e mesmo assim manteve o ícone (o Claude e o ChatGPT fazem isso ao
+    /// receber o aviso de "barra nova"), o ícone continua valendo e é copiado normalmente.
     removed: Vec<(HWND, u32)>,
 }
 
@@ -156,6 +158,21 @@ impl Tray {
         }
     }
 
+    /// O Explorer não recebeu esta mensagem: se era uma remoção, ele ficou com o ícone velho.
+    fn note_unforwarded(&mut self, b: &[u8]) {
+        if read_u32(b, 0) != SIGNATURE || read_u32(b, 4) != NIM_DELETE || b.len() < 20 {
+            return;
+        }
+        let n = &b[8..];
+        let key = (HWND(handle32(read_u32(n, 4)) as *mut _), read_u32(n, 8));
+        if !self.removed.contains(&key) {
+            self.removed.push(key);
+            if self.removed.len() > 64 {
+                self.removed.remove(0);
+            }
+        }
+    }
+
     /// Algum ícone pode ter ido só para o Explorer desde a última vez que perguntamos?
     pub fn take_missed(&self) -> bool {
         MISSED.swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -170,6 +187,17 @@ impl Tray {
     pub fn broadcast(&self, msg_taskbar_created: u32) {
         unsafe {
             let _ = SendNotifyMessageW(HWND_BROADCAST, msg_taskbar_created, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// Dá para copiar os ícones da bandeja do Explorer? (Windows 10: sim; no 11 essa barra não existe)
+    pub fn can_import() -> bool {
+        let Some(tray) = vitral_shell::taskbar::explorer_tray() else { return false };
+        unsafe {
+            FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), None)
+                .and_then(|n| FindWindowExW(Some(n), None, w!("SysPager"), None))
+                .and_then(|p| FindWindowExW(Some(p), None, w!("ToolbarWindow32"), None))
+                .is_ok()
         }
     }
 
@@ -245,11 +273,19 @@ impl Tray {
                         let id = u32::from_le_bytes(d[8..12].try_into().unwrap());
                         let callback = u32::from_le_bytes(d[12..16].try_into().unwrap());
                         let hicon = HICON(u64::from_le_bytes(d[24..32].try_into().unwrap()) as isize as *mut _);
-                        if !IsWindow(Some(owner)).as_bool()
-                            || is_explorer_owner(owner)
-                            || self.removed.contains(&(owner, id))
-                            || self.icons.iter().any(|ic| ic.owner == owner && ic.id == id)
-                        {
+                        let skip = if !IsWindow(Some(owner)).as_bool() {
+                            Some("janela fechada")
+                        } else if is_explorer_owner(owner) {
+                            Some("do Explorer")
+                        } else if self.removed.contains(&(owner, id)) {
+                            Some("o programa tirou")
+                        } else if self.icons.iter().any(|ic| ic.owner == owner && ic.id == id) {
+                            Some("já temos")
+                        } else {
+                            None
+                        };
+                        if let Some(why) = skip {
+                            log::debug!("bandeja: cópia do Explorer pulou {:?} id {id}: {why}", owner.0);
                             continue;
                         }
                         let mut tip = String::new();
@@ -377,7 +413,21 @@ impl Tray {
         // Estruturas antigas têm a dica com 64 letras e nada depois dela.
         let old = cb <= 152;
         let guid = if !old && flags & NIF_GUID != 0 { read_guid(n, 936) } else { None };
+        if owner.0.is_null() {
+            return false;
+        }
         let pos = self.icons.iter().position(|i| i.same(owner, id, guid));
+        if log::log_enabled!(log::Level::Debug) {
+            let mut p = 0u32;
+            unsafe { GetWindowThreadProcessId(owner, Some(&mut p)) };
+            log::debug!(
+                "bandeja: msg {msg} de {} janela {:?} id {id} flags {flags:#x} guid {} conhecido {}",
+                crate::apps::process_exe(p).unwrap_or_else(|| format!("pid {p}")),
+                owner.0,
+                guid.is_some(),
+                pos.is_some()
+            );
+        }
         match msg {
             NIM_ADD | NIM_MODIFY => {
                 let i = match (pos, msg) {
@@ -448,12 +498,6 @@ impl Tray {
                 true
             }
             NIM_DELETE => {
-                if !self.removed.contains(&(owner, id)) {
-                    self.removed.push((owner, id));
-                    if self.removed.len() > 64 {
-                        self.removed.remove(0);
-                    }
-                }
                 if let Some(p) = pos {
                     self.icons.remove(p);
                     self.changed();
@@ -584,6 +628,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             (1, Some(t)) => {
                 let ours = t.on_notify(data);
                 let theirs = forward_icon(wp, lp);
+                if theirs.is_none() {
+                    t.note_unforwarded(data);
+                }
                 LRESULT(theirs.unwrap_or(ours as isize))
             }
             (3, Some(t)) => {

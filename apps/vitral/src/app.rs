@@ -2682,9 +2682,16 @@ impl App {
         }
         match Tray::start(self.hwnd) {
             Ok(t) => {
-                self.ignore_taskbar_created_until = Some(Instant::now() + Duration::from_secs(3));
-                t.broadcast(self.msg_taskbar_created);
-                log::info!("bandeja: recebendo os ícones dos programas");
+                // O aviso de "barra nova" faz alguns programas (Claude, ChatGPT) apagarem o ícone
+                // sem mandar de novo: ele sumia até da bandeja do Windows. Onde dá para copiar os
+                // ícones do Explorer (Windows 10), não avisa ninguém; no Windows 11, avisa.
+                if Tray::can_import() {
+                    log::info!("bandeja: recebendo os ícones dos programas (copiando os que já existem)");
+                } else {
+                    self.ignore_taskbar_created_until = Some(Instant::now() + Duration::from_secs(3));
+                    t.broadcast(self.msg_taskbar_created);
+                    log::info!("bandeja: recebendo os ícones dos programas");
+                }
                 self.tray = Some(t);
                 // Quem não respondeu ao aviso: copia da bandeja do Explorer daqui a pouco.
                 unsafe {
