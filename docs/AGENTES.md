@@ -26,13 +26,13 @@ caminho se o `vitral.exe` estiver em outro lugar.
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" trabalhando" } ] }
+      { "hooks": [ { "type": "command", "command": "\"D:/Code/Software/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" trabalhando" } ] }
     ],
     "Notification": [
-      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" aguardando \"precisa de você\"" } ] }
+      { "hooks": [ { "type": "command", "command": "\"D:/Code/Software/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" aguardando \"precisa de você\"" } ] }
     ],
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "\"C:/Users/Thiago Oliveira/Documents/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"terminou\"" } ] }
+      { "hooks": [ { "type": "command", "command": "\"D:/Code/Software/Vitral/target/release/vitral.exe\" --agente \"Claude Code\" pronto \"terminou\"" } ] }
     ]
   }
 }
@@ -45,5 +45,5 @@ caminho se o `vitral.exe` estiver em outro lugar.
 Para testar sem o Claude Code, rode num terminal (PowerShell):
 
 ```powershell
-& "C:\Users\Thiago Oliveira\Documents\Vitral\target\release\vitral.exe" --agente "Teste" pronto "funcionou"
+& "D:\Code\Software\Vitral\target\release\vitral.exe" --agente "Teste" pronto "funcionou"
 ```

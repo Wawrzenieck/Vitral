@@ -1,0 +1,4 @@
+# O crate `windows` (muito grande) estoura a pilha padrao do compilador no build release.
+# Mais pilha para o rustc resolve; sem isso o build falha com STATUS_STACK_BUFFER_OVERRUN.
+[env]
+RUST_MIN_STACK = "268435456"

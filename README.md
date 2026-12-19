@@ -63,7 +63,7 @@ Fica no topo do monitor principal, sobre o Vidro Líquido.
 Abrir:
 
 ```powershell
-& "C:\Users\Thiago Oliveira\Documents\Vitral\target\release\vitral.exe"
+& "D:\Code\Software\Vitral\target\release\vitral.exe"
 ```
 
 O que ela faz:

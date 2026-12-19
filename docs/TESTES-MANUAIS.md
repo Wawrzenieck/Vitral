@@ -7,7 +7,7 @@ vale repetir se quiser. Marque cada item depois de testar. Se algo der errado, m
 Abrir o Vitral:
 
 ```powershell
-& "C:\Users\Thiago Oliveira\Documents\Vitral\target\release\vitral.exe"
+& "D:\Code\Software\Vitral\target\release\vitral.exe"
 ```
 
 ## Dock
@@ -81,11 +81,11 @@ Abrir o Vitral:
 ## Pacote (opcional, precisa do Modo de desenvolvedor, que já está ligado)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\Thiago Oliveira\Documents\Vitral\packaging\msix\montar.ps1"
+powershell -ExecutionPolicy Bypass -File "D:\Code\Software\Vitral\packaging\msix\montar.ps1"
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\Thiago Oliveira\Documents\Vitral\packaging\msix\instalar-teste.ps1"
+powershell -ExecutionPolicy Bypass -File "D:\Code\Software\Vitral\packaging\msix\instalar-teste.ps1"
 ```
 
 ## Firewall (celular)
