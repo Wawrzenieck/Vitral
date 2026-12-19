@@ -71,7 +71,14 @@ pub struct Tray {
     pub hwnd: HWND,
     pub icons: Vec<TrayIcon>,
     notify: HWND,
+    /// Ícones que o programa tirou (janela + id): o Explorer pode ficar com uma cópia velha
+    /// se não repassamos a remoção a tempo, e a cópia periódica não deve trazê-los de volta.
+    removed: Vec<(HWND, u32)>,
 }
+
+/// A nossa janela saiu da frente por um instante (mensagem de barra de app): algum ícone
+/// pode ter ido só para o Explorer nesse meio tempo. A barra copia de lá logo depois.
+static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static mut TRAY: *mut Tray = std::ptr::null_mut();
 
@@ -135,7 +142,7 @@ impl Tray {
             )?;
             // Programas com menos permissão (navegadores em sandbox) também podem mandar ícones.
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
-            let mut t = Box::new(Self { hwnd, icons: Vec::new(), notify });
+            let mut t = Box::new(Self { hwnd, icons: Vec::new(), notify, removed: Vec::new() });
             TRAY = &mut *t;
             t.reassert();
             Ok(t)
@@ -147,6 +154,11 @@ impl Tray {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
         }
+    }
+
+    /// Algum ícone pode ter ido só para o Explorer desde a última vez que perguntamos?
+    pub fn take_missed(&self) -> bool {
+        MISSED.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Somos mesmo a primeira? (o Explorer às vezes passa na frente)
@@ -233,7 +245,11 @@ impl Tray {
                         let id = u32::from_le_bytes(d[8..12].try_into().unwrap());
                         let callback = u32::from_le_bytes(d[12..16].try_into().unwrap());
                         let hicon = HICON(u64::from_le_bytes(d[24..32].try_into().unwrap()) as isize as *mut _);
-                        if !IsWindow(Some(owner)).as_bool() || is_explorer_owner(owner) || self.icons.iter().any(|ic| ic.owner == owner && ic.id == id) {
+                        if !IsWindow(Some(owner)).as_bool()
+                            || is_explorer_owner(owner)
+                            || self.removed.contains(&(owner, id))
+                            || self.icons.iter().any(|ic| ic.owner == owner && ic.id == id)
+                        {
                             continue;
                         }
                         let mut tip = String::new();
@@ -284,6 +300,7 @@ impl Tray {
     pub fn prune(&mut self) -> bool {
         let before = self.icons.len();
         self.icons.retain(|i| unsafe { IsWindow(Some(i.owner)).as_bool() });
+        self.removed.retain(|(h, _)| unsafe { IsWindow(Some(*h)).as_bool() });
         before != self.icons.len()
     }
 
@@ -371,6 +388,12 @@ impl Tray {
                         return false;
                     }
                     (None, _) => {
+                        self.removed.retain(|r| *r != (owner, id));
+                        log::info!("bandeja: ícone novo: {}", unsafe {
+                            let mut p = 0u32;
+                            GetWindowThreadProcessId(owner, Some(&mut p));
+                            crate::apps::process_exe(p).unwrap_or_default()
+                        });
                         self.icons.push(TrayIcon {
                             owner,
                             id,
@@ -425,6 +448,12 @@ impl Tray {
                 true
             }
             NIM_DELETE => {
+                if !self.removed.contains(&(owner, id)) {
+                    self.removed.push((owner, id));
+                    if self.removed.len() > 64 {
+                        self.removed.remove(0);
+                    }
+                }
                 if let Some(p) = pos {
                     self.icons.remove(p);
                     self.changed();
@@ -585,6 +614,7 @@ pub fn appbar_msg(msg: u32, abd: &mut windows::Win32::UI::Shell::APPBARDATA) -> 
         let r = SHAppBarMessage(msg, abd);
         if let (Some(t), Some(_)) = (tray, ours) {
             t.reassert();
+            MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         r
     }

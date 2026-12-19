@@ -71,6 +71,12 @@ impl Log for RotatingLogger {
             eprint!("{line}");
         }
         let Ok(mut inner) = self.inner.lock() else { return };
+        // O arquivo não abriu ao ligar (ao entrar no Windows a pasta pode estar ocupada por um
+        // instante): tenta de novo, senão o processo inteiro ficaria sem log.
+        if inner.file.is_none() {
+            inner.file = OpenOptions::new().create(true).append(true).open(self.path(0)).ok();
+            inner.written = inner.file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
+        }
         if inner.written + line.len() as u64 > MAX_BYTES {
             self.rotate(&mut inner);
         }

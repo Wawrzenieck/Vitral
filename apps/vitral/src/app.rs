@@ -7431,8 +7431,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let explorer_ok = vitral_shell::taskbar::explorer_responsive();
                         if let Some(t) = &mut a.tray {
                             let pruned = t.prune();
+                            // Enquanto outra janela "Shell_TrayWnd" estava na frente, os ícones novos
+                            // foram só para o Explorer: copia de lá daqui a pouco. Além disso, uma
+                            // conferida a cada minuto pega o que escapou de outro jeito.
+                            let mut import = t.take_missed() || (!a.game_mode && a.bar_ticks % 30 == 29);
                             if !t.is_first() {
                                 t.reassert();
+                                import = true;
+                            }
+                            if import && explorer_ok {
+                                let _ = SetTimer(Some(hwnd), TIMER_TRAY_IMPORT, 1500, None);
                             }
                             if pruned {
                                 if let Some(b) = &mut a.topbar {
@@ -7483,7 +7491,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let _ = KillTimer(Some(hwnd), TIMER_TRAY_IMPORT);
                         if let Some(t) = a.tray.as_deref_mut() {
                             let n = t.import_from_explorer();
-                            log::info!("bandeja: {n} ícone(s) copiados da bandeja do Explorer");
+                            if n > 0 {
+                                log::info!("bandeja: {n} ícone(s) copiados da bandeja do Explorer");
+                            }
                         }
                     }
                     TIMER_HEALTH => {
