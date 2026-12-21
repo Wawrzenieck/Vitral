@@ -9,7 +9,7 @@ use crate::autostart;
 use crate::watchdog;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -7364,6 +7364,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 // (Travado, esperar por ele travaria o Vitral junto: fica para o próximo giro.)
                                 watchdog::busy(watchdog::Ui::Taskbar);
                                 vitral_shell::taskbar::rehide_windows();
+                                static AUTOHIDE_TICK: AtomicU32 = AtomicU32::new(0);
+                                if AUTOHIDE_TICK.fetch_add(1, Ordering::Relaxed) % 5 == 0 && vitral_shell::taskbar::ensure_autohide() {
+                                    log::info!("barra do Windows tinha saído do ocultar automaticamente (reservava espaço na tela): ligado de novo");
+                                }
                                 a.ensure_guard();
                             }
                         }

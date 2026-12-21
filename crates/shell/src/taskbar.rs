@@ -146,23 +146,52 @@ pub fn tray_windows() -> Vec<HWND> {
 /// que pode ser a da bandeja do Vitral: se o Vitral estiver travado, a chamada nunca voltaria.
 /// Por isso roda à parte e desiste depois de 3 s (None).
 fn appbar(state: Option<u32>) -> Option<u32> {
-    // A primeira "Shell_TrayWnd" é deste processo (bandeja do Vitral): chama direto, senão a
-    // thread da interface esperaria por ela mesma.
-    let first_is_ours = unsafe {
-        FindWindowExW(None, None, w!("Shell_TrayWnd"), None).is_ok_and(|h| {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+    };
+    // A primeira "Shell_TrayWnd" pode ser a da bandeja do Vitral. Passando por ela, o pedido de
+    // "ocultar automaticamente" se perdia: a barra do Windows ficava invisível mas reservando a
+    // faixa de baixo da tela (janelas maximizadas e tela cheia paravam antes do fim). Então a
+    // nossa sai da frente por um instante e o pedido vai direto ao Explorer.
+    let ours = unsafe {
+        FindWindowExW(None, None, w!("Shell_TrayWnd"), None).ok().filter(|h| {
             let mut pid = 0u32;
-            GetWindowThreadProcessId(h, Some(&mut pid));
+            GetWindowThreadProcessId(*h, Some(&mut pid));
             pid == std::process::id()
         })
     };
-    if first_is_ours {
-        return appbar_now(state);
+    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    if let Some(h) = ours {
+        unsafe {
+            let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        }
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(appbar_now(state));
     });
-    rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten()
+    let r = rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten();
+    if let Some(h) = ours {
+        unsafe {
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
+    r
+}
+
+/// O Vitral escondeu a barra, mas ela saiu do "ocultar automaticamente" (o Explorer reiniciou,
+/// outro programa mexeu, um pedido se perdeu): liga de novo, para a barra invisível não reservar
+/// espaço na tela. Devolve `true` se precisou religar.
+pub fn ensure_autohide() -> bool {
+    let Some(_lock) = TaskbarLock::acquire() else { return false };
+    if saved().is_none() {
+        return false;
+    }
+    match appbar(None) {
+        Some(st) if st & ABS_AUTOHIDE == 0 => appbar(Some(st | ABS_AUTOHIDE)).is_some(),
+        _ => false,
+    }
 }
 
 fn appbar_now(state: Option<u32>) -> Option<u32> {
