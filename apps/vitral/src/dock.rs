@@ -241,6 +241,8 @@ struct Item {
     appear: Spring,
     /// Pulinho ao abrir (até a primeira janela aparecer).
     bounce_until: Option<Instant>,
+    /// Aberto pelo dock e ainda sem janela: quando, e qual janela estava na frente.
+    launched: Option<(Instant, isize)>,
     bounce_start: Instant,
     /// Pedindo atenção (janela piscando na barra).
     attention: bool,
@@ -267,6 +269,7 @@ impl Item {
             size: Spring::new(icon, 0.16, 0.92).with_epsilon(0.05),
             appear,
             bounce_until: None,
+            launched: None,
             bounce_start: Instant::now(),
             attention: false,
             badge: 0,
@@ -1083,6 +1086,14 @@ impl Dock {
                 .filter_map(|w| apps::badge_count(&w.title, &it.app.name))
                 .max()
                 .unwrap_or(0);
+            if let (Some((at, before)), Some(h)) = (it.launched, it.windows.first().copied()) {
+                it.launched = None;
+                // Abriu atrás das outras ou fora da tela: traz, se o usuário não foi para outra janela.
+                let fg = unsafe { GetForegroundWindow() }.0 as isize;
+                if at.elapsed() < Duration::from_secs(20) && (fg == before || fg == h.0 as isize || fg == 0) {
+                    apps::activate(h);
+                }
+            }
             if !it.windows.is_empty() {
                 // A janela chegou: o pulinho termina no próximo pouso (sem "teleportar" para o chão)
                 // e o ícone dá um "pop" curto de confirmação.
@@ -2325,6 +2336,7 @@ impl Dock {
         it.bounce_start = Instant::now();
         it.bounce_until = Some(Instant::now() + Duration::from_secs_f32(BOUNCE_HOP * 8.0));
         it.ripple = Some(Instant::now());
+        it.launched = it.windows.is_empty().then(|| (Instant::now(), unsafe { GetForegroundWindow() }.0 as isize));
         self.dirty = true;
     }
 
@@ -2347,6 +2359,8 @@ impl Dock {
         let fg = if unsafe { IsIconic(fg).as_bool() } { HWND::default() } else { fg };
         let wins = it.windows.clone();
         match wins.iter().position(|h| *h == fg) {
+            // Na frente, mas fora da tela: minimizar não ajudaria ninguém.
+            Some(_) if apps::is_offscreen(fg) => apps::activate(fg),
             Some(_) if wins.len() == 1 => apps::minimize(fg),
             // Várias janelas e uma já está na frente: vai para a mais antiga (dá a volta em todas).
             Some(_) => apps::activate(*wins.last().unwrap()),

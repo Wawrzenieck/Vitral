@@ -322,6 +322,8 @@ pub struct TopBar {
     appbar: bool,
     in_appbar: bool,
     last_reserve_fix: Option<Instant>,
+    /// Quantas vezes seguidas o pedido de espaço não adiantou.
+    reserve_fails: u32,
     pub dirty: bool,
     fullscreen: bool,
     mouse: Option<(f32, f32)>,
@@ -480,6 +482,7 @@ impl TopBar {
             appbar: false,
             in_appbar: false,
             last_reserve_fix: None,
+            reserve_fails: 0,
             dirty: true,
             fullscreen: false,
             mouse: None,
@@ -603,21 +606,28 @@ impl TopBar {
     }
 
     /// Confere se o Windows ainda guarda o espaço da barra; se esqueceu, pede de novo
-    /// (senão as janelas maximizadas ficam por baixo da barra).
-    pub fn check_reserved(&mut self) {
+    /// (senão as janelas maximizadas ficam por baixo da barra). Devolve `true` quando pedir de
+    /// novo já falhou 3 vezes: aí só uma barra nova (outra janela) resolve.
+    pub fn check_reserved(&mut self) -> bool {
         if self.fullscreen || self.in_appbar {
-            return;
+            return false;
         }
-        if self.last_reserve_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
-            return;
+        let wait = if self.reserve_fails > 3 { 60 } else { 10 };
+        if self.last_reserve_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(wait)) {
+            return false;
         }
         let mi = sys::monitor_info(self.hmon);
         let h = (BAR_H * self.scale).round() as i32;
         if mi.rcWork.top >= mi.rcMonitor.top + h {
-            return;
+            self.reserve_fails = 0;
+            return false;
         }
-        log::warn!("o Windows perdeu o espaço reservado da barra superior: pedindo de novo");
         self.last_reserve_fix = Some(Instant::now());
+        self.reserve_fails += 1;
+        if self.reserve_fails > 3 && self.panel.is_none() {
+            return true;
+        }
+        log::warn!("o Windows perdeu o espaço reservado da barra superior: pedindo de novo ({}ª vez)", self.reserve_fails);
         if self.appbar {
             {
                 let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
@@ -626,6 +636,7 @@ impl TopBar {
             self.appbar = false;
         }
         self.update_appbar();
+        false
     }
 
     /// O Explorer reiniciou: o lugar reservado precisa ser pedido de novo.

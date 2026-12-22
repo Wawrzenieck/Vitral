@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -857,6 +857,10 @@ pub fn launch(target: &str) {
         Some((f, rest)) => (f, rest.split_once('?').map_or(rest, |r| r.0)),
         None => (target, ""),
     };
+    // Apps que já rodam no fundo recebem o pedido por outro processo: libera quem abrir para vir à frente.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
     let t = target.to_string();
     shell_async("open", file.to_string(), args.to_string(), move |r| {
         if r <= 32 {
@@ -993,39 +997,137 @@ pub fn show_in_folder(target: &str) {
     shell_async("open", "explorer.exe".into(), format!("/select,\"{target}\""), |_| {});
 }
 
-/// Traz a janela para a frente (desminimiza se preciso).
+/// Muda a cada pedido do usuário: uma conferência antiga não mexe mais em nada.
+static ACTIVATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Traz a janela para a frente (desminimiza se preciso) e confere, fora da thread da
+/// interface, se ela apareceu mesmo.
 pub fn activate(h: HWND) {
+    use std::sync::atomic::Ordering;
+    let turn = ACTIVATION.fetch_add(1, Ordering::Relaxed) + 1;
+    let before = unsafe { GetForegroundWindow() };
+    rescue(h);
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }
-        if in_front(h) {
-            return;
-        }
+    }
+    if !in_front(h) {
         // O Windows só deixa trazer janelas para a frente quem recebeu a última tecla/clique.
         // Uma tecla vazia (que ninguém usa) nos devolve esse direito; aí tenta de novo.
         crate::keyhook::send_dummy();
-        if in_front(h) {
+        in_front(h);
+    }
+    // Restaurar e trazer para a frente terminam depois (é o outro programa que responde).
+    let (raw, before) = (h.0 as isize, before.0 as isize);
+    std::thread::spawn(move || {
+        let h = HWND(raw as *mut _);
+        for attempt in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(150 + 150 * attempt));
+            unsafe {
+                if ACTIVATION.load(Ordering::Relaxed) != turn || !IsWindow(Some(h)).as_bool() {
+                    return;
+                }
+                rescue(h);
+                let fg = GetForegroundWindow();
+                let iconic = IsIconic(h).as_bool();
+                if !iconic && is_front(fg, h) {
+                    return;
+                }
+                // O usuário já foi para outra janela: não rouba a frente dela.
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(fg, Some(&mut pid));
+                if !fg.is_invalid() && fg.0 as isize != before && !is_front(fg, h) && pid != std::process::id() {
+                    return;
+                }
+                if attempt == 3 {
+                    log::warn!(
+                        "dock: a janela não veio para a frente (programa: {:?}, minimizada: {iconic}, sem responder: {}, na frente: {:?})",
+                        exe_of(h),
+                        IsHungAppWindow(h).as_bool(),
+                        exe_of(fg)
+                    );
+                    return;
+                }
+                if iconic {
+                    let _ = ShowWindowAsync(h, SW_RESTORE);
+                }
+                crate::keyhook::send_dummy();
+                if !in_front(h) {
+                    // O mesmo pedido que o Alt+Tab faz.
+                    SwitchToThisWindow(h, true);
+                }
+            }
+        }
+    });
+}
+
+/// Nome do programa dono da janela (só o arquivo, para o log).
+fn exe_of(h: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    process_exe(pid).map(|p| p.rsplit('\\').next().unwrap_or_default().to_string())
+}
+
+/// A janela está aberta, mas inteira fora de todos os monitores?
+pub fn is_offscreen(h: HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let mut r = RECT::default();
+    unsafe {
+        IsWindowVisible(h).as_bool()
+            && !IsIconic(h).as_bool()
+            && GetWindowRect(h, &mut r).is_ok()
+            && MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid()
+    }
+}
+
+/// Janela aberta fora da tela (monitor desligado, posição guardada errada): traz para o centro
+/// do monitor principal. Sem isso ela "abre", mas ninguém vê.
+fn rescue(h: HWND) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    if !is_offscreen(h) {
+        return;
+    }
+    unsafe {
+        let mut r = RECT::default();
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mon = MonitorFromPoint(Default::default(), MONITOR_DEFAULTTOPRIMARY);
+        if GetWindowRect(h, &mut r).is_err() || !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return;
         }
-        // Último recurso: o mesmo pedido que o Alt+Tab faz (também restaura se ainda estiver minimizada).
-        SwitchToThisWindow(h, true);
-        if GetForegroundWindow() != h {
-            log::info!("dock: o Windows não deixou trazer a janela para a frente");
+        let t = rescued_rect(r, mi.rcWork);
+        log::info!("dock: janela fora da tela ({}, {}): trazendo de volta ({:?})", r.left, r.top, exe_of(h));
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+        if let Err(e) = SetWindowPos(h, None, t.left, t.top, t.right - t.left, t.bottom - t.top, flags) {
+            log::warn!("dock: não deu para trazer a janela de volta: {e}");
         }
     }
+}
+
+/// Onde pôr uma janela que estava fora da tela: centro da área útil. Perto de -32000 (onde o
+/// Windows guarda as minimizadas) o tamanho também não vale: usa um tamanho normal.
+fn rescued_rect(r: RECT, work: RECT) -> RECT {
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let (w, h) = if r.left <= -30000 || r.top <= -30000 { (ww * 3 / 5, wh * 7 / 10) } else { ((r.right - r.left).min(ww), (r.bottom - r.top).min(wh)) };
+    let (x, y) = (work.left + (ww - w) / 2, work.top + (wh - h) / 2);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// `fg` é a janela `h` ou uma janela dela?
+fn is_front(fg: HWND, h: HWND) -> bool {
+    unsafe { fg == h || (!fg.is_invalid() && GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)) }
 }
 
 /// Pede para trazer `h` para a frente e confere se ela (ou uma janela dela) ficou mesmo na frente.
 fn in_front(h: HWND) -> bool {
     unsafe {
         let _ = SetForegroundWindow(h);
-        let fg = GetForegroundWindow();
-        fg == h || (!fg.is_invalid() && GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER))
+        is_front(GetForegroundWindow(), h)
     }
 }
 
 pub fn minimize(h: HWND) {
+    ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
@@ -1249,4 +1351,41 @@ pub fn portable_apps() -> Vec<(String, String)> {
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")))
         .map(|p| (stem(&p.to_string_lossy()).to_string(), p.to_string_lossy().into_owned()))
         .collect()
+}
+
+#[cfg(test)]
+mod rescue_tests {
+    use super::*;
+
+    const WORK: RECT = RECT { left: 0, top: 30, right: 2560, bottom: 1080 };
+
+    #[test]
+    fn janela_presa_nas_minimizadas_ganha_tamanho_normal() {
+        let r = rescued_rect(RECT { left: -32000, top: -32000, right: -31839, bottom: -31757 }, WORK);
+        assert_eq!((r.left, r.right - r.left), (512, 1536));
+        assert!(r.top >= WORK.top && r.bottom <= WORK.bottom);
+    }
+
+    #[test]
+    fn janela_de_monitor_desligado_mantem_o_tamanho() {
+        let r = rescued_rect(RECT { left: 4000, top: 100, right: 4800, bottom: 700 }, WORK);
+        assert_eq!((r.right - r.left, r.bottom - r.top), (800, 600));
+        let big = rescued_rect(RECT { left: 4000, top: 0, right: 8000, bottom: 3000 }, WORK);
+        assert_eq!((big.left, big.top, big.right, big.bottom), (WORK.left, WORK.top, WORK.right, WORK.bottom));
+    }
+
+    /// Com uma janela de verdade: `cargo test --release -p vitral resgata -- --ignored`
+    #[test]
+    #[ignore]
+    fn resgata_janela_real_fora_da_tela() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("teste"), WS_POPUP, -32000, -32000, 161, 243, None, None, None, None).unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            assert!(is_offscreen(h));
+            rescue(h);
+            let ok = !is_offscreen(h);
+            let _ = DestroyWindow(h);
+            assert!(ok);
+        }
+    }
 }

@@ -7472,10 +7472,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                         }
                         a.desk_popup();
-                        if let Some(b) = &mut a.topbar {
-                            if explorer_ok {
-                                b.check_reserved();
+                        // Pedir o espaço de novo não adiantou (acontece depois que os monitores mudam):
+                        // refaz a barra, no máximo a cada 10 min.
+                        if explorer_ok && a.topbar.as_mut().is_some_and(|b| b.check_reserved()) {
+                            static REBUILT: AtomicU32 = AtomicU32::new(0);
+                            let now = (windows::Win32::System::SystemInformation::GetTickCount64() / 1000) as u32;
+                            let last = REBUILT.load(Ordering::Relaxed);
+                            if last == 0 || now.wrapping_sub(last) > 600 {
+                                REBUILT.store(now.max(1), Ordering::Relaxed);
+                                log::warn!("barra superior: o espaço reservado não voltou; refazendo a barra");
+                                a.stop_topbar();
+                                a.start_topbar();
                             }
+                        }
+                        if let Some(b) = &mut a.topbar {
                             b.refresh_ai();
                             b.refresh_dev();
                             for (name, text) in b.take_ai_alerts() {

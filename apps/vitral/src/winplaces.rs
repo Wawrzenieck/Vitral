@@ -40,7 +40,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
         let v = &mut *(lp.0 as *mut Vec<(isize, WINDOWPLACEMENT)>);
         if v.len() < 300 && eligible(h) {
             let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            if GetWindowPlacement(h, &mut wp).is_ok() {
+            if GetWindowPlacement(h, &mut wp).is_ok() && on_screen(&wp.rcNormalPosition) {
                 v.push((h.0 as isize, wp));
             }
         }
@@ -66,6 +66,12 @@ pub fn snapshot(key: &str) {
     });
 }
 
+/// A posição cai em algum monitor? (as minimizadas ficam em -32000; guardar isso as prenderia lá)
+fn on_screen(r: &RECT) -> bool {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    unsafe { !MonitorFromRect(r, MONITOR_DEFAULTTONULL).is_invalid() }
+}
+
 fn same(a: &RECT, b: &RECT) -> bool {
     a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
 }
@@ -77,7 +83,7 @@ pub fn restore(key: &str) -> usize {
     for (raw, wp) in list {
         let h = HWND(raw as *mut _);
         unsafe {
-            if !IsWindow(Some(h)).as_bool() || IsIconic(h).as_bool() {
+            if !IsWindow(Some(h)).as_bool() || IsIconic(h).as_bool() || !on_screen(&wp.rcNormalPosition) {
                 continue;
             }
             let mut now = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
