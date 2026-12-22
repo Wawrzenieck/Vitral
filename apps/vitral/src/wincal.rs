@@ -25,7 +25,7 @@ pub fn upcoming(now_utc_min: i64, days: i64, to_local: &dyn Fn(i64) -> i64) -> O
     let store = match AppointmentManager::RequestStoreAsync(AppointmentStoreAccessType::AllCalendarsReadOnly).and_then(|op| vitral_media::wait(op, WAIT)) {
         Ok(s) => s,
         Err(e) => {
-            log::info!("calendário do Windows: {:#010x} {}", e.code().0, e.message());
+            log::debug!("calendário do Windows: {:#010x} {}", e.code().0, e.message());
             return None;
         }
     };

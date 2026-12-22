@@ -97,6 +97,18 @@ impl Options {
     }
 }
 
+/// Demonstração com hora para fechar: pode abrir ao lado do Vitral de verdade, então não mexe
+/// em nada do Windows (espaço reservado, barra de tarefas).
+static SIDE_DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_side_demo() {
+    SIDE_DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn side_demo() -> bool {
+    SIDE_DEMO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

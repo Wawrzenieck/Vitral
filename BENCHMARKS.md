@@ -560,3 +560,9 @@ Build release, 3 min **com o Thiago usando o PC e música tocando** (trocou de m
 **Não serve de comparação com o repouso** (0,05% na medição anterior): com a ilha aberta tocando, a onda do progresso anda a ~30 quadros por segundo de propósito. Repetir com o PC parado.
 O que foi adicionado não gasta nada parado: a cor da música só redesenha o dock/Central por 0,8 s quando a música troca ou para; a abertura da busca/grade é feita pelo compositor do Windows; no movimento reduzido o assistente, os menus e a grade deixam de redesenhar durante as animações.
 CSV: `medicoes/vitral-2026-12-17_22-54-09.csv`.
+
+## 2026-12-22 — Dock sem redesenho à toa, monitores arrumados uma vez só
+
+Medição curta, a pedido do Thiago: só o dock e a ilha em demonstração (`--demo dock-lupa`), 55 s, mouse simulado em cima do dock: **0,014% de CPU** e **16 quadros em 75 s**. RAM de 1,4 a 1,8 MB depois de devolver a memória; **não serve de comparação** com o uso normal (barra, busca, bandeja e demais módulos desligados).
+Antes, no uso real: um caso registrado no log de 20/12 deixou o dock preso na borda de outro monitor por ~20 h, desenhando ~45 quadros por segundo (4,55 milhões em 28 h).
+Vitral instalado (versão anterior), ~36 h aberto: 194 MB reservados, ~1.010 identificadores e 41 threads em duas leituras, sem crescer entre elas. Falta repetir a medição de 1 h com a versão nova em uso.

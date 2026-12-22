@@ -58,6 +58,17 @@ const HIDE_GRACE: Duration = Duration::from_millis(600);
 /// Quanto tempo o mouse precisa ficar encostado na borda para o dock escondido aparecer.
 /// Evita o dock subir toda vez que o mouse passa perto da borda.
 const EDGE_DWELL: Duration = Duration::from_millis(170);
+/// Em outro monitor a espera é maior: encostar lá embaixo de passagem não chama o dock.
+const VISIT_DWELL: Duration = Duration::from_millis(350);
+/// Mouse deslizando pela borda (pixels): passou disso, a espera recomeça (não é um pedido).
+const EDGE_TRAVEL: i32 = 40;
+/// Visita a outro monitor com o mouse largado na borda: depois disso o dock volta para casa.
+const VISIT_IDLE: Duration = Duration::from_secs(8);
+/// Novas tentativas de carregar um ícone que falhou (logo depois de ligar o PC o Windows
+/// ainda não responde por alguns apps).
+const ICON_RETRY: [u64; 4] = [2, 6, 20, 60];
+/// O ícone balança quando o app não abre.
+const SHAKE: Duration = Duration::from_millis(480);
 /// Mini dock (tela cheia): ícones pequenininhos no topo da tela.
 const MINI_ICON: f32 = 22.0;
 const MINI_WIN_H: f32 = 96.0;
@@ -110,6 +121,23 @@ fn on_edge(monitor: RECT, cursor: POINT, edge: Edge) -> bool {
         Edge::Left => along_y && cursor.x == monitor.left,
         Edge::Right => along_y && cursor.x == monitor.right - 1,
     }
+}
+
+/// Dois pontos da tela a no máximo `d` pixels um do outro?
+fn near(a: POINT, b: POINT, d: i32) -> bool {
+    (a.x - b.x).abs() <= d && (a.y - b.y).abs() <= d
+}
+
+fn cursor_pos() -> Option<POINT> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok()? };
+    Some(p)
+}
+
+/// Quanto o ícone sai do lugar ao balançar (-1 a 1), `t` segundos depois da falha.
+fn shake_offset(t: f32) -> f32 {
+    let k = t / SHAKE.as_secs_f32();
+    if !(0.0..1.0).contains(&k) { 0.0 } else { (k * std::f32::consts::TAU * 3.0).sin() * (1.0 - k) }
 }
 
 /// Espaço extra (DIPs) ao lado do dock vertical, para o nome do app sob o mouse.
@@ -233,6 +261,11 @@ struct Item {
     windows: Vec<HWND>,
     icon: Option<ID2D1Bitmap1>,
     icon_tried: bool,
+    /// O ícone falhou: quantas vezes, e quando tentar de novo.
+    icon_fails: u8,
+    icon_retry: Option<Instant>,
+    /// O app não abriu: o ícone balança a partir deste instante.
+    shake: Option<Instant>,
     /// Grupo de apps: ícones pequenos dos primeiros apps, desenhados como uma pasta.
     minis: Vec<ID2D1Bitmap1>,
     /// Grupo de apps ainda sem nenhum app dentro.
@@ -264,6 +297,9 @@ impl Item {
             windows: Vec::new(),
             icon: None,
             icon_tried: false,
+            icon_fails: 0,
+            icon_retry: None,
+            shake: None,
             minis: Vec::new(),
             empty_group: false,
             size: Spring::new(icon, 0.16, 0.92).with_epsilon(0.05),
@@ -382,6 +418,21 @@ pub struct Dock {
     edge_reveal: bool,
     /// Mouse encostado na borda desde quando, e em qual monitor.
     edge_since: Option<(Instant, HMONITOR)>,
+    /// Onde o mouse estava quando encostou na borda.
+    edge_from: POINT,
+    /// Mouse largado neste ponto quando a visita acabou: não chama o dock até ele se mexer.
+    parked: Option<POINT>,
+    /// Última posição do mouse conferida e desde quando ele está parado nela.
+    rest: Option<(POINT, Instant)>,
+    /// Próxima conferida de "o mouse saiu mesmo?" (sem o aviso de saída do Windows).
+    check_at: Option<Instant>,
+    /// Quadros seguidos sem descanso (para o log dizer o que não para): início e quantidade.
+    run: Option<(Instant, u32)>,
+    run_logged: bool,
+    /// Os monitores mudaram: o app chama `apply_display` quando eles sossegarem.
+    display_pending: bool,
+    /// Demonstração: o mouse é de mentira.
+    demo_mouse: bool,
     /// Um arquivo está sendo arrastado sobre o dock (ou a borda) agora.
     drag_over: bool,
     /// Faixas de 1 pixel na borda de baixo de cada monitor (aparecem nos que não têm o dock).
@@ -603,6 +654,14 @@ impl Dock {
                 visiting: false,
                 edge_reveal: false,
                 edge_since: None,
+                edge_from: POINT::default(),
+                parked: None,
+                rest: None,
+                check_at: None,
+                run: None,
+                run_logged: false,
+                display_pending: false,
+                demo_mouse: false,
                 drag_over: false,
                 edges: Vec::new(),
                 placing: false,
@@ -725,6 +784,16 @@ impl Dock {
         self.place();
         self.refresh_edges();
         self.update_appbar();
+        self.place();
+        self.dirty = true;
+    }
+
+    /// Os monitores mudaram e já sossegaram: refaz as bordas e o lugar do dock, uma vez.
+    pub fn apply_display(&mut self) {
+        self.display_pending = false;
+        self.parked = None;
+        self.edge_since = None;
+        self.refresh_edges();
         self.place();
         self.dirty = true;
     }
@@ -901,8 +970,13 @@ impl Dock {
         let mon = self.edges.iter().find(|e| e.0 == hwnd)?.1;
         match msg {
             WM_MOUSEMOVE => {
-                if self.edge_since.map(|e| e.1) != Some(mon) {
+                if self.is_parked() {
+                    return Some(LRESULT(0));
+                }
+                let p = cursor_pos().unwrap_or_default();
+                if self.edge_since.map(|e| e.1) != Some(mon) || !near(p, self.edge_from, EDGE_TRAVEL) {
                     self.edge_since = Some((Instant::now(), mon));
+                    self.edge_from = p;
                 }
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 unsafe {
@@ -932,6 +1006,54 @@ impl Dock {
         }
     }
 
+    /// O mouse continua largado onde estava quando a última visita acabou? O Windows manda um
+    /// "o mouse se mexeu" sempre que uma janela aparece embaixo dele, mesmo parado: sem isto o
+    /// dock ia e voltava entre os monitores sozinho.
+    fn is_parked(&mut self) -> bool {
+        let Some(q) = self.parked else { return false };
+        if cursor_pos().is_some_and(|p| near(p, q, 3)) {
+            return true;
+        }
+        self.parked = None;
+        false
+    }
+
+    /// O mouse saiu do dock.
+    fn mouse_left(&mut self) {
+        self.mouse = None;
+        self.left_at = Some(Instant::now());
+        self.dirty = true;
+    }
+
+    /// Confere se o mouse está mesmo no dock: o aviso de saída se perde quando a janela muda de
+    /// lugar ou de recorte embaixo dele, e o dock ficava preso aberto (desenhando) por horas.
+    fn check_mouse(&mut self) {
+        let Some(p) = cursor_pos() else { return };
+        let now = Instant::now();
+        if !self.rest.is_some_and(|(q, _)| near(p, q, 2)) {
+            self.rest = Some((p, now));
+        }
+        self.check_at = None;
+        if self.mouse.is_none() || self.dragging.is_some() || self.pressed.is_some() || self.menu_open || self.drag_over || self.demo_mouse {
+            return;
+        }
+        let over = unsafe { WindowFromPoint(p) } == self.hwnd;
+        if !over && !(self.edge_reveal && self.cursor_on_edge(self.hmon).is_some()) {
+            self.mouse_left();
+            return;
+        }
+        if self.visiting && self.preview.is_none() && self.rest.is_some_and(|(_, t)| now.duration_since(t) >= VISIT_IDLE) {
+            log::info!("dock: mouse parado na borda do outro monitor; voltando para casa");
+            self.parked = Some(p);
+            self.mouse_left();
+            return;
+        }
+        if !self.tracking && over {
+            let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+            self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+        }
+    }
+
     /// O mouse ainda está encostado na borda (de baixo, ou de cima no mini dock) do monitor?
     fn cursor_on_edge(&self, mon: HMONITOR) -> Option<POINT> {
         let m = sys::monitor_info(mon).rcMonitor;
@@ -948,6 +1070,7 @@ impl Dock {
         }
         self.edge_reveal = true;
         self.left_at = None;
+        self.rest = Some((p, Instant::now()));
         self.mouse = Some(self.to_logical((p.x - self.win_rect.left) as f32 / self.scale, (p.y - self.win_rect.top) as f32 / self.scale));
         let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
         self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
@@ -1411,7 +1534,7 @@ impl Dock {
     fn animating(&self) -> bool {
         !self.hide.is_settled()
             || self.items.iter().any(|i| {
-                !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some() || !i.press.is_settled() || i.ripple.is_some()
+                !i.size.is_settled() || !i.appear.is_settled() || i.bounce_until.is_some() || !i.press.is_settled() || i.ripple.is_some() || i.shake.is_some()
             })
             || self.label_since.is_some_and(|(_, t)| t.elapsed() < LABEL_FADE)
     }
@@ -1439,7 +1562,7 @@ impl Dock {
         let mut wake: Option<Instant> = self.windows_dirty;
         // Mouse encostado na borda: depois de um instante, o dock aparece (até em outro monitor).
         if let Some((t, mon)) = self.edge_since {
-            let due = t + EDGE_DWELL;
+            let due = t + if mon == self.hmon { EDGE_DWELL } else { VISIT_DWELL };
             if now >= due {
                 self.edge_since = None;
                 if let Some(p) = self.cursor_on_edge(mon) {
@@ -1457,6 +1580,31 @@ impl Dock {
             // A visita a outro monitor acabou (o dock escondeu): volta para casa.
             if self.visiting && self.hide.target == 1.0 && self.edge_since.is_none() {
                 self.move_to(self.home);
+                // O mouse ficou onde estava: a faixa que volta para lá não chama o dock de novo.
+                self.parked = cursor_pos();
+            }
+        }
+        // Sem o aviso de saída do Windows armado: confere de vez em quando onde o mouse está.
+        if self.mouse.is_some() && !self.tracking && self.dragging.is_none() {
+            let t = *self.check_at.get_or_insert(now + Duration::from_millis(250));
+            if now >= t {
+                self.check_mouse();
+            }
+            if let Some(t) = self.check_at.or((self.mouse.is_some() && !self.tracking).then(|| now + Duration::from_millis(250))) {
+                self.check_at = Some(t);
+                wake = Some(wake.map_or(t, |w| w.min(t)));
+            }
+        }
+        // Ícones que falharam: tenta de novo na hora marcada.
+        for it in &mut self.items {
+            if let Some(t) = it.icon_retry {
+                if now >= t {
+                    it.icon_retry = None;
+                    it.icon_tried = false;
+                    self.dirty = true;
+                } else {
+                    wake = Some(wake.map_or(t, |w| w.min(t)));
+                }
             }
         }
         // Miniaturas: fecham pouco depois de o mouse sair do dock e delas.
@@ -1496,8 +1644,10 @@ impl Dock {
         }
         self.update_targets();
         if self.dirty || self.animating() {
+            self.note_run(now);
             return Some(now);
         }
+        self.run = None;
         if let Some(t) = self.left_at {
             let t = t + HIDE_GRACE;
             wake = Some(wake.map_or(t, |w| w.min(t)));
@@ -1510,6 +1660,28 @@ impl Dock {
             wake = Some(wake.map_or(t, |w| w.min(t)));
         }
         wake
+    }
+
+    /// Desenhando sem parar por 30 s: anota no log (uma vez) o que não sossega.
+    fn note_run(&mut self, now: Instant) {
+        let (t, n) = self.run.get_or_insert((now, 0));
+        *n += 1;
+        if self.run_logged || now.duration_since(*t) < Duration::from_secs(30) {
+            return;
+        }
+        let n = *n;
+        self.run_logged = true;
+        log::warn!(
+            "dock: desenhando sem parar há 30 s ({n} quadros): redesenho pedido {}, escondendo {}, ícones em movimento {}, mouse no dock {}, visitando {}, miniaturas {}, realce {}, cor da música {}",
+            self.dirty,
+            !self.hide.is_settled(),
+            self.items.iter().filter(|i| !i.size.is_settled() || !i.appear.is_settled() || !i.press.is_settled() || i.bounce_until.is_some() || i.ripple.is_some()).count(),
+            self.mouse.is_some(),
+            self.visiting,
+            self.preview.is_some(),
+            crate::hoverfx::busy(),
+            crate::musictint::busy()
+        );
     }
 
     // ---------- desenho ----------
@@ -1593,6 +1765,9 @@ impl Dock {
             it.press.target = if held == Some(idx) { 0.86 } else { 1.0 };
             if it.ripple.is_some_and(|t| t.elapsed() > RIPPLE) {
                 it.ripple = None;
+            }
+            if it.shake.is_some_and(|t| reduced_motion || t.elapsed() > SHAKE) {
+                it.shake = None;
             }
             if reduced_motion {
                 it.size.snap(it.size.target);
@@ -1860,7 +2035,13 @@ impl Dock {
                         .or_else(|| pack.and_then(|p| apps::load_custom_icon(env.gpu, &p, px)))
                         .or_else(|| apps::load_icon(env.gpu, &it.app, px))
                 });
-                if it.icon.is_none() {
+                if it.icon.is_some() || !it.minis.is_empty() || it.empty_group {
+                    it.icon_fails = 0;
+                } else if let Some(s) = ICON_RETRY.get(it.icon_fails as usize) {
+                    log::info!("dock: sem ícone para {}; tento de novo em {s} s", it.app.name);
+                    it.icon_fails += 1;
+                    it.icon_retry = Some(now + Duration::from_secs(*s));
+                } else {
                     log::info!("dock: sem ícone para {}", it.app.name);
                 }
             }
@@ -1944,6 +2125,9 @@ impl Dock {
                     }
                 }
                 let mut x = *cx;
+                if let Some(t) = it.shake {
+                    x += shake_offset(now.duration_since(t).as_secs_f32()) * size * 0.13;
+                }
                 let dragged = self.dragging == Some(i);
                 if dragged {
                     if let Some((mx, my)) = self.mouse {
@@ -2238,6 +2422,7 @@ impl Dock {
 
     /// Alguma janela (maximizada ou não) encosta no dock? (para o modo inteligente)
     pub fn check_overlap(&mut self) {
+        self.check_mouse();
         if self.autohide != AutoHide::Smart {
             return;
         }
@@ -2340,6 +2525,17 @@ impl Dock {
         self.dirty = true;
     }
 
+    /// O Windows não abriu o app: o ícone para de pular e balança.
+    pub fn launch_failed(&mut self, target: &str) {
+        if let Some(it) = self.items.iter_mut().find(|i| i.app.launch == target) {
+            it.bounce_until = None;
+            it.ripple = None;
+            it.launched = None;
+            it.shake = Some(Instant::now());
+            self.dirty = true;
+        }
+    }
+
     fn click(&mut self, i: usize) {
         let Some(it) = self.items.get(i) else { return };
         if is_sep(it) {
@@ -2422,6 +2618,14 @@ impl Dock {
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
+                if self.mouse.is_none() && self.dragging.is_none() && self.is_parked() {
+                    return (Some(LRESULT(0)), Request::None);
+                }
+                // Aviso repetido com o mouse parado (o Windows manda um a cada troca de recorte da
+                // janela): redesenhar aqui faria o dock desenhar sem parar.
+                if self.mouse == Some(pt()) && self.tracking && self.dragging.is_none() && self.left_at.is_none() {
+                    return (Some(LRESULT(0)), Request::None);
+                }
                 if self.hide.value > 0.98 && self.mouse.is_none() && self.dragging.is_none() {
                     // Escondido: só aparece se o mouse ficar encostado na borda um instante.
                     if self.edge_since.map(|e| e.1) != Some(self.hmon) {
@@ -2476,6 +2680,10 @@ impl Dock {
                     self.edge_since = None;
                 }
                 if self.dragging.is_none() {
+                    // Ainda encostado na borda (o dock acabou de aparecer embaixo dele): não saiu.
+                    if self.mouse.is_some() && self.edge_reveal && self.cursor_on_edge(self.hmon).is_some() {
+                        return (Some(LRESULT(0)), Request::None);
+                    }
                     self.mouse = None;
                     self.left_at = Some(Instant::now());
                 }
@@ -2650,10 +2858,12 @@ impl Dock {
                 Some(LRESULT(0))
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                // Trocar de monitor manda vários avisos seguidos: o app chama `apply_display` uma vez só.
                 if msg == WM_DISPLAYCHANGE {
-                    self.refresh_edges();
+                    self.display_pending = true;
+                } else if !self.display_pending {
+                    self.place();
                 }
-                self.place();
                 Some(LRESULT(0))
             }
             WM_DPICHANGED if self.placing => Some(LRESULT(0)),
@@ -2678,6 +2888,7 @@ impl Dock {
         let y = self.body_bottom() - self.body_h() * 0.5;
         self.mouse = Some((left + total * frac, y));
         self.tracking = true;
+        self.demo_mouse = true;
         self.dirty = true;
     }
 
@@ -3303,6 +3514,24 @@ unsafe fn cursor_inside(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balanco_comeca_e_termina_parado() {
+        assert_eq!(shake_offset(0.0), 0.0);
+        assert_eq!(shake_offset(SHAKE.as_secs_f32()), 0.0);
+        assert_eq!(shake_offset(9.0), 0.0);
+        for i in 0..100 {
+            assert!(shake_offset(i as f32 * 0.005).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn mouse_parado_tem_folga_pequena() {
+        let p = |x, y| POINT { x, y };
+        assert!(near(p(-500, 1512), p(-502, 1512), 3));
+        assert!(!near(p(-500, 1512), p(-504, 1512), 3));
+        assert!(!near(p(-500, 1512), p(-500, 1508), 3));
+    }
 
     #[test]
     fn wave_is_smooth_and_bounded() {

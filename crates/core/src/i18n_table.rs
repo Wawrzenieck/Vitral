@@ -1466,4 +1466,12 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Fixar no dock do Vitral", "Pin to the Vitral dock", "Fijar en el dock de Vitral", "固定到 Vitral 程序坞"),
     ("Botão direito do Explorer", "Explorer right-click", "Clic derecho del Explorador", "资源管理器右键菜单"),
     ("Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock.", "Adds any program, even portable ones, to Vitral apps or the dock.", "Añade cualquier programa, incluso portátil, a las apps de Vitral o al dock.", "把任何程序（包括便携版）加入 Vitral 应用或程序坞。"),
+    ("Escolha sua cidade", "Choose your city", "Elige tu ciudad", "选择你的城市"),
+    ("Para ver o clima na barra, diga onde você está.", "To see the weather in the bar, say where you are.", "Para ver el clima en la barra, indica dónde estás.", "想在顶栏看到天气，请告诉我你在哪里。"),
+    ("Não abriu: {}", "Didn't open: {}", "No se abrió: {}", "未能打开：{}"),
+    ("O arquivo não existe mais ou mudou de lugar.", "The file no longer exists or was moved.", "El archivo ya no existe o cambió de lugar.", "文件已不存在或已被移动。"),
+    ("O Windows negou o acesso ou o pedido foi cancelado.", "Windows denied access or the request was canceled.", "Windows denegó el acceso o se canceló la solicitud.", "Windows 拒绝了访问，或请求已取消。"),
+    ("Nenhum programa sabe abrir este arquivo.", "No program can open this file.", "Ningún programa puede abrir este archivo.", "没有程序可以打开此文件。"),
+    ("O Windows está sem memória livre.", "Windows is out of free memory.", "Windows no tiene memoria libre.", "Windows 可用内存不足。"),
+    ("O Windows não conseguiu abrir.", "Windows couldn't open it.", "Windows no pudo abrirlo.", "Windows 无法打开。"),
 ];

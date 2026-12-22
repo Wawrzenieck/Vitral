@@ -974,9 +974,11 @@ impl Launcher {
         let px = (GICON * s) as u32;
         let mut pending = false;
         let mut loaded = 0;
+        let t0 = Instant::now();
         for (_, _, id, ..) in &cells {
             if !self.icons.contains_key(id) {
-                if loaded < 10 {
+                // E no máximo uns 24 ms por quadro: ícone lento não trava a interface.
+                if loaded < 10 && t0.elapsed() < Duration::from_millis(24) {
                     let bmp = apps::load_icon(gpu, &AppRef { launch: id.clone(), name: String::new(), exe: None, aumid: None }, px);
                     self.icons.insert(id.clone(), bmp);
                     loaded += 1;

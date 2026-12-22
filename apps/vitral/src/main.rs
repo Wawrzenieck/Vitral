@@ -202,7 +202,10 @@ fn main() {
 
     // Uma ilha só por usuário.
     let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\VitralIsland")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let open_already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if opts.demo.is_some() && opts.quit_after.is_some() {
+        options::set_side_demo();
+    } else if open_already {
         // Reinício automático: a ilha antiga está terminando; espera ela soltar a trava.
         let took = opts.restart > 0
             && _mutex.as_ref().is_ok_and(|m| {

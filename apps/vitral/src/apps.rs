@@ -236,11 +236,28 @@ pub fn is_app_window(h: HWND, own_pid: u32) -> bool {
 
 /// Dados de uma janela (sem checar se aparece no dock).
 pub fn describe(h: HWND) -> Win {
+    let h = hung_window(h).unwrap_or(h);
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     // ID do app: o da janela; senão o do pacote do processo (apps da loja e MSIX).
     let aumid = window_aumid(h).or_else(|| process_aumid(pid));
     Win { title: window_title(h), exe: process_exe(pid), aumid }
+}
+
+/// Programa travado: o Windows põe no lugar da janela uma cópia dele ("Nome (Não está
+/// respondendo)", classe "Ghost"), que não diz de quem é. Devolve a janela de verdade.
+fn hung_window(h: HWND) -> Option<HWND> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    if class_name(h) != "Ghost" {
+        return None;
+    }
+    unsafe {
+        let user32 = GetModuleHandleW(windows_core::w!("user32.dll")).ok()?;
+        let f = GetProcAddress(user32, windows_core::s!("HungWindowFromGhostWindow"))?;
+        let f: unsafe extern "system" fn(HWND) -> HWND = std::mem::transmute(f);
+        let real = f(h);
+        (!real.is_invalid()).then_some(real)
+    }
 }
 
 /// Programas do Windows cujo ID não diz o executável.
@@ -847,6 +864,42 @@ pub fn shell_async(verb: &'static str, file: String, params: String, on_done: im
     });
 }
 
+/// Um app não abriu (`take_failures` diz qual e por quê).
+pub const WM_APP_LAUNCH_FAILED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 70;
+static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static FAILURES: std::sync::Mutex<Vec<(String, String, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Janela que recebe `WM_APP_LAUNCH_FAILED`.
+pub fn set_notify(h: HWND) {
+    NOTIFY.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn report_failure(target: String, code: isize) {
+    // O nome sai daqui, fora da thread da interface (pode ler atalho ou perguntar ao Windows).
+    let name = AppRef::from_launch(&target).name;
+    FAILURES.lock().unwrap().push((target, name, code));
+    let h = HWND(NOTIFY.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_APP_LAUNCH_FAILED, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// (o que foi pedido, nome curto, código do Windows)
+pub fn take_failures() -> Vec<(String, String, isize)> {
+    std::mem::take(&mut *FAILURES.lock().unwrap())
+}
+
+/// Por que não abriu, em palavras (códigos do ShellExecute).
+pub fn failure_reason(code: isize) -> &'static str {
+    match code {
+        2 | 3 | 15..=17 => "O arquivo não existe mais ou mudou de lugar.",
+        5 => "O Windows negou o acesso ou o pedido foi cancelado.",
+        27 | 31 => "Nenhum programa sabe abrir este arquivo.",
+        0 | 8 => "O Windows está sem memória livre.",
+        _ => "O Windows não conseguiu abrir.",
+    }
+}
+
 /// Abre o app (atalho, executável ou app da loja).
 pub fn launch(target: &str) {
     if target.is_empty() {
@@ -865,6 +918,7 @@ pub fn launch(target: &str) {
     shell_async("open", file.to_string(), args.to_string(), move |r| {
         if r <= 32 {
             log::warn!("dock: o Windows não abriu {t} (código {r})");
+            report_failure(t, r);
         }
     });
 }

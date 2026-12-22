@@ -722,6 +722,19 @@ pub fn draw_weather(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover:
         Some(s) => (s.weather.clone().map(|w| (w, s.place.clone())), s.weather_err.clone()),
         None => (None, None),
     };
+    let need_city = data.is_none() && prod.is_some_and(|p| p.shared.lock().unwrap().need_city);
+    if need_city {
+        c.white(0.7);
+        text::draw(c.d2d, &c.fonts.body, c.brush, "Para ver o clima na barra, diga onde você está.", sr(c, rect(pad, y, pw - pad * 2.0, 24.0)));
+        y += 32.0;
+        let r = rect(pad, y, pw - pad * 2.0, 34.0);
+        c.accent(if hover == Some(PHit::WeatherSetup) { 0.95 } else { 0.8 });
+        c.fill_round(sr(c, r), c.s(9.0));
+        c.on_accent(1.0);
+        text::draw(c.d2d, &c.fonts.button, c.brush, "Escolha sua cidade", sr(c, r));
+        hits.push((PHit::WeatherSetup, r));
+        return y + 34.0 + pad;
+    }
     let Some((w, place)) = data else {
         let msg = err.map(|e| format!("Clima: {e}")).unwrap_or_else(|| "Clima: buscando…".into());
         let r = rect(pad, y, pw - pad * 2.0, 40.0);

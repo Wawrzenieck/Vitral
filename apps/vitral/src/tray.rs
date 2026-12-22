@@ -650,6 +650,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// maximizadas ficavam por baixo da barra). Então a bandeja sai da frente por um instante
 /// e a mensagem vai direto para o Explorer.
 pub fn appbar_msg(msg: u32, abd: &mut windows::Win32::UI::Shell::APPBARDATA) -> usize {
+    if crate::options::side_demo() {
+        return 0;
+    }
     use windows::Win32::UI::Shell::SHAppBarMessage;
     unsafe {
         let tray = TRAY.as_ref();

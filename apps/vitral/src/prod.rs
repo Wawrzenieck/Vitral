@@ -32,6 +32,8 @@ pub struct Shared {
     /// Nome do lugar do clima ("Curitiba, Paraná" ou "Sua localização").
     pub place: String,
     pub weather_err: Option<String>,
+    /// Sem cidade escolhida e sem localização do Windows: a barra convida a escolher.
+    pub need_city: bool,
     /// Coordenadas achadas pela thread (o app grava na configuração).
     pub found: Option<(f64, f64, String)>,
     pub agenda: Calendar,
@@ -40,6 +42,8 @@ pub struct Shared {
     /// Eventos do calendário do Windows (minutos locais); vazio fora do pacote MSIX.
     pub system: Vec<Occurrence>,
 }
+
+const NEED_CITY: &str = "defina sua cidade";
 
 pub struct Prod {
     pub store: Store,
@@ -143,7 +147,9 @@ impl Prod {
             let _ = settings.save();
         }
         let now = Instant::now();
-        if settings.get_bool("clima", true) && self.weather_at.is_none_or(|t| now.duration_since(t) >= REFRESH) {
+        // Sem cidade não há o que buscar: espera a pessoa escolher (antes tentava a cada 30 min).
+        let waiting = self.shared.lock().unwrap().need_city && settings.get("clima_cidade").unwrap_or("").trim().is_empty();
+        if !waiting && settings.get_bool("clima", true) && self.weather_at.is_none_or(|t| now.duration_since(t) >= REFRESH) {
             self.refresh_weather(settings);
         }
         if self.agenda_at.is_none_or(|t| now.duration_since(t) >= REFRESH) {
@@ -187,7 +193,7 @@ impl Prod {
                         found = Some((lat, lon, place.clone()));
                     }
                 }
-                let (lat, lon) = coords.ok_or_else(|| "defina sua cidade".to_string())?;
+                let (lat, lon) = coords.ok_or_else(|| NEED_CITY.to_string())?;
                 let (st, body) = http::get(weather::HOST, &weather::forecast_path(lat, lon), UA).map_err(|_| "sem internet".to_string())?;
                 if st != 200 {
                     return Err(format!("serviço do clima respondeu {st}"));
@@ -203,12 +209,14 @@ impl Prod {
                         s.weather = Some(w);
                         s.place = p;
                         s.weather_err = None;
+                        s.need_city = false;
                         if f.is_some() {
                             s.found = f;
                         }
                     }
                     Err(e) => {
                         log::info!("clima: {e}");
+                        s.need_city = e == NEED_CITY;
                         s.weather_err = Some(e);
                     }
                 }
@@ -285,7 +293,13 @@ impl Prod {
                     log::info!("calendário do Windows: {} eventos", v.len());
                     shared.lock().unwrap().system = v;
                 }
-                None => log::info!("calendário do Windows: indisponível (fora do pacote MSIX, sem permissão ou serviço de agenda desligado)"),
+                None => {
+                    // Uma vez basta: a resposta não muda enquanto o Vitral está aberto.
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, SeqCst) {
+                        log::info!("calendário do Windows: indisponível (fora do pacote MSIX, sem permissão ou serviço de agenda desligado)");
+                    }
+                }
             }
             busy.store(false, SeqCst);
             unsafe {
@@ -299,10 +313,20 @@ impl Prod {
         self.weather_at = None;
         self.agenda_at = None;
         self.geo_tried = false;
+        self.shared.lock().unwrap().need_city = false;
         if settings.get_bool("clima", true) {
             self.refresh_weather(settings);
         }
         self.refresh_agenda(settings);
+    }
+
+    /// Demonstração: como se ninguém tivesse escolhido a cidade.
+    pub fn demo_need_city(&mut self) {
+        self.weather_at = Some(Instant::now());
+        self.busy_weather.store(true, SeqCst);
+        let mut s = self.shared.lock().unwrap();
+        s.weather = None;
+        s.need_city = true;
     }
 
     /// Dados de exemplo para as demonstrações (não grava nada).

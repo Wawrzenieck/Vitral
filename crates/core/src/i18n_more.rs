@@ -1445,4 +1445,12 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Fixar no dock do Vitral", "Épingler au dock Vitral", "Fissa nel dock di Vitral", "Закрепить в доке Vitral", "Vitral の Dock にピン留め"),
     ("Botão direito do Explorer", "Clic droit de l'Explorateur", "Clic destro di Esplora file", "Правый клик в Проводнике", "エクスプローラーの右クリック"),
     ("Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock.", "Ajoute n'importe quel programme, même portable, aux apps Vitral ou au dock.", "Aggiunge qualsiasi programma, anche portatile, alle app di Vitral o al dock.", "Добавляет любую программу, даже портативную, в приложения Vitral или в док.", "ポータブル版も含め、どのプログラムでも Vitral のアプリや Dock に追加できます。"),
+    ("Escolha sua cidade", "Choisissez votre ville", "Scegli la tua città", "Выберите свой город", "都市を選択"),
+    ("Para ver o clima na barra, diga onde você está.", "Pour voir la météo dans la barre, indiquez où vous êtes.", "Per vedere il meteo nella barra, indica dove ti trovi.", "Чтобы видеть погоду на панели, укажите, где вы находитесь.", "バーに天気を表示するには、場所を指定してください。"),
+    ("Não abriu: {}", "Pas ouvert : {}", "Non aperto: {}", "Не открылось: {}", "開けませんでした：{}"),
+    ("O arquivo não existe mais ou mudou de lugar.", "Le fichier n'existe plus ou a été déplacé.", "Il file non esiste più o è stato spostato.", "Файл больше не существует или перемещён.", "ファイルが存在しないか、移動されました。"),
+    ("O Windows negou o acesso ou o pedido foi cancelado.", "Windows a refusé l'accès ou la demande a été annulée.", "Windows ha negato l'accesso o la richiesta è stata annullata.", "Windows отказал в доступе, или запрос отменён.", "Windows がアクセスを拒否したか、要求が取り消されました。"),
+    ("Nenhum programa sabe abrir este arquivo.", "Aucun programme ne peut ouvrir ce fichier.", "Nessun programma può aprire questo file.", "Нет программы для открытия этого файла.", "このファイルを開けるプログラムがありません。"),
+    ("O Windows está sem memória livre.", "Windows n'a plus de mémoire libre.", "Windows non ha memoria libera.", "В Windows не хватает свободной памяти.", "Windows の空きメモリが不足しています。"),
+    ("O Windows não conseguiu abrir.", "Windows n'a pas pu l'ouvrir.", "Windows non è riuscito ad aprirlo.", "Windows не удалось открыть.", "Windows で開けませんでした。"),
 ];

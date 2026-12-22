@@ -396,6 +396,8 @@ pub struct TopBar {
     notify: HWND,
     pub frames: u64,
     weather_on: bool,
+    /// Sem cidade: mostra o convite no lugar da temperatura.
+    weather_invite: bool,
     /// Indicador dos servidores de desenvolvimento (localhost). Desligado por padrão.
     dev_on: bool,
     /// Informações (IAs, foco, clima, CPU) do lado esquerdo da barra.
@@ -539,6 +541,7 @@ impl TopBar {
             notify,
             frames: 0,
             weather_on: settings.get_bool("clima", true),
+            weather_invite: false,
             dev_on: settings.get_bool("barra_servidores", false),
             info_left: settings.get_bool("barra_info_esquerda", true),
             floating,
@@ -1201,6 +1204,10 @@ impl TopBar {
         } else {
             None
         };
+        // Clima ligado e sem cidade: um convite no lugar da temperatura.
+        let invite = self.weather_on && weather.is_none() && prod.is_some_and(|p| p.shared.lock().unwrap().need_city);
+        self.weather_invite = invite;
+        let invite_w = if invite { (measure(&self.win.fonts.body, &vitral_core::i18n::tr("Clima")) + 38.0).ceil() } else { 0.0 };
         let pomo = prod.and_then(|p| p.pomo.left(now).map(|l| (l, p.pomo.phase, p.pomo.is_running())));
 
         let dev_n = if self.dev_on { self.dev.lock().unwrap().len() } else { 0 };
@@ -1247,6 +1254,7 @@ impl TopBar {
         }
         let info_w = |it: &Info| -> f32 {
             match it {
+                Info::Weather if invite => invite_w,
                 Info::Weather => 58.0,
                 Info::Focus => if pomo.is_some() { 80.0 } else { 30.0 },
                 Info::Dev => 52.0,
@@ -1296,6 +1304,10 @@ impl TopBar {
                             prodpanel::draw_sky(c, r.left + 14.0, cy, 17.0, vitral_productivity::weather::sky(code), day);
                             c.white(0.92);
                             text::draw(c.d2d, &c.fonts.body, c.brush, &format!("{temp:.0}°"), sr(c, rect(r.left + 27.0, 0.0, r.right - r.left - 27.0, bh)));
+                        } else if invite {
+                            prodpanel::draw_sky(c, r.left + 15.0, cy, 17.0, vitral_productivity::weather::sky(2), true);
+                            c.white(0.8);
+                            text::draw(c.d2d, &c.fonts.body, c.brush, "Clima", sr(c, rect(r.left + 29.0, 0.0, r.right - r.left - 29.0, bh)));
                         }
                     }
                     Info::Focus => match pomo {
@@ -1524,7 +1536,7 @@ impl TopBar {
             hits.push((Hit::Clock, r));
             // Clima colado na data e hora (mesma cápsula).
             let mut wx = right - cw - 2.0;
-            if weather.is_some() {
+            if weather.is_some() || invite {
                 let ww = info_w(&Info::Weather);
                 let r = rect(wx - ww, 3.0, ww, bh - 6.0);
                 draw_info(c, Info::Weather, r);
@@ -2185,6 +2197,13 @@ impl TopBar {
         Hit::Weather => {
             if let Some(g) = gpu {
                 let _ = self.open_panel(g, PanelKind::Weather, r);
+                // Veio do convite: já abre com o campo da cidade pronto para digitar.
+                if self.weather_invite {
+                    if let Some(p) = &mut self.panel {
+                        p.setup = true;
+                        p.focus_edit = Some(prodpanel::F_CITY);
+                    }
+                }
             }
         }
         Hit::Focus => {
@@ -2246,6 +2265,7 @@ impl TopBar {
                     Hit::Volume => Some("Volume".into()),
                     Hit::Battery => Some("Bateria".into()),
                     Hit::Lang => self.lang.as_ref().map(|(l, _)| crate::text::trf("Teclado: {}", l)),
+                    Hit::Weather if self.weather_invite => Some("Escolha sua cidade".into()),
                     Hit::Weather => Some("Clima".into()),
                     Hit::Focus => Some("Foco e produtividade".into()),
                     Hit::Dev => Some("Servidores de desenvolvimento".into()),

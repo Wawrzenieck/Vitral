@@ -146,6 +146,9 @@ fn tweak_label(settings: &Settings, key: &str, steps: &[f32], labels: &[&'static
 const TIMER_DESK_RESTORE: usize = 51;
 /// Arquivo novo na área de trabalho: espera o Explorer pôr o ícone antes de mover.
 const TIMER_DESK_NEW: usize = 52;
+/// Monitores mudando: espera os avisos do Windows sossegarem para arrumar tudo uma vez só.
+const TIMER_DISPLAY: usize = 65;
+const DISPLAY_SETTLE_MS: u32 = 350;
 /// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
 const CAPTURE_MIN_GAP: Duration = Duration::from_millis(250);
 const TIMER_GAME_OVERLAY: usize = 12;
@@ -369,6 +372,8 @@ pub struct App {
     capture_burst: Instant,
     /// Última vez que um monitor saiu ou voltou.
     desk_display_change: Option<Instant>,
+    /// Primeiro aviso da troca de monitores em andamento.
+    display_since: Option<Instant>,
     /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
@@ -665,6 +670,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             capture_deferred: false,
             capture_burst: Instant::now(),
             desk_display_change: None,
+            display_since: None,
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -820,6 +826,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         APP.store(Box::into_raw(app), Ordering::Relaxed);
         let app = self::app().unwrap();
 
+        crate::apps::set_notify(hwnd);
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
         app.island.open_on_click_only = app.settings.get("abrir_com") == Some("clique");
         // Notch (colada no topo) é o padrão; a ilha flutuante é a opção.
@@ -960,7 +967,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", true);
         if want_hidden {
             app.set_taskbar_hidden(true);
-        } else if vitral_shell::taskbar::saved().is_some() {
+        } else if !crate::options::side_demo() && vitral_shell::taskbar::saved().is_some() {
             log::info!("a barra tinha ficado escondida de uma vez anterior; devolvendo");
             vitral_shell::taskbar::restore();
         }
@@ -1061,6 +1068,7 @@ fn main_loop() -> i32 {
                     }
                     watchdog::busy(watchdog::Ui::DrawPanels);
                     if app.launcher.as_ref().is_some_and(|l| l.dirty) {
+                        watchdog::busy(watchdog::Ui::Launcher);
                         let t0 = Instant::now();
                         app.launcher_frame();
                         crate::health::note("Busca", t0.elapsed());
@@ -3691,6 +3699,30 @@ impl App {
         if corner && self.topbar.is_some() { (crate::topbar::BAR_H * self.scale).round() as i32 } else { 0 }
     }
 
+    /// Os monitores mudaram e já sossegaram: põe tudo no lugar, uma vez.
+    fn display_settled(&mut self) {
+        watchdog::busy(watchdog::Ui::Display);
+        let t0 = Instant::now();
+        if let Some(d) = &self.desktop {
+            d.rebuild();
+        }
+        if !sys::monitors().contains(&self.hmon) {
+            self.hmon = sys::primary_monitor();
+        }
+        self.reposition();
+        if let Some(d) = &mut self.dock {
+            d.apply_display();
+        }
+        self.capture = None;
+        self.update_capture();
+        if let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) {
+            b.place(&g.gpu);
+        }
+        self.flow_display_changed();
+        self.night.reapply(&self.settings);
+        log::info!("monitores: tudo no lugar em {} ms", t0.elapsed().as_millis());
+    }
+
     fn reposition(&mut self) {
         self.island.below_bar = self.island_below() > 0;
         let r = place_on(self.hmon, self.scale, self.island.pos, self.island_below());
@@ -5005,6 +5037,16 @@ impl App {
                 }
                 self.toggle_launcher(crate::launcher::Mode::Apps);
             }
+            // Sem cidade: o convite do clima na barra e no painel.
+            "barra-cidade" | "barra-cidade-painel" => {
+                if let Some(p) = &mut self.prod {
+                    p.demo_need_city();
+                }
+                if let (Some(b), Some(g), true) = (&mut self.topbar, &self.gfx, what == "barra-cidade-painel") {
+                    b.demo_panel(&g.gpu, topbar::PanelKind::Weather, 0);
+                }
+            }
+            "dock-falha" => crate::apps::launch("C:\\Vitral-teste\\nao-existe.exe"),
             "dock-lupa" => {
                 if let Some(d) = &mut self.dock {
                     d.demo_hover(0.42);
@@ -7236,20 +7278,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // e devolve o arranjo guardado para esta combinação de monitores.
                 a.desk_display_change = Some(Instant::now());
                 let _ = SetTimer(Some(hwnd), TIMER_DESK_RESTORE, 4000, None);
-                if let Some(d) = &a.desktop {
-                    d.rebuild();
-                }
+                // Chegam vários avisos seguidos (um por monitor e por mudança de tamanho). Cada um
+                // recomeça a espera, mas nunca por mais de 2 s.
                 if !sys::monitors().contains(&a.hmon) {
                     a.hmon = sys::primary_monitor();
                 }
-                a.reposition();
-                a.capture = None;
-                a.update_capture();
-                if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
-                    b.place(&g.gpu);
+                let first = *a.display_since.get_or_insert_with(Instant::now);
+                if first.elapsed() < Duration::from_secs(2) {
+                    let _ = SetTimer(Some(hwnd), TIMER_DISPLAY, DISPLAY_SETTLE_MS, None);
                 }
-                a.flow_display_changed();
-                a.night.reapply(&a.settings);
                 LRESULT(0)
             }
             WM_TIMECHANGE => {
@@ -7341,6 +7378,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         watchdog::busy(watchdog::Ui::Timers);
                         a.check_locks(false);
+                        watchdog::busy(watchdog::Ui::Agenda);
                         a.check_event();
                         if a.agents.prune(Instant::now()) {
                             a.agents_changed();
@@ -7350,6 +7388,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if a.media.as_mut().is_some_and(|m| m.check()) {
                             a.on_media();
                         }
+                        watchdog::busy(watchdog::Ui::Taskbar);
                         if a.pending_taskbar_hide && !vitral_shell::handoff::guard_running() {
                             a.pending_taskbar_hide = false;
                             std::thread::spawn(vitral_shell::taskbar::restore);
@@ -7364,9 +7403,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 // (Travado, esperar por ele travaria o Vitral junto: fica para o próximo giro.)
                                 watchdog::busy(watchdog::Ui::Taskbar);
                                 vitral_shell::taskbar::rehide_windows();
+                                // Esta conversa com o Explorer pode levar segundos: fora da interface.
                                 static AUTOHIDE_TICK: AtomicU32 = AtomicU32::new(0);
-                                if AUTOHIDE_TICK.fetch_add(1, Ordering::Relaxed) % 5 == 0 && vitral_shell::taskbar::ensure_autohide() {
-                                    log::info!("barra do Windows tinha saído do ocultar automaticamente (reservava espaço na tela): ligado de novo");
+                                static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if AUTOHIDE_TICK.fetch_add(1, Ordering::Relaxed) % 5 == 0 && !ASKING.swap(true, Ordering::AcqRel) {
+                                    std::thread::spawn(|| {
+                                        if vitral_shell::taskbar::ensure_autohide() {
+                                            log::info!("barra do Windows tinha saído do ocultar automaticamente (reservava espaço na tela): ligado de novo");
+                                        }
+                                        ASKING.store(false, Ordering::Release);
+                                    });
                                 }
                                 a.ensure_guard();
                             }
@@ -7554,6 +7600,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 log::info!("área de trabalho: {n} ícone(s) de volta ao arranjo destes monitores");
                             }
                         }
+                    }
+                    TIMER_DISPLAY => {
+                        let _ = KillTimer(Some(hwnd), TIMER_DISPLAY);
+                        a.display_since = None;
+                        a.display_settled();
                     }
                     TIMER_CAPTURE_LATER => {
                         let _ = KillTimer(Some(hwnd), TIMER_CAPTURE_LATER);
@@ -7861,6 +7912,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             m if m == crate::launcher::WM_APP_SEARCH_DATA => {
                 if let (Some(l), Some(d)) = (&mut a.launcher, &a.search) {
                     l.rebuild_keep(d);
+                }
+                LRESULT(0)
+            }
+            m if m == crate::apps::WM_APP_LAUNCH_FAILED => {
+                for (target, name, code) in crate::apps::take_failures() {
+                    if let Some(d) = &mut a.dock {
+                        d.launch_failed(&target);
+                    }
+                    a.cmd_popup(crate::text::trf("Não abriu: {}", &name), vitral_core::i18n::tr(crate::apps::failure_reason(code)).into_owned());
                 }
                 LRESULT(0)
             }
