@@ -235,6 +235,7 @@ impl Tray {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(tray, Some(&mut pid)) };
         let mut added = 0;
+        let mut recovered = false;
         unsafe {
             let Ok(proc) = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
                 return 0;
@@ -279,7 +280,16 @@ impl Tray {
                             Some("do Explorer")
                         } else if self.removed.contains(&(owner, id)) {
                             Some("o programa tirou")
-                        } else if self.icons.iter().any(|ic| ic.owner == owner && ic.id == id) {
+                        } else if let Some(ic) = self.icons.iter_mut().find(|ic| ic.owner == owner && ic.id == id) {
+                            // Já temos, mas sem imagem (a cópia falhou antes): não pode ficar invisível.
+                            if ic.icon.is_invalid() && !hicon.is_invalid() {
+                                ic.icon = copy_or_exe_icon(hicon, owner);
+                                if !ic.icon.is_invalid() {
+                                    ic.bmp_dirty = true;
+                                    recovered = true;
+                                    log::info!("bandeja: imagem recuperada: {}", owner_exe(owner));
+                                }
+                            }
                             Some("já temos")
                         } else {
                             None
@@ -295,7 +305,7 @@ impl Tray {
                                 tip = read_wstr(&t, 0, 128);
                             }
                         }
-                        let icon = if hicon.is_invalid() { HICON::default() } else { CopyIcon(hicon).unwrap_or_default() };
+                        let icon = if hicon.is_invalid() { HICON::default() } else { copy_or_exe_icon(hicon, owner) };
                         log::info!("bandeja: ícone que já estava no Explorer: {}", crate::apps::process_exe({
                             let mut p = 0u32;
                             GetWindowThreadProcessId(owner, Some(&mut p));
@@ -321,7 +331,7 @@ impl Tray {
             }
             let _ = CloseHandle(proc);
         }
-        if added > 0 {
+        if added > 0 || recovered {
             self.changed();
         }
         added
@@ -470,13 +480,20 @@ impl Tray {
                 if flags & NIF_ICON != 0 {
                     let h = HICON(handle32(read_u32(n, 20)) as *mut _);
                     let same = !h.is_invalid() && !ic.icon.is_invalid() && icon_hash(h).is_some_and(|x| Some(x) == icon_hash(ic.icon));
-                    if !same {
+                    let copy = if h.is_invalid() { Some(HICON::default()) } else if same { None } else { unsafe { CopyIcon(h).ok() } };
+                    // Imagem que o programa já apagou: fica a anterior, ou a do próprio programa.
+                    let new = match copy {
+                        Some(c) => Some(c),
+                        None if ic.icon.is_invalid() => Some(exe_icon(owner)),
+                        None => None,
+                    };
+                    if let Some(new) = new {
                         unsafe {
                             if !ic.icon.is_invalid() {
                                 let _ = DestroyIcon(ic.icon);
                             }
-                            ic.icon = if h.is_invalid() { HICON::default() } else { CopyIcon(h).unwrap_or_default() };
                         }
+                        ic.icon = new;
                         ic.bmp_dirty = true;
                         visible_change = true;
                     }
@@ -532,6 +549,28 @@ impl Tray {
             _ => 0,
         }
     }
+}
+
+fn owner_exe(owner: HWND) -> String {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+    crate::apps::process_exe(pid).unwrap_or_default()
+}
+
+/// Copia a imagem; se ela já não existe mais, usa a do programa. O Explorer às vezes guarda
+/// só o número de uma imagem que o programa apagou (o Claude faz isso): copiar falha sempre.
+fn copy_or_exe_icon(h: HICON, owner: HWND) -> HICON {
+    unsafe { CopyIcon(h) }.unwrap_or_else(|_| exe_icon(owner))
+}
+
+/// O ícone do executável dono da janela.
+fn exe_icon(owner: HWND) -> HICON {
+    let exe = owner_exe(owner);
+    let mut small = HICON::default();
+    if !exe.is_empty() {
+        unsafe { windows::Win32::UI::Shell::ExtractIconExW(&windows_core::HSTRING::from(exe.as_str()), 0, None, Some(&mut small), 1) };
+    }
+    small
 }
 
 /// Resumo dos pixels de um ícone (cor e máscara), para saber se ele mudou de verdade.
@@ -667,5 +706,31 @@ pub fn appbar_msg(msg: u32, abd: &mut windows::Win32::UI::Shell::APPBARDATA) -> 
             MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Só lê a bandeja deste PC: todo ícone que o Explorer mostra precisa chegar com imagem,
+    /// e um que ficou sem imagem precisa se recuperar na conferência seguinte.
+    #[test]
+    #[ignore = "usa a bandeja real do Windows 10"]
+    fn every_explorer_icon_has_an_image() {
+        let mut t = Tray { hwnd: HWND::default(), icons: Vec::new(), notify: HWND::default(), removed: Vec::new() };
+        assert!(t.import_from_explorer() > 0);
+        for i in &t.icons {
+            println!("{} {} imagem {}", owner_exe(i.owner), i.tip, !i.icon.is_invalid());
+        }
+        assert!(t.icons.iter().all(|i| !i.icon.is_invalid()));
+        for i in &mut t.icons {
+            unsafe {
+                let _ = DestroyIcon(i.icon);
+            }
+            i.icon = HICON::default();
+        }
+        assert_eq!(t.import_from_explorer(), 0);
+        assert!(t.icons.iter().all(|i| !i.icon.is_invalid() && i.bmp_dirty));
     }
 }
