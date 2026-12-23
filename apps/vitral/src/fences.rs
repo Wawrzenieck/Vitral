@@ -59,7 +59,7 @@ pub fn save(groups: &[Group]) {
     if groups.is_empty() {
         let _ = std::fs::remove_file(f);
     } else {
-        let _ = std::fs::write(f, to_text(groups));
+        let _ = vitral_core::safefile::write(&f, to_text(groups));
     }
 }
 

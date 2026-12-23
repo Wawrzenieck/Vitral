@@ -604,7 +604,7 @@ pub fn hit(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn fmt_time(d: std::time::Duration) -> String {
+pub fn fmt_time(d: std::time::Duration) -> String {
     let t = d.as_secs();
     if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
 }

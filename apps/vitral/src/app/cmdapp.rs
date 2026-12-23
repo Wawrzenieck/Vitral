@@ -324,6 +324,8 @@ impl App {
                 None => self.cmd_popup(tr("O celular está desligado").into_owned(), tr("Ligue em Configurações › Celular").into_owned()),
             },
             Cmd::Ruler => crate::ruler::toggle(),
+            Cmd::WallLive => self.pick_wallpaper(),
+            Cmd::Explorer => self.open_explorer(None),
             Cmd::Reading => {
                 if usable(prev) {
                     unsafe {

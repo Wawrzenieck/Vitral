@@ -42,7 +42,7 @@ fn has_files(data: &IDataObject) -> bool {
     unsafe { data.QueryGetData(&format()).is_ok() }
 }
 
-fn files(data: &IDataObject) -> Vec<PathBuf> {
+pub(crate) fn files(data: &IDataObject) -> Vec<PathBuf> {
     let mut out = Vec::new();
     unsafe {
         let Ok(mut med) = data.GetData(&format()) else { return out };

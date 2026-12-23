@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1, ID2D1SolidColorBrush};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -57,6 +57,7 @@ use crate::text::Fonts;
 mod cmdapp;
 mod prefundo;
 mod flowapp;
+mod explorerapp;
 use flowapp::Payload;
 
 pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
@@ -149,6 +150,21 @@ const TIMER_DESK_NEW: usize = 52;
 /// Monitores mudando: espera os avisos do Windows sossegarem para arrumar tudo uma vez só.
 const TIMER_DISPLAY: usize = 65;
 const DISPLAY_SETTLE_MS: u32 = 350;
+/// O PC acordou: espera monitores, rede e Explorer voltarem e confere tudo.
+const TIMER_RESUME: usize = 66;
+const RESUME_MS: u32 = 2500;
+/// A placa de vídeo ou a captura não voltaram: tenta de novo.
+const TIMER_GFX_RETRY: usize = 67;
+const TIMER_CAPTURE_RETRY: usize = 68;
+/// Teste de estresse (`--demo estresse-monitores`).
+const TIMER_STRESS: usize = 69;
+/// Espera entre as tentativas de refazer a parte gráfica e a captura.
+const RETRY_SECS: [u32; 6] = [1, 2, 5, 10, 30, 60];
+/// Sem placa de vídeo por tantas tentativas: devolve a barra do Windows enquanto isso.
+const TASKBAR_AFTER: usize = 3;
+/// Reinícios da placa em 10 minutos que bastam para largar o vidro ao vivo por um tempo.
+const CALM_AFTER: usize = 3;
+const CALM_WINDOW: Duration = Duration::from_secs(600);
 /// Intervalo mínimo entre redesenhos causados só pelo fundo mudando atrás do vidro.
 const CAPTURE_MIN_GAP: Duration = Duration::from_millis(250);
 const TIMER_GAME_OVERLAY: usize = 12;
@@ -374,6 +390,12 @@ pub struct App {
     desk_display_change: Option<Instant>,
     /// Primeiro aviso da troca de monitores em andamento.
     display_since: Option<Instant>,
+    /// O que precisa voltar quando a placa de vídeo responder.
+    gfx_lost: Option<GfxLost>,
+    /// Reinícios recentes da placa de vídeo.
+    gfx_resets: Vec<Instant>,
+    capture_tries: usize,
+    stress: Option<Stress>,
     /// Papel de parede animado/vídeo e widgets (thread própria; None = desligado).
     desktop: Option<vitral_desktop::Desktop>,
     /// Observador dos balões de notificação do Windows (None = desligado).
@@ -603,6 +625,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             ..wc
         };
         let _ = RegisterClassExW(&wc_game);
+        // Clique duplo avisado à parte e ícone próprio na barra e no Alt+Tab.
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: crate::explorer::CLASS_NAME, style: CS_DBLCLKS, ..wc_panel });
         RegisterClassExW(&wc_panel);
 
         // Modo de segurança: duas aberturas seguidas que não chegaram a 30 s.
@@ -650,7 +674,12 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             }
         }
 
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        let recovered = settings.take_recovered();
+        if let Some(c) = &recovered {
+            log::warn!("configurações estragadas ou sumidas: voltando da cópia {}", c.display());
+            settings.save_later();
+        }
         let lang = vitral_core::i18n::apply_setting(opts.idioma.as_deref().or(settings.get("idioma")));
         log::info!("idioma: {}", lang.code());
         crate::appearance::refresh(&settings);
@@ -671,6 +700,10 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             capture_burst: Instant::now(),
             desk_display_change: None,
             display_since: None,
+            gfx_lost: None,
+            gfx_resets: Vec::new(),
+            capture_tries: 0,
+            stress: None,
             settings,
             lyrics: None,
             lyrics_req: None,
@@ -913,6 +946,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.sync_rules_hook();
             app.apply_converter();
             app.apply_quicklook();
+            app.apply_explorer();
             app.apply_explorer_apps();
             // Primeiro uso (ou primeira vez nesta versão): as boas-vindas, um instante depois de abrir.
             if !app.settings.get_bool("boas_vindas_vistas", false) {
@@ -993,10 +1027,44 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         if let Some(d) = app.opts.demo.clone() {
             app.demo(&d);
         }
+        if recovered.is_some() && !tests {
+            use vitral_core::i18n::tr;
+            app.cmd_popup(tr("Configurações recuperadas").into_owned(), tr("O arquivo estava estragado; o Vitral usou a cópia guardada.").into_owned());
+        }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         log::info!("ilha pronta no monitor {:?} (escala {scale})", sys::monitor_info(hmon).rcMonitor);
         main_loop()
     }
+}
+
+/// O que estava aberto quando a placa de vídeo parou.
+struct GfxLost {
+    dock: bool,
+    bar: bool,
+    mini: bool,
+    prefs: bool,
+    /// Pastas que estavam abertas no explorador.
+    explorer: Option<crate::explorer::Session>,
+    tries: usize,
+    /// A barra do Windows foi devolvida enquanto isso.
+    taskbar_back: bool,
+}
+
+/// Teste de estresse: passo atual, falhas de propósito e os números do começo.
+struct Stress {
+    step: usize,
+    fail_next: u32,
+    home: HMONITOR,
+    dock: bool,
+    bar: bool,
+    handles: Option<(u32, u32, u32, f64)>,
+    worst_ms: u128,
+}
+
+/// A placa de vídeo reiniciou, travou ou foi trocada: só refazendo tudo.
+fn device_lost(e: &windows_core::Error) -> bool {
+    const RECREATE_TARGET: windows_core::HRESULT = windows_core::HRESULT(0x8899_000Cu32 as i32);
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR, RECREATE_TARGET].contains(&e.code())
 }
 
 /// Quem é dono de cada região vigiada pela captura.
@@ -1031,7 +1099,12 @@ fn main_loop() -> i32 {
                     return app().map(|a| a.finish()).unwrap_or(0);
                 }
                 let _ = TranslateMessage(&msg);
+                let (t0, cpu) = (Instant::now(), crate::health::thread_cpu_ms());
                 DispatchMessageW(&msg);
+                let took = t0.elapsed();
+                if took >= Duration::from_millis(100) {
+                    crate::health::note_message(msg.message, msg.wParam.0, took, crate::health::thread_cpu_ms() - cpu);
+                }
                 watchdog::progress(watchdog::Ui::Messages);
             }
             let Some(app) = app() else { return 1 };
@@ -1074,18 +1147,29 @@ fn main_loop() -> i32 {
                         crate::health::note("Busca", t0.elapsed());
                     }
                     if crate::preferences::dirty() {
+                        let t0 = Instant::now();
                         app.prefs_frame();
+                        crate::health::note("Configurações", t0.elapsed());
                     }
                     if crate::convwheel::dirty() {
                         app.conv_frame();
                     }
                     if crate::miniplayer::dirty() {
+                        let t0 = Instant::now();
                         app.mini_frame();
+                        crate::health::note("Mini player", t0.elapsed());
                     }
                     if crate::quicklook::dirty() || crate::welcome::dirty() {
                         if let Some(g) = &app.gfx {
                             crate::quicklook::frame(&g.gpu, app.capture.as_ref(), app.quality);
                             crate::welcome::frame(&g.gpu, app.capture.as_ref(), app.quality);
+                        }
+                    }
+                    if crate::explorer::dirty() {
+                        if let Some(g) = &app.gfx {
+                            let t0 = Instant::now();
+                            crate::explorer::frame(&g.gpu, app.quality);
+                            crate::health::note("Explorador", t0.elapsed());
                         }
                     }
                     if crate::assistant::dirty() {
@@ -1123,7 +1207,7 @@ impl App {
 
     /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
     fn glass_live(&self) -> bool {
-        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.flow_fx.eco && !self.hidden_fullscreen
+        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.flow_fx.eco && !self.hidden_fullscreen && !self.gfx_calm()
     }
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
@@ -1153,6 +1237,217 @@ impl App {
         r
     }
 
+    /// A placa reiniciou várias vezes há pouco: vidro simples até ela sossegar.
+    fn gfx_calm(&self) -> bool {
+        self.gfx_resets.len() >= CALM_AFTER
+    }
+
+    /// Um desenho falhou. Se foi a placa de vídeo, refaz tudo; devolve se foi.
+    fn on_draw_error(&mut self, part: &str, e: &windows_core::Error) -> bool {
+        let removed = self.gfx.as_ref().is_some_and(|g| unsafe { g.gpu.device.GetDeviceRemovedReason() }.is_err());
+        if !removed && !device_lost(e) {
+            log::warn!("{part}: erro ao desenhar: {e}");
+            return false;
+        }
+        log::warn!("a placa de vídeo reiniciou ({part}: {e}); recriando tudo");
+        self.graphics_lost();
+        true
+    }
+
+    fn graphics_lost(&mut self) {
+        let now = Instant::now();
+        self.gfx_resets.retain(|t| now.duration_since(*t) < CALM_WINDOW);
+        self.gfx_resets.push(now);
+        if self.gfx_resets.len() == CALM_AFTER {
+            log::warn!("a placa de vídeo reiniciou {CALM_AFTER} vezes em 10 min: vidro simples até ela sossegar");
+        }
+        self.rebuild_graphics();
+    }
+
+    /// Fecha tudo o que foi feito na placa que está indo embora. Uma janela antiga desenhada com
+    /// a placa nova derruba o programa inteiro (dentro do driver).
+    fn close_gpu_windows(&mut self) {
+        crate::menu::gpu_changed();
+        crate::miniplayer::close();
+        crate::preferences::close();
+        crate::quicklook::close();
+        crate::convwheel::close();
+        crate::welcome::close();
+        if self.launcher_busy {
+            self.launcher_close_pending = true;
+        } else if let Some(l) = self.launcher.take() {
+            drop(l);
+            if let Some(d) = &mut self.search {
+                d.closed();
+            }
+        }
+        if !self.switcher_busy {
+            self.switcher = None;
+        }
+        self.switch_icons.clear();
+        if let Some(t) = &mut self.tray {
+            t.reset_bitmaps();
+        }
+        crate::fadeout::clear();
+    }
+
+    /// Refaz a parte gráfica e o que depender dela. O que não voltar é tentado de novo depois.
+    fn rebuild_graphics(&mut self) {
+        if self.gfx_lost.is_none() {
+            let (mini, prefs) = (crate::miniplayer::is_open(), crate::preferences::is_open());
+            self.gfx_lost = Some(GfxLost { dock: self.dock.is_some(), bar: self.topbar.is_some(), mini, prefs, explorer: crate::explorer::suspend(), tries: 0, taskbar_back: false });
+        }
+        self.retry_graphics();
+    }
+
+    fn retry_graphics(&mut self) {
+        self.close_gpu_windows();
+        let r = self.init_graphics();
+        let Some(mut lost) = self.gfx_lost.take() else { return };
+        if r.is_ok() {
+            if lost.dock && self.dock.is_none() {
+                self.start_dock();
+            }
+            if lost.bar && self.topbar.is_none() {
+                self.start_topbar();
+            }
+        }
+        let back = r.is_ok() && (!lost.dock || self.dock.is_some()) && (!lost.bar || self.topbar.is_some());
+        if !back {
+            lost.tries += 1;
+            let wait = RETRY_SECS[(lost.tries - 1).min(RETRY_SECS.len() - 1)];
+            let why = r.err().map_or("o dock ou a barra não abriram".to_string(), |e| e.to_string());
+            log::warn!("parte gráfica: tentativa {} não deu ({why}); de novo em {wait} s", lost.tries);
+            // Nunca sem dock e sem barra ao mesmo tempo.
+            if lost.tries >= TASKBAR_AFTER && self.taskbar_hidden {
+                self.set_taskbar_hidden(false);
+                lost.taskbar_back = true;
+            }
+            self.gfx_lost = Some(lost);
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_GFX_RETRY, wait * 1000, None);
+            }
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_GFX_RETRY);
+        }
+        if lost.taskbar_back {
+            self.set_taskbar_hidden(true);
+        }
+        if lost.mini && !crate::miniplayer::is_open() {
+            self.toggle_mini(None);
+        }
+        if lost.prefs && !crate::preferences::is_open() {
+            self.open_preferences();
+        }
+        if let (Some(old), Some(g)) = (lost.explorer.take(), &self.gfx) {
+            if let Err(e) = crate::explorer::reopen(&g.gpu, self.explorer_prefs(), old) {
+                log::warn!("explorador: não voltou ({e})");
+            }
+        }
+        if lost.tries > 0 {
+            log::info!("parte gráfica de volta depois de {} tentativa(s)", lost.tries + 1);
+        }
+        self.redraw_everything();
+    }
+
+    /// O PC acordou da suspensão e já deu tempo de tudo voltar: confere uma vez cada coisa.
+    fn on_resumed(&mut self) {
+        log::info!("o PC acordou: conferindo monitores, vidro, barra, rede e horários");
+        self.capture_tries = 0;
+        if self.gfx_lost.is_some() {
+            self.retry_graphics();
+        }
+        self.display_settled();
+        if let Some(b) = &mut self.topbar {
+            b.check_reserved_soon();
+        }
+        if let Some(n) = &self.net {
+            n.refresh();
+        }
+        if self.settings.get("clima_cidade").is_some_and(|c| !c.trim().is_empty()) {
+            if let Some(p) = &mut self.prod {
+                p.refresh_weather(&self.settings);
+            }
+        }
+        // Lembretes que venceram com o PC dormindo aparecem agora.
+        self.check_reminders();
+        self.schedule_reminders();
+        self.redraw_everything();
+    }
+
+    /// Teste de estresse: repete o que mais dá problema (monitores mudando em rajada, ilha pulando
+    /// de monitor, placa de vídeo sumindo e PC acordando) e no fim confere se tudo continua de pé
+    /// e se nada ficou acumulado. Não mexe nas janelas nem nos ícones da pessoa.
+    fn stress_step(&mut self) {
+        const STEPS: usize = 48;
+        /// Compara o consumo depois de cada caso ter rodado algumas vezes: o Windows carrega uma
+        /// vez só coisas dele (~40 objetos GDI). Daí em diante, três ciclos sem crescer.
+        const WARM: usize = 30;
+        let Some(mut s) = self.stress.take() else { return };
+        // Esperando uma tentativa de voltar: o próximo passo é quando ela terminar.
+        if self.gfx_lost.is_some() {
+            self.stress = Some(s);
+            return;
+        }
+        let i = s.step;
+        s.step += 1;
+        if i == WARM || i == STEPS {
+            let now = crate::sys::resources();
+            let ram = process_stats::memory().private_commit as f64 / 1048576.0;
+            log::info!("estresse: passo {i}: {} identificadores, {} GDI, {} USER, {ram:.1} MB reservados", now.0, now.1, now.2);
+            if i == WARM {
+                s.handles = Some((now.0, now.1, now.2, ram));
+            } else {
+                let a = s.handles.unwrap_or((now.0, now.1, now.2, ram));
+                let alive = self.gfx.is_some() && self.dock.is_some() == s.dock && self.topbar.is_some() == s.bar;
+                let steady = now.0 <= a.0 + 15 && now.1 <= a.1 + 4 && now.2 <= a.2 + 4 && ram <= a.3 + 10.0;
+                log::info!("estresse: {} (dock e barra de pé: {alive}; sem acúmulo: {steady}; pior passo {} ms)", if alive && steady { "PASSOU" } else { "FALHOU" }, s.worst_ms);
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_STRESS);
+                }
+                return;
+            }
+        }
+        let fail = s.fail_next;
+        let home = s.home;
+        self.stress = Some(s);
+        let t0 = Instant::now();
+        match i % 6 {
+            0 => {
+                for _ in 0..6 {
+                    unsafe {
+                        let _ = PostMessageW(Some(self.hwnd), WM_DISPLAYCHANGE, WPARAM(32), LPARAM(0));
+                    }
+                }
+            }
+            1 => self.display_settled(),
+            2 => {
+                let all = sys::monitors();
+                self.move_to_monitor(all[(i / 6) % all.len().max(1)]);
+            }
+            3 => self.graphics_lost(),
+            4 => {
+                // Duas falhas seguidas antes de voltar.
+                if let Some(s) = &mut self.stress {
+                    s.fail_next = fail + 2;
+                }
+                self.graphics_lost();
+            }
+            _ => {
+                self.gfx_resets.clear();
+                self.move_to_monitor(home);
+                self.on_resumed();
+            }
+        }
+        let took = t0.elapsed().as_millis();
+        if let Some(s) = &mut self.stress {
+            s.worst_ms = s.worst_ms.max(took);
+        }
+        log::info!("estresse: passo {i} em {took} ms ({} GDI)", crate::sys::resources().1);
+    }
+
     fn init_graphics_inner(&mut self) -> windows_core::Result<()> {
         // A barra superior usa a placa de vídeo da ilha: é refeita junto.
         let had_bar = self.topbar.is_some();
@@ -1165,6 +1460,10 @@ impl App {
         let mut rc = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut rc)? };
         self.win_rect = rc;
+        if let Some(s) = self.stress.as_mut().filter(|s| s.fail_next > 0) {
+            s.fail_next -= 1;
+            return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+        }
         let gpu = Gpu::for_monitor(self.hmon)?;
         let surface = Surface::new(&gpu, self.hwnd, (rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32)?;
         let glass = GlassRenderer::new(&gpu)?;
@@ -1176,7 +1475,7 @@ impl App {
                 d.place();
             }
             if let Err(e) = d.init_graphics(&gpu) {
-                log::warn!("dock: falha na parte gráfica ({e}); desligando o dock");
+                log::warn!("dock: falha na parte gráfica ({e})");
                 d.destroy();
                 self.dock = None;
             }
@@ -1213,9 +1512,20 @@ impl App {
             Ok(c) => {
                 self.regions.clear();
                 self.capture = Some(c);
+                self.capture_tries = 0;
                 self.sync_regions();
             }
-            Err(e) => log::warn!("captura {} falhou: {e}; usando vidro estático", self.backend.label()),
+            Err(e) => {
+                let wait = RETRY_SECS[self.capture_tries.min(RETRY_SECS.len() - 1)];
+                self.capture_tries += 1;
+                // Tela bloqueada por horas: não enche o registro com a mesma linha.
+                if self.capture_tries <= 3 {
+                    log::warn!("captura {} falhou: {e}; usando vidro estático e tentando de novo em {wait} s", self.backend.label());
+                }
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_CAPTURE_RETRY, wait * 1000, None);
+                }
+            }
         }
         self.bg_dirty = true;
         self.dirty = true;
@@ -1249,7 +1559,7 @@ impl App {
                 self.want_island = true;
             }
         }
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() || crate::explorer::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -1487,14 +1797,7 @@ impl App {
             self.wave_phase = (self.wave_phase + dt * 5.0) % (std::f32::consts::TAU * 64.0);
         }
         if let Err(e) = self.render() {
-            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                log::warn!("placa de vídeo reiniciou; recriando tudo");
-                if let Err(e) = self.init_graphics() {
-                    log::error!("não deu para recriar a parte gráfica: {e}");
-                }
-            } else {
-                log::warn!("erro ao desenhar: {e}");
-            }
+            self.on_draw_error("ilha", &e);
         }
         self.dirty = false;
     }
@@ -1861,12 +2164,12 @@ impl App {
     fn desktop_config(&self) -> vitral_desktop::Config {
         use vitral_desktop::Mode;
         let mode = match self.settings.get("papel_de_parede") {
-            Some("aurora") => Mode::Aurora,
             Some("video") => match self.settings.get("papel_video").filter(|p| !p.is_empty()) {
                 Some(p) => Mode::Video(std::path::PathBuf::from(p)),
-                None => Mode::Aurora,
+                None => Mode::Scene(vitral_desktop::Scene::Aurora),
             },
-            _ => Mode::Windows,
+            Some(key) => vitral_desktop::Scene::from_key(key).map_or(Mode::Windows, Mode::Scene),
+            None => Mode::Windows,
         };
         // Economia do Flow: papel de parede do Windows (sem vídeo nem Aurora).
         let mode = if self.flow_fx.eco { Mode::Windows } else { mode };
@@ -2026,7 +2329,7 @@ impl App {
         if let Some(top) = g.check(saved) {
             if saved.is_none() {
                 self.settings.set("google_topo", &top.to_string());
-                let _ = self.settings.save();
+                self.save_settings();
             }
         }
     }
@@ -2399,14 +2702,8 @@ impl App {
         let live = self.capture.is_some() && crate::appearance::live_glass(crate::appearance::Surface::Dock);
         let env = dock::Env { gpu: &g.gpu, capture: self.capture.as_ref(), live, quality: self.quality };
         if let Err(e) = d.frame(&env) {
-            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                log::warn!("placa de vídeo reiniciou (dock); recriando tudo");
-                if let Err(e) = self.init_graphics() {
-                    log::error!("não deu para recriar a parte gráfica: {e}");
-                }
+            if self.on_draw_error("dock", &e) {
                 return;
-            } else {
-                log::warn!("dock: erro ao desenhar: {e}");
             }
         }
         self.sync_regions();
@@ -2713,14 +3010,9 @@ impl App {
     fn bar_frame(&mut self) {
         let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) else { return };
         if let Err(e) = b.frame(&g.gpu, self.capture.as_ref(), self.quality, self.tray.as_deref_mut(), self.prod.as_ref()) {
-            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                log::warn!("placa de vídeo reiniciou (barra); recriando tudo");
-                if let Err(e) = self.init_graphics() {
-                    log::error!("não deu para recriar a parte gráfica: {e}");
-                }
+            if self.on_draw_error("barra superior", &e) {
                 return;
             }
-            log::warn!("barra superior: erro ao desenhar: {e}");
         }
         self.sync_regions();
     }
@@ -3200,6 +3492,7 @@ impl App {
                 vitral_core::i18n::apply_setting(Some(code));
                 self.redraw_everything();
                 crate::preferences::relabel();
+                crate::explorer::relabel();
                 crate::welcome::invalidate();
             }
             Out::Edge(k) => {
@@ -3714,6 +4007,7 @@ impl App {
             d.apply_display();
         }
         self.capture = None;
+        self.capture_tries = 0;
         self.update_capture();
         if let (Some(b), Some(g)) = (&mut self.topbar, &self.gfx) {
             b.place(&g.gpu);
@@ -3789,9 +4083,7 @@ impl App {
         self.win_rect = rc;
         let hmon = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
         if hmon != self.hmon && self.gfx.is_some() {
-            if let Err(e) = self.init_graphics() {
-                log::error!("falha ao trocar de monitor: {e}");
-            }
+            self.rebuild_graphics();
             return;
         }
         if resized {
@@ -4869,6 +5161,7 @@ impl App {
             can_prev: i.can_prev,
             can_next: i.can_next,
             frac: (i.duration.as_secs() > 0).then(|| i.position_now().as_secs_f32() / i.duration.as_secs_f32()),
+            total: i.duration,
             accent: self.accent_shown,
             art: g.art.as_ref().map(|(_, b, _)| b.clone()),
         });
@@ -4888,14 +5181,7 @@ impl App {
                 }
             }
             Out::Seek(f) => {
-                if let (Some(info), Some(m)) = (&mut self.media_info, &self.media) {
-                    if info.duration.as_secs() > 0 {
-                        let to = info.duration.mul_f32(f);
-                        m.send(Command::Seek(to));
-                        info.position = to;
-                        info.position_at = Some(Instant::now());
-                    }
-                }
+                self.seek_to_frac(f);
                 crate::miniplayer::invalidate();
             }
             Out::Focus => {
@@ -4981,6 +5267,51 @@ impl App {
         match what {
             "aberta" => self.island.pinned = true,
             "configuracoes" => self.open_preferences(),
+            "configuracoes-diagnostico" => {
+                self.open_preferences();
+                crate::preferences::show_page("Diagnóstico");
+            }
+            "explorador" | "explorador-grade" | "explorador-inicio" | "explorador-menu" => {
+                if what == "explorador-grade" {
+                    self.settings.set_bool("explorador_grade", true);
+                }
+                self.settings.set("explorador_tamanho", "1060,680");
+                self.open_explorer((what != "explorador-inicio").then(|| PathBuf::from(if what == "explorador-grade" { r"C:\Windows\Web\4K\Wallpaper\Windows" } else { r"C:\Windows" })));
+                if let (true, Some(h)) = (what == "explorador-menu", crate::explorer::hwnd()) {
+                    let h = h.0 as isize;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1200));
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_RBUTTONDOWN, WPARAM(0), LPARAM(600 | (250 << 16)));
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_RBUTTONUP, WPARAM(0), LPARAM(600 | (250 << 16)));
+                        }
+                    });
+                }
+            }
+            "mini-player" => {
+                self.media_info = Some(vitral_media::MediaInfo {
+                    title: "Música de exemplo".into(),
+                    artist: "Artista".into(),
+                    playing: true,
+                    can_prev: true,
+                    can_next: true,
+                    duration: Duration::from_secs(225),
+                    position: Duration::from_secs(83),
+                    position_at: Some(Instant::now()),
+                    ..Default::default()
+                });
+                self.toggle_mini(None);
+                crate::miniplayer::demo_drag(0.62);
+            }
+            "estresse-monitores" => {
+                self.start_topbar();
+                self.flow_on = false;
+                self.toggle_mini(None);
+                self.stress = Some(Stress { step: 0, fail_next: 0, home: self.hmon, dock: self.dock.is_some(), bar: self.topbar.is_some(), handles: None, worst_ms: 0 });
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_STRESS, 700, None);
+                }
+            }
             "conversor" | "conversor-ilha" | "conversor-pronto" | "conversor-erro" => {
                 // Uma imagem do Windows, no meio do monitor principal.
                 let img = std::env::var_os("VITRAL_DEMO_ARQUIVO").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows\Web\Screen\img100.jpg"));
@@ -5479,6 +5810,8 @@ impl App {
             (Action::MusicPulse, state(flag("dock_pulso_musica", false))),
             (Action::MusicColors, state(flag("cores_musica", true))),
             (Action::QuickLook, state(flag("previa_rapida", true))),
+            (Action::Explorer, state(flag("explorador", true))),
+            (Action::ExplorerOpen, "Abrir"),
             (Action::Welcome, "Abrir"),
             (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
             (Action::Tile, state(flag("janelas_teclado", true))),
@@ -5487,7 +5820,7 @@ impl App {
             (Action::Phone, state(self.phone.is_some())),
             (Action::PhonePair, "Mostrar"),
             (Action::PhoneKey, "Trocar"),
-            (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("aurora") => "Aurora", Some("video") => "Vídeo", _ => "Do Windows" }),
+            (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("video") => "Vídeo", k => k.and_then(vitral_desktop::Scene::from_key).map_or("Do Windows", |s| s.info().1) }),
             (Action::WallpaperVideo, video_name.as_str()),
             (Action::Widgets, state(flag("widgets_mesa", false))),
             (Action::WidgetClock, state(witem(vitral_desktop::Item::Clock))),
@@ -5523,6 +5856,7 @@ impl App {
             (Action::SunWindows, state(flag("sol_tema_windows", false))),
             (Action::Accent, match self.settings.get("destaque") { Some("windows") => "Do Windows", Some("papel") => "Do papel de parede", _ => "Azul" }),
             (Action::Usage, usage.as_str()),
+            (Action::UpdateCheck, state(flag("avisar_versao", false))),
             (Action::Export, "Exportar"),
             (Action::Import, "Importar"),
             (Action::RestoreSettings, "Restaurar"),
@@ -5886,6 +6220,35 @@ impl App {
         self.redraw_everything();
     }
 
+    /// Grava o que ainda está só na memória (antes de copiar tudo).
+    fn save_everything(&mut self) {
+        let _ = self.settings.save();
+        if let Some(p) = &mut self.prod {
+            p.save_store();
+        }
+    }
+
+    /// Cópia de tudo: confere, pergunta e abre o Vitral de novo com ela.
+    fn import_everything(&mut self, dir: &std::path::Path, src: &std::path::Path) {
+        let ask = "Trocar as configurações, o dock, os temas, as regras, as notas e as tarefas pelos desta cópia? O Vitral fecha e abre de novo. O que você tem agora fica guardado na pasta antes-de-importar.\n\nUse só cópias suas: as regras podem abrir programas.";
+        unsafe {
+            if MessageBoxW(Some(self.hwnd), &crate::text::tw(ask), w!("Vitral"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+                return;
+            }
+        }
+        let Some(n) = crate::fullbackup::stage(dir, src) else {
+            log::warn!("importação: arquivo inválido ou estragado");
+            unsafe {
+                let _ = MessageBoxW(Some(self.hwnd), &crate::text::tw("Este arquivo não é uma cópia do Vitral ou está estragado. Nada mudou."), w!("Vitral"), MB_OK | MB_ICONWARNING);
+            }
+            return;
+        };
+        log::info!("importação: {n} arquivo(s) prontos para a próxima abertura");
+        self.save_everything();
+        crate::stickies::close_all();
+        watchdog::relaunch();
+    }
+
     fn toggle_preference(&mut self, key: &str, default: bool) {
         self.settings.set_bool(key, !self.settings.get_bool(key, default));
     }
@@ -6047,6 +6410,14 @@ impl App {
                 self.toggle_preference("previa_rapida", true);
                 self.apply_quicklook();
             }
+            Explorer => {
+                self.toggle_preference("explorador", true);
+                self.apply_explorer();
+            }
+            ExplorerOpen => {
+                self.open_explorer(None);
+                return;
+            }
             Welcome => {
                 self.open_welcome();
                 return;
@@ -6085,27 +6456,7 @@ impl App {
                 return;
             }
             Wallpaper => {
-                let next = match self.settings.get("papel_de_parede") {
-                    Some("aurora") => "video",
-                    Some("video") => "windows",
-                    _ => "aurora",
-                };
-                if next == "video" && self.settings.get("papel_video").is_none_or(|p| !std::path::Path::new(p).is_file()) {
-                    match crate::sys::choose_video(self.hwnd) {
-                        Some(p) => self.settings.set("papel_video", &p),
-                        None => {
-                            self.settings.set("papel_de_parede", "windows");
-                            self.save_settings();
-                            self.sync_desktop();
-                            self.sync_preferences();
-                            return;
-                        }
-                    }
-                }
-                self.settings.set("papel_de_parede", next);
-                self.save_settings();
-                self.sync_desktop();
-                self.sync_preferences();
+                self.pick_wallpaper();
                 return;
             }
             WallpaperVideo => {
@@ -6148,6 +6499,7 @@ impl App {
                 self.save_settings();
                 vitral_core::i18n::apply_setting(self.settings.get("idioma"));
                 self.redraw_everything();
+                crate::explorer::relabel();
                 crate::preferences::relabel();
                 self.sync_preferences();
                 return;
@@ -6217,12 +6569,25 @@ impl App {
                 return;
             }
             Export => {
-                let _ = self.settings.save();
+                self.save_everything();
                 if let Some(dest) = crate::sys::choose_settings_file(self.hwnd, true) {
-                    let src = vitral_core::paths::data_dir().join("config.ini");
-                    match std::fs::copy(&src, &dest) {
-                        Ok(_) => log::info!("configurações exportadas para {dest}"),
-                        Err(e) => log::warn!("não deu para exportar as configurações: {e}"),
+                    use vitral_core::i18n::tr;
+                    let (text, icon) = match crate::fullbackup::export(&vitral_core::paths::data_dir(), std::path::Path::new(&dest)) {
+                        Ok((n, skipped)) => {
+                            log::info!("cópia de tudo gravada: {n} arquivo(s), {skipped} grande(s) demais de fora");
+                            let mut t = tr("Cópia pronta: configurações, dock, temas, ícones, regras, notas, tarefas e cópias fixadas. Guarde num lugar seguro, porque ela tem os seus textos. A chave do celular fica de fora.").into_owned();
+                            if skipped > 0 {
+                                t.push_str(&format!("\n\n{}: {skipped}", tr("Arquivos grandes demais que ficaram de fora")));
+                            }
+                            (t, MB_ICONINFORMATION)
+                        }
+                        Err(e) => {
+                            log::warn!("não deu para exportar: {e}");
+                            (format!("{}\n\n{e}", tr("Não deu para gravar a cópia.")), MB_ICONWARNING)
+                        }
+                    };
+                    unsafe {
+                        let _ = MessageBoxW(Some(self.hwnd), &HSTRING::from(text), w!("Vitral"), MB_OK | icon);
                     }
                 }
                 return;
@@ -6254,12 +6619,18 @@ impl App {
             Import => {
                 if let Some(src) = crate::sys::choose_settings_file(self.hwnd, false) {
                     let dir = vitral_core::paths::data_dir();
+                    if !src.to_lowercase().ends_with(".ini") {
+                        self.import_everything(&dir, std::path::Path::new(&src));
+                        return;
+                    }
                     let cfg = dir.join("config.ini");
                     // Guarda as atuais antes de trocar.
+                    let _ = self.settings.save();
                     let _ = std::fs::copy(&cfg, dir.join("config.antes-de-importar.ini"));
                     match std::fs::read_to_string(&src) {
                         Ok(text) if text.contains('=') => {
-                            if std::fs::write(&cfg, text).is_ok() {
+                            vitral_core::settings::flush();
+                            if vitral_core::safefile::write(&cfg, text).is_ok() {
                                 self.settings = Settings::load();
                                 vitral_core::i18n::apply_setting(self.settings.get("idioma"));
                                 crate::appearance::refresh(&self.settings);
@@ -6491,6 +6862,10 @@ impl App {
                 self.toggle_preference("monitor_internet", false);
                 self.apply_window_keys();
             }
+            UpdateCheck => {
+                self.toggle_preference("avisar_versao", false);
+                self.check_version(true);
+            }
             TweakReset => {
                 for (_, key, _, _, def) in TWEAK_ROWS {
                     self.settings.set(key, &def.to_string());
@@ -6516,8 +6891,43 @@ impl App {
     }
 
     fn save_settings(&self) {
-        if let Err(e) = self.settings.save() {
-            log::warn!("não deu para salvar as configurações: {e}");
+        self.settings.save_later();
+    }
+
+    /// Pergunta se há versão nova: uma vez por dia, só com a opção ligada (ou já, se `asked`).
+    fn check_version(&mut self, asked: bool) {
+        if !self.settings.get_bool("avisar_versao", false) || self.opts.demo.is_some() || self.opts.quit_after.is_some() {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        if asked || crate::updates::due(self.settings.get("versao_conferida"), now) {
+            self.settings.set("versao_conferida", &now.to_string());
+            self.save_settings();
+            crate::updates::check(self.hwnd, asked);
+        }
+    }
+
+    fn on_version_answer(&mut self, asked: bool) {
+        use crate::updates::Answer;
+        use vitral_core::i18n::tr;
+        match crate::updates::take() {
+            Some(Answer::New(v)) => {
+                // Cada versão é avisada uma vez só.
+                if asked || self.settings.get("versao_avisada") != Some(v.as_str()) {
+                    self.settings.set("versao_avisada", &v);
+                    self.save_settings();
+                    self.flow_popup(crate::text::trf("Nova versão {}", &v), tr("Clique para abrir a página de download.").into_owned(), Some(crate::updates::PAGE.into()));
+                }
+            }
+            Some(a) if asked => {
+                let text = match a {
+                    Answer::NotPublic => "O Vitral ainda não tem versões públicas para comparar.",
+                    Answer::Failed => "Sem resposta agora. O Vitral tenta de novo amanhã.",
+                    _ => "Você já está na versão mais nova.",
+                };
+                self.cmd_popup(tr("Avisar quando sair versão nova").into_owned(), tr(text).into_owned());
+            }
+            _ => {}
         }
     }
 
@@ -6578,11 +6988,15 @@ impl App {
         crate::convwheel::close();
         crate::assistant::close();
         crate::browser::close();
+        // Nenhuma janela pode sobrar para depois do fim do programa.
+        crate::explorer::close();
+        self.close_gpu_windows();
         self.game_overlay.shutdown();
         crate::phone::window::close();
         self.phone = None;
         self.desktop = None;
         self.toasts = None;
+        vitral_core::settings::flush();
         let mem = process_stats::memory();
         let cap = self.capture.as_ref().map(|c| c.stats()).unwrap_or_default();
         log::info!(
@@ -6705,7 +7119,7 @@ fn load_links() -> Vec<String> {
 
 fn save_links(links: &[String]) {
     let path = vitral_core::paths::data_dir().join("links.txt");
-    if let Err(e) = std::fs::write(&path, links.join("\n")) {
+    if let Err(e) = vitral_core::safefile::write(&path, links.join("\n")) {
         log::warn!("links: não deu para salvar: {e}");
     }
 }
@@ -6931,6 +7345,7 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             crate::quicklook::invalidate();
             crate::welcome::invalidate();
             crate::miniplayer::invalidate();
+            crate::explorer::invalidate();
             return LRESULT(0);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
@@ -6944,6 +7359,14 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             let (r, out) = crate::miniplayer::handle(msg, wp, lp, gpu);
             for o in out {
                 a.on_mini(o);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::explorer::hwnd() == Some(hwnd) {
+            let gpu = a.gfx.as_ref().map(|g| &g.gpu);
+            let (r, out) = crate::explorer::handle(msg, wp, lp, gpu);
+            for o in out {
+                a.on_explorer(o);
             }
             return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
@@ -7277,7 +7700,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // O Explorer rearruma os ícones quando um monitor sai ou volta: espera ele terminar
                 // e devolve o arranjo guardado para esta combinação de monitores.
                 a.desk_display_change = Some(Instant::now());
-                let _ = SetTimer(Some(hwnd), TIMER_DESK_RESTORE, 4000, None);
+                // Uma demonstração ao lado do Vitral de verdade não mexe nas janelas da pessoa.
+                if !crate::options::side_demo() {
+                    let _ = SetTimer(Some(hwnd), TIMER_DESK_RESTORE, 4000, None);
+                }
                 // Chegam vários avisos seguidos (um por monitor e por mudança de tamanho). Cada um
                 // recomeça a espera, mas nunca por mais de 2 s.
                 if !sys::monitors().contains(&a.hmon) {
@@ -7300,6 +7726,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
                     a.flow_clock_changed();
                     a.night.reapply(&a.settings);
+                    let _ = SetTimer(Some(hwnd), TIMER_RESUME, RESUME_MS, None);
                 }
                 if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
@@ -7339,6 +7766,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_PREFERENCES => a.open_preferences(),
                     HK_CONVERT => a.convert_selection(),
                     HK_QUICKLOOK => a.quick_look(),
+                    explorerapp::HK_EXPLORER => a.open_explorer(None),
                     HK_CONTROL => {
                         if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
                             b.toggle_control(&g.gpu);
@@ -7567,6 +7995,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let ram = process_stats::memory().private_working_set as f32 / 1048576.0;
                         let cpu = a.health_cpu.sample() as f32;
                         a.health.push(ram, cpu);
+                        // A placa sossegou: volta o vidro ao vivo.
+                        if a.gfx_calm() && a.gfx_resets.last().is_some_and(|t| t.elapsed() >= CALM_WINDOW) {
+                            log::info!("a placa de vídeo sossegou: vidro ao vivo de volta");
+                            a.gfx_resets.clear();
+                            a.update_capture();
+                            a.redraw_everything();
+                        }
+                        a.check_version(false);
                         // Guarda o arranjo dos ícones (por combinação de monitores), menos logo depois
                         // de um monitor sair ou voltar, quando o Explorer pode estar rearrumando.
                         let calm = a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120));
@@ -7606,6 +8042,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.display_since = None;
                         a.display_settled();
                     }
+                    TIMER_RESUME => {
+                        let _ = KillTimer(Some(hwnd), TIMER_RESUME);
+                        a.on_resumed();
+                    }
+                    TIMER_GFX_RETRY => {
+                        let _ = KillTimer(Some(hwnd), TIMER_GFX_RETRY);
+                        if a.gfx_lost.is_some() {
+                            a.retry_graphics();
+                        }
+                    }
+                    TIMER_CAPTURE_RETRY => {
+                        let _ = KillTimer(Some(hwnd), TIMER_CAPTURE_RETRY);
+                        a.update_capture();
+                    }
+                    TIMER_STRESS => a.stress_step(),
                     TIMER_CAPTURE_LATER => {
                         let _ = KillTimer(Some(hwnd), TIMER_CAPTURE_LATER);
                         a.capture_deferred = false;
@@ -7924,6 +8375,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            m if m == crate::explorer::WM_APP_OPEN => {
+                let path = (lp.0 != 0).then(|| *Box::from_raw(lp.0 as *mut PathBuf));
+                a.open_explorer(path);
+                LRESULT(0)
+            }
+            m if m == crate::updates::WM_APP_UPDATE => {
+                a.on_version_answer(wp.0 != 0);
+                LRESULT(0)
+            }
             m if m == crate::filetools::WM_APP_TOOL_DONE => {
                 for (title, text, report) in crate::filetools::take_done() {
                     a.cmd_popup(title, text);
@@ -8055,6 +8515,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     watchdog::idle();
                     a.pending_taskbar_hide = false;
                     log::info!("o Windows está encerrando a sessão");
+                    vitral_core::settings::flush();
                     crate::stickies::close_all();
                     a.night.off();
                     if a.taskbar_hidden {

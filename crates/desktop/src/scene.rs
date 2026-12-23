@@ -18,8 +18,20 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{BOOL, HSTRING, Interface, PCWSTR, w};
 use windows_numerics::Matrix3x2;
 
+use crate::Scene;
+
 const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_vs.cso"));
-const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_aurora.cso"));
+
+/// O programa da placa de cada cena; só o da cena em uso é carregado.
+fn pixel(scene: Scene) -> &'static [u8] {
+    match scene {
+        Scene::Aurora => include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_aurora.cso")),
+        Scene::Waves => include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_waves.cso")),
+        Scene::Stars => include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_stars.cso")),
+        Scene::Lights => include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_lights.cso")),
+        Scene::Silk => include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_silk.cso")),
+    }
+}
 const CLASS: PCWSTR = w!("VitralPapelDeParede");
 
 /// Bytes das imagens de tela do papel de parede (para o monitor de consumo).
@@ -49,7 +61,7 @@ pub struct Gfx {
     dwrite: IDWriteFactory,
     dcomp: IDCompositionDevice,
     vs: ID3D11VertexShader,
-    ps: ID3D11PixelShader,
+    ps: std::cell::RefCell<Option<(Scene, ID3D11PixelShader)>>,
     cb: ID3D11Buffer,
 }
 
@@ -75,9 +87,8 @@ impl Gfx {
             let d2d = d2f.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
-            let (mut vs, mut ps, mut cb) = (None, None, None);
+            let (mut vs, mut cb) = (None, None);
             device.CreateVertexShader(VS, None, Some(&mut vs))?;
-            device.CreatePixelShader(PS, None, Some(&mut ps))?;
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: size_of::<Params>() as u32,
                 Usage: D3D11_USAGE_DEFAULT,
@@ -85,8 +96,18 @@ impl Gfx {
                 ..Default::default()
             };
             device.CreateBuffer(&desc, None, Some(&mut cb))?;
-            Ok(Self { device, ctx, factory, d2d, dwrite, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), cb: cb.unwrap() })
+            Ok(Self { device, ctx, factory, d2d, dwrite, dcomp, vs: vs.unwrap(), ps: Default::default(), cb: cb.unwrap() })
         }
+    }
+
+    fn pixel_shader(&self, scene: Scene) -> Option<ID3D11PixelShader> {
+        let mut now = self.ps.borrow_mut();
+        if now.as_ref().is_none_or(|p| p.0 != scene) {
+            let mut ps = None;
+            unsafe { self.device.CreatePixelShader(pixel(scene), None, Some(&mut ps)).ok()? };
+            *now = Some((scene, ps?));
+        }
+        now.as_ref().map(|p| p.1.clone())
     }
 
     pub fn device(&self) -> &ID3D11Device {
@@ -174,6 +195,33 @@ pub fn monitors() -> Vec<(RECT, bool, HMONITOR)> {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut _ as isize));
     }
     out
+}
+
+fn paint_scene(gfx: &Gfx, scene: Scene, rtv: &ID3D11RenderTargetView, size: (u32, u32), origin: [f32; 2], span: [f32; 2], time: f32) {
+    let Some(ps) = gfx.pixel_shader(scene) else { return };
+    let p = Params {
+        res: [size.0 as f32, size.1 as f32],
+        origin,
+        span,
+        time,
+        pad: 0.0,
+        c1: [0.020, 0.028, 0.085, 1.0],
+        c2: [0.060, 0.190, 0.420, 1.0],
+        c3: [0.470, 0.230, 0.720, 1.0],
+    };
+    unsafe {
+        let c = &gfx.ctx;
+        c.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+        c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+        c.UpdateSubresource(&gfx.cb, 0, None, &p as *const Params as *const _, 0, 0);
+        c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c.IASetInputLayout(None);
+        c.VSSetShader(&gfx.vs, None);
+        c.PSSetShader(&ps, None);
+        c.PSSetConstantBuffers(0, Some(&[Some(gfx.cb.clone())]));
+        c.Draw(3, 0);
+        c.OMSetRenderTargets(None, None);
+    }
 }
 
 /// Camada transparente dos widgets: só o tamanho do canto onde eles ficam, em resolução cheia.
@@ -296,32 +344,12 @@ impl Screen {
         unsafe { self.swap.GetBuffer(0).ok() }
     }
 
-    /// Aurora: o shader pinta o buffer inteiro.
-    pub fn aurora(&self, gfx: &Gfx, origin: (i32, i32), time: f32) {
+    /// Cena animada: o shader pinta o buffer inteiro.
+    pub fn scene(&self, gfx: &Gfx, scene: Scene, origin: (i32, i32), time: f32) {
         let k = 1.0 / 1000.0;
-        let p = Params {
-            res: [self.w as f32, self.h as f32],
-            origin: [(self.rect.left - origin.0) as f32 * k, (self.rect.top - origin.1) as f32 * k],
-            span: [(self.rect.right - self.rect.left) as f32 * k, (self.rect.bottom - self.rect.top) as f32 * k],
-            time,
-            pad: 0.0,
-            c1: [0.020, 0.028, 0.085, 1.0],
-            c2: [0.060, 0.190, 0.420, 1.0],
-            c3: [0.470, 0.230, 0.720, 1.0],
-        };
-        unsafe {
-            let c = &gfx.ctx;
-            c.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: self.w as f32, Height: self.h as f32, MaxDepth: 1.0, ..Default::default() }]));
-            c.UpdateSubresource(&gfx.cb, 0, None, &p as *const Params as *const _, 0, 0);
-            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c.IASetInputLayout(None);
-            c.VSSetShader(&gfx.vs, None);
-            c.PSSetShader(&gfx.ps, None);
-            c.PSSetConstantBuffers(0, Some(&[Some(gfx.cb.clone())]));
-            c.Draw(3, 0);
-            c.OMSetRenderTargets(None, None);
-        }
+        let corner = [(self.rect.left - origin.0) as f32 * k, (self.rect.top - origin.1) as f32 * k];
+        let span = [(self.rect.right - self.rect.left) as f32 * k, (self.rect.bottom - self.rect.top) as f32 * k];
+        paint_scene(gfx, scene, &self.rtv, (self.w, self.h), corner, span, time);
     }
 
     /// Modo "papel de parede do Windows": desenha a mesma imagem, cortada para preencher.
@@ -529,5 +557,64 @@ fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32, part: Option<(i
             colorContext: std::mem::ManuallyDrop::new(None),
         };
         gfx.d2d.CreateBitmapFromWicBitmap(&conv, Some(&props))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desenha cada cena fora da tela e grava em BMP, para olhar o resultado:
+    /// `cargo test --release -p vitral-desktop -- --ignored` com VITRAL_CENAS=pasta.
+    #[test]
+    #[ignore]
+    fn draw_scenes_to_files() {
+        let dir = std::path::PathBuf::from(std::env::var("VITRAL_CENAS").expect("VITRAL_CENAS"));
+        let gfx = Gfx::new().unwrap();
+        let (w, h) = (960u32, 540u32);
+        for scene in Scene::ALL {
+            for (n, time) in [(0, 0.4f32), (1, 40.0)] {
+                unsafe {
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: w,
+                        Height: h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                        ..Default::default()
+                    };
+                    let mut tex = None;
+                    gfx.device.CreateTexture2D(&desc, None, Some(&mut tex)).unwrap();
+                    let tex = tex.unwrap();
+                    let mut rtv = None;
+                    gfx.device.CreateRenderTargetView(&tex, None, Some(&mut rtv)).unwrap();
+                    let started = std::time::Instant::now();
+                    paint_scene(&gfx, scene, &rtv.unwrap(), (w, h), [0.0, 0.0], [1.92, 1.08], time);
+                    let read = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc };
+                    let mut copy = None;
+                    gfx.device.CreateTexture2D(&read, None, Some(&mut copy)).unwrap();
+                    let copy = copy.unwrap();
+                    gfx.ctx.CopyResource(&copy, &tex);
+                    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                    gfx.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+                    println!("{scene:?}: {:.1} ms", started.elapsed().as_secs_f32() * 1000.0);
+                    let mut out = Vec::new();
+                    out.extend_from_slice(b"BM");
+                    out.extend_from_slice(&(54 + w * h * 4).to_le_bytes());
+                    out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+                    out.extend_from_slice(&w.to_le_bytes());
+                    out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+                    out.extend_from_slice(&[1, 0, 32, 0]);
+                    out.extend_from_slice(&[0; 24]);
+                    for y in 0..h {
+                        out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), w as usize * 4));
+                    }
+                    gfx.ctx.Unmap(&copy, 0);
+                    std::fs::write(dir.join(format!("{}-{n}.bmp", scene.info().0)), out).unwrap();
+                }
+            }
+        }
     }
 }

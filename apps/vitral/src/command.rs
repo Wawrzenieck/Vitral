@@ -55,6 +55,8 @@ pub enum Cmd {
     Sticky(String),
     /// Régua de pixels na tela.
     Ruler,
+    /// Explorador de arquivos do Vitral.
+    Explorer,
     /// Modo leitura: escurece em volta da janela da frente.
     Reading,
     /// Abre a lista de abreviações do expansor de texto.
@@ -77,6 +79,8 @@ pub enum Cmd {
     Magnifier,
     /// Tema do Vitral (chave salva em `tema`, ex.: "pronto:oled" ou "vidro").
     VitralTheme(String),
+    /// Papel de parede animado: lista das cenas e do vídeo.
+    WallLive,
     /// Papel de parede só no monitor N (abre a escolha da imagem).
     WallOn(usize),
     /// Papel de parede panorâmico (uma imagem por todos os monitores).
@@ -409,6 +413,8 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Sticky(text), tr("Nova nota flutuante").into_owned(), "Fica por cima das janelas e salva sozinha"));
     } else if starts(&["regua", "regua de pixels", "ruler", "pixel ruler", "regla", "regle", "righello"]) {
         v.push(run(Cmd::Ruler, tr("Régua de pixels").into_owned(), "Arraste; R gira; setas movem 1 px; Esc fecha"));
+    } else if starts(&["explorador", "explorer", "arquivos", "files", "file explorer", "archivos", "fichiers", "explorateur", "esplora file"]) {
+        v.push(run(Cmd::Explorer, tr("Explorador de arquivos").into_owned(), "Suas pastas numa janela do Vitral (Ctrl+Alt+E)"));
     } else if starts(&["modo leitura", "leitura", "reading mode", "modo lectura", "mode lecture", "modalita lettura"]) {
         v.push(run(Cmd::Reading, tr("Modo leitura").into_owned(), "Escurece em volta da janela da frente (de novo desliga)"));
     } else if starts(&["expansoes", "abreviacoes", "expansor", "text expander", "abreviaturas", "abreviations"]) {
@@ -433,6 +439,11 @@ fn wall(low: &str) -> Option<Vec<Out>> {
         return None;
     }
     let mut v = Vec::new();
+    let live = ["anima", "vivo", "live", "video", "cena", "moving"].iter().any(|w| low.contains(w));
+    if live {
+        v.push(run(Cmd::WallLive, tr("Papel de parede animado").into_owned(), "Cenas ao vivo ou um vídeo seu, atrás dos ícones"));
+        return Some(v);
+    }
     let span = ["panoram", "span", "todos", "all", "tous", "tutti"].iter().any(|w| low.contains(w));
     if span {
         v.push(run(Cmd::WallSpan, tr("Papel de parede panorâmico").into_owned(), "Uma imagem atravessando todos os monitores"));
@@ -441,6 +452,7 @@ fn wall(low: &str) -> Option<Vec<Out>> {
     match nums.first() {
         Some(&m) if (1..=8).contains(&m) => v.push(run(Cmd::WallOn(m as usize), format!("{} · {} {m}", tr("Papel de parede"), tr("Monitor")), "Escolha a imagem só para este monitor")),
         _ if !span => {
+            v.push(run(Cmd::WallLive, tr("Papel de parede animado").into_owned(), "Cenas ao vivo ou um vídeo seu, atrás dos ícones"));
             v.push(run(Cmd::WallSpan, tr("Papel de parede panorâmico").into_owned(), "Uma imagem atravessando todos os monitores"));
             for m in 1..=crate::sys::monitors().len().clamp(1, 4) {
                 v.push(run(Cmd::WallOn(m), format!("{} · {} {m}", tr("Papel de parede"), tr("Monitor")), "Escolha a imagem só para este monitor"));
@@ -852,6 +864,7 @@ mod tests {
         assert_eq!(cmds("nota flutuante Comprar pão"), vec![Cmd::Sticky("Comprar pão".into())]);
         assert_eq!(cmds("post-it"), vec![Cmd::Sticky(String::new())]);
         assert_eq!(cmds("régua"), vec![Cmd::Ruler]);
+        assert_eq!(cmds("explorador"), vec![Cmd::Explorer]);
         assert_eq!(cmds("celular https://exemplo.com"), vec![Cmd::PhoneSend("https://exemplo.com".into())]);
         assert_eq!(cmds("enviar ao celular Oi, tudo bem?"), vec![Cmd::PhoneSend("Oi, tudo bem?".into())]);
         assert_eq!(cmds("на телефон привет"), vec![Cmd::PhoneSend("привет".into())]);
@@ -912,6 +925,8 @@ mod tests {
         assert_eq!(cmds("anotar"), vec![Cmd::Annotate(None)]);
         assert_eq!(cmds("organizar area de trabalho"), vec![Cmd::DeskOrganize]);
         assert_eq!(cmds("papel de parede panoramico"), vec![Cmd::WallSpan]);
+        assert_eq!(cmds("live wallpaper"), vec![Cmd::WallLive]);
+        assert_eq!(cmds("papel de parede animado"), vec![Cmd::WallLive]);
         assert_eq!(cmds("papel de parede monitor 2"), vec![Cmd::WallOn(2)]);
         assert_eq!(cmds("esconder ícones"), vec![Cmd::DeskIcons(Some(false))]);
         assert_eq!(cmds("area de trabalho").len(), 4);

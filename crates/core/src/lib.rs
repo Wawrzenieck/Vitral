@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod logging;
 pub mod paths;
 pub mod process_stats;
+pub mod safefile;
 pub mod settings;
 pub mod winver;
 

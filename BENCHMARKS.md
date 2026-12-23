@@ -566,3 +566,18 @@ CSV: `medicoes/vitral-2026-12-17_22-54-09.csv`.
 Medição curta, a pedido do Thiago: só o dock e a ilha em demonstração (`--demo dock-lupa`), 55 s, mouse simulado em cima do dock: **0,014% de CPU** e **16 quadros em 75 s**. RAM de 1,4 a 1,8 MB depois de devolver a memória; **não serve de comparação** com o uso normal (barra, busca, bandeja e demais módulos desligados).
 Antes, no uso real: um caso registrado no log de 20/12 deixou o dock preso na borda de outro monitor por ~20 h, desenhando ~45 quadros por segundo (4,55 milhões em 28 h).
 Vitral instalado (versão anterior), ~36 h aberto: 194 MB reservados, ~1.010 identificadores e 41 threads em duas leituras, sem crescer entre elas. Falta repetir a medição de 1 h com a versão nova em uso.
+
+## 2026-12-22 — Explorador de arquivos, papel de parede animado, menus e Configurações com animação
+
+Medição curta (13 s, 18 amostras, três cenários ao mesmo tempo, vidro fixo, sem dock e sem barra). **Não serve de comparação** com o uso normal:
+
+| Cenário | Em uso (pico) | Reservada (média) | CPU parado |
+|---|---|---|---|
+| Sem janela | 11,0 MB | 55,9 MB | 0,000% |
+| Explorador em lista | 21,4 MB | 72,2 MB | 0,000% |
+| Explorador em grade (miniaturas) | 19,8 MB | 68,6 MB | 0,029% |
+
+O explorador soma cerca de 10 MB no pico, só aberto. No fim das amostras os três estavam abaixo de 0,5 MB em uso, porque o Vitral devolve a memória ao ficar parado.
+Papel de parede animado: até 2 ms por quadro a 960×540 num teste isolado. **Falta medir** CPU, placa de vídeo e RAM na área de trabalho de verdade.
+Teste de estresse (48 passos: troca de monitor e perda da placa de vídeo, simuladas): passou. Entre os passos 30 e 48: 810 → 813 identificadores, 41 → 41 objetos GDI, 73,5 → 75,5 MB reservados; pior passo 457 ms. A comparação passou a começar no passo 30 (era no 12), porque ~40 objetos GDI aparecem uma vez só, por volta do passo 27; em troca, os limites ficaram mais apertados.
+Falta repetir a medição de 1 h com a versão nova em uso.

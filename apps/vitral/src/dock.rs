@@ -713,6 +713,7 @@ impl Dock {
 
     pub fn init_graphics(&mut self, gpu: &Gpu) -> windows_core::Result<()> {
         self.gfx = None;
+        drop(self.preview.take());
         let (w, h) = self.win_px();
         let surface = Surface::new(gpu, self.hwnd, w as u32, h as u32)?;
         let glass = GlassRenderer::new(gpu)?;
@@ -722,6 +723,7 @@ impl Dock {
         for it in &mut self.items {
             it.icon = None;
             it.icon_tried = false;
+            it.minis.clear();
         }
         self.dirty = true;
         self.bg_dirty = true;
@@ -1342,9 +1344,7 @@ impl Dock {
     fn save_pins(&self, settings: &mut Settings) {
         let v: Vec<&str> = self.items.iter().filter(|i| i.pinned).map(|i| i.app.launch.as_str()).filter(|s| !s.is_empty()).collect();
         settings.set("dock_fixados", &v.join("|"));
-        if let Err(e) = settings.save() {
-            log::warn!("dock: não deu para salvar os fixados: {e}");
-        }
+        settings.save_later();
     }
 
     // ---------- geometria (DIP, relativo à janela) ----------
@@ -2906,7 +2906,7 @@ impl Dock {
         let mut v: Vec<String> = self.custom_icons.iter().map(|(a, b)| format!("{a}>{b}")).collect();
         v.sort();
         settings.set("dock_icones", &v.join("|"));
-        let _ = settings.save();
+        settings.save_later();
     }
 
     /// Carrega os ícones de novo (trocou o ícone ou o pacote).

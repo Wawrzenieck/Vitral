@@ -84,10 +84,7 @@ fn read_lines(p: &PathBuf) -> Vec<String> {
 
 fn write_lines(p: &PathBuf, items: impl Iterator<Item = String>) {
     let body: String = items.map(|t| esc(&t) + "\n").collect();
-    let tmp = p.with_extension("tmp");
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, p);
-    }
+    let _ = vitral_core::safefile::write(p, body);
 }
 
 pub struct History {

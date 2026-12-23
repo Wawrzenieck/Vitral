@@ -108,6 +108,10 @@ pub fn of_window(fg: HWND) -> Option<Picked> {
     if fg.0.is_null() {
         return None;
     }
+    if crate::explorer::hwnd() == Some(fg) {
+        let files = crate::explorer::selection();
+        return (!files.is_empty()).then(|| Picked { files, at: cursor_or_center(fg) });
+    }
     let class = class_of(fg);
     let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()? };
     if class == "Progman" || class == "WorkerW" {
@@ -150,6 +154,9 @@ pub fn of_window(fg: HWND) -> Option<Picked> {
 /// Pasta aberta no Explorer desta janela (a aba visível). `None` se não for o Explorer.
 pub fn folder_of(fg: HWND) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::IShellItem;
+    if !fg.0.is_null() && crate::explorer::hwnd() == Some(fg) {
+        return crate::explorer::folder();
+    }
     if fg.0.is_null() || !matches!(class_of(fg).as_str(), "CabinetWClass" | "ExploreWClass") {
         return None;
     }

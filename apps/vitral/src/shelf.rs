@@ -38,7 +38,7 @@ impl Shelf {
 
     fn save(&self) {
         let body: String = self.files.iter().map(|p| format!("{}\n", p.display())).collect();
-        let _ = std::fs::write(&self.path, body);
+        let _ = vitral_core::safefile::write(&self.path, body);
     }
 
     /// Junta arquivos à prateleira (os novos ficam no começo).

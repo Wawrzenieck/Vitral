@@ -99,6 +99,8 @@ pub enum Action {
     MusicPulse,
     MusicColors,
     QuickLook,
+    Explorer,
+    ExplorerOpen,
     Welcome,
     PhonePair,
     PhoneKey,
@@ -153,6 +155,7 @@ pub enum Action {
     TextExpander,
     TextExpanderEdit,
     RestartPart,
+    UpdateCheck,
     WidgetClock,
     WidgetDate,
     WidgetWeather,
@@ -244,6 +247,7 @@ const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
 const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
 const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse. O atalho aparece ao parar o mouse na bolinha da barra.");
+const ROW_EXPLORER: Row = Row(Action::Explorer, "Explorador de arquivos", "Ctrl+Alt+E e as pastas do dock e da busca abrem no explorador do Vitral, com abas. Desligado: no do Windows.");
 const ROW_QUICKLOOK: Row = Row(Action::QuickLook, "Prévia rápida de arquivos", "Ctrl+Alt+P mostra a imagem, o PDF ou o vídeo selecionado no Explorer, sem abrir programa.");
 const ROW_SOUNDS: Row = Row(Action::UiSounds, "Sons do vidro", "Um toque discreto ao abrir a ilha, fixar um app e soltar um ícone arrastado.");
 const ROW_CONVERTER: Row = Row(Action::Converter, "Conversor de arquivos", "Ctrl+Alt+C, botão direito do Explorer ou soltar na ilha.");
@@ -253,13 +257,14 @@ const ROW_CLIP_IMAGES: Row = Row(Action::ClipImages, "Guardar imagens copiadas",
 const ROW_LYRICS: Row = Row(Action::Lyrics, "Letras sincronizadas", "Consulta o LRCLIB para a música atual.");
 const ROW_NOTIFICATIONS: Row = Row(Action::Notifications, "Notificações na ilha", "Mostra na ilha os avisos dos apps (o texto não sai do PC).");
 const ROW_EXPANDER: Row = Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo.");
+const ROW_UPDATE: Row = Row(Action::UpdateCheck, "Avisar quando sair versão nova", "Pergunta ao GitHub uma vez por dia. Não envia nada sobre você e não instala nada.");
 const ROW_NET: Row = Row(Action::NetMonitor, "Avisar quando a internet cair", "O Windows avisa quando a conexão cai ou volta; sem gastar dados.");
 const ROW_PHONE: Row = Row(Action::Phone, "Conexão com o celular", "Desligada, a porta fica fechada e não gasta memória.");
 const ROW_DESK_MONITORS: Row = Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta.");
 const ROW_WIN_MONITORS: Row = Row(Action::WinMonitors, "Janelas no lugar ao reconectar monitores", "Quando um monitor volta, cada janela volta para onde estava nele.");
 const ROW_MINI: Row = Row(Action::Mini, "Mini dock no topo", "Deixa os ícones pequenos visíveis em tela cheia compatível.");
 const ROW_WIDGETS: Row = Row(Action::Widgets, "Widgets na área de trabalho", "Liga os widgets atrás dos ícones. Escolha quais na página Widgets.");
-const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o vídeo e a Aurora ficam parados para poupar bateria.");
+const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o papel de parede animado fica parado para poupar bateria.");
 
 const PAGES: [Page; 21] = [
     Page {
@@ -375,7 +380,7 @@ const PAGES: [Page; 21] = [
         section: "Aparência",
         top: Top::None,
         rows: &[
-            Row(Action::Wallpaper, "Papel de parede", "Do Windows, Aurora (ondas de cor) ou um vídeo seu."),
+            Row(Action::Wallpaper, "Papel de parede animado", "Cinco cenas ao vivo ou um vídeo seu, atrás dos ícones. Pausa sozinho quando uma janela cobre a tela."),
             Row(Action::WallpaperVideo, "Vídeo do papel de parede", "Mudo e em repetição; pausa quando uma janela cobre a tela."),
             ROW_BATTERY,
             ROW_WIDGETS,
@@ -450,13 +455,15 @@ const PAGES: [Page; 21] = [
     },
     Page {
         name: "Ferramentas",
-        sub: "Conversor, expansor de texto e aviso da internet.",
+        sub: "Explorador, conversor, expansor de texto e aviso da internet.",
         icon: "\u{E90F}",
         section: "Produtividade",
         top: Top::None,
         rows: &[
             ROW_ASSISTANT,
             ROW_CONVERTER,
+            ROW_EXPLORER,
+            Row(Action::ExplorerOpen, "Abrir o explorador agora", "Suas pastas numa janela do Vitral (Ctrl+Alt+E)"),
             ROW_QUICKLOOK,
             ROW_EXPANDER,
             Row(Action::TextExpanderEdit, "Editar abreviações", "Abre a lista no Bloco de Notas. Salve e ela vale na hora."),
@@ -533,7 +540,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{E72E}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_PRINT, ROW_CLIP_IMAGES, ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_LYRICS, ROW_EXPANDER, ROW_PHONE, ROW_NET],
+        rows: &[ROW_PRINT, ROW_CLIP_IMAGES, ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_LYRICS, ROW_EXPANDER, ROW_PHONE, ROW_NET, ROW_UPDATE],
     },
     Page {
         name: "Diagnóstico",
@@ -545,9 +552,10 @@ const PAGES: [Page; 21] = [
             ROW_USAGE,
             Row(Action::Welcome, "Rever as boas-vindas", "Mostra de novo os 3 passos do primeiro uso: tema, idioma e lugar do dock."),
             ROW_RESTART,
-            Row(Action::Export, "Exportar configurações", "Guarda uma cópia de tudo num arquivo."),
-            Row(Action::Import, "Importar configurações", "Volta as configurações de uma cópia."),
+            Row(Action::Export, "Exportar tudo", "Configurações, dock, temas, regras, notas e tarefas num arquivo só, para trocar de PC ou formatar."),
+            Row(Action::Import, "Importar uma cópia", "Traz tudo de volta. O que você tem agora fica guardado antes."),
             Row(Action::RestoreSettings, "Configurações anteriores", "Volta para a cópia automática de um dia anterior (o Vitral guarda 7)."),
+            ROW_UPDATE,
         ],
     },
 ];
@@ -636,6 +644,8 @@ const SYNONYMS: &[(&str, &[&str])] = &[
     ("teclado", &["atalho", "tecla"]),
     ("tecla", &["atalho"]),
     ("hotkey", &["atalho"]),
+    ("pasta", &["explorador", "arquivos"]),
+    ("explorer", &["explorador"]),
     ("telefone", &["celular"]),
     ("phone", &["celular"]),
     ("musica", &["midia", "player", "letra"]),
@@ -654,6 +664,7 @@ const SYNONYMS: &[(&str, &[&str])] = &[
     ("relogio", &["hora", "data"]),
     ("hora", &["relogio"]),
     ("wallpaper", &["parede"]),
+    ("live", &["parede", "animado"]),
     ("fundo", &["parede"]),
     ("print", &["captura", "prints"]),
     ("captura", &["print"]),
@@ -810,7 +821,17 @@ struct Prefs {
     press: Option<Hit>,
     mouse: Option<(f32, f32)>,
     hits: Vec<(Hit, D2D_RECT_F)>,
+    /// Rolagem na tela e para onde ela está indo (desliza até lá).
     scroll: f32,
+    scroll_to: f32,
+    /// Quando a página atual entrou (as opções chegam uma atrás da outra) e de que lado.
+    page_at: Instant,
+    page_dir: f32,
+    /// Topo do realce da lista de páginas (desliza até a página atual).
+    nav_glow: Option<f32>,
+    /// Posição de cada chave (0 desligada, 1 ligada), por página e linha.
+    knobs: std::collections::HashMap<(usize, usize), f32>,
+    drawn: Instant,
     /// Rolagem da lista de páginas (quando não cabe na janela).
     nav_scroll: f32,
     snapshot: Snapshot,
@@ -873,7 +894,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
     let left = (area.left + area.right - w) / 2;
     let top = (area.top + area.bottom - h) / 2;
     let mut params = panel_params(RADIUS);
-    params.tint = [0.035, 0.04, 0.055, 0.8];
+    params.tint = [0.035, 0.04, 0.055, 0.86];
     params.cursor_radius = 140.0;
     params.cursor_intensity = 0.07;
     let mut win = GlassWin::new(gpu, RECT { left, top, right: left + w, bottom: top + h }, s, true, prints, params)?;
@@ -899,6 +920,12 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
         mouse: None,
         hits: Vec::new(),
         scroll: 0.0,
+        scroll_to: 0.0,
+        page_at: Instant::now(),
+        page_dir: 1.0,
+        nav_glow: None,
+        knobs: Default::default(),
+        drawn: Instant::now(),
         nav_scroll: 0.0,
         snapshot,
         preview_started: None,
@@ -967,6 +994,13 @@ fn with(f: impl FnOnce(&mut Prefs)) {
     });
 }
 
+/// Demonstração: abre direto numa página.
+pub fn show_page(name: &str) {
+    if let Some(i) = PAGES.iter().position(|p| p.name == name) {
+        with(|p| p.set_page(i));
+    }
+}
+
 pub fn sync(snapshot: Snapshot) {
     with(|p| {
         let before = p.preview_size();
@@ -975,7 +1009,7 @@ pub fn sync(snapshot: Snapshot) {
             // Abriu ou fechou o editor: começa do alto, na página das automações.
             p.page = FLOW_PAGE;
             p.row = 0;
-            p.scroll = 0.0;
+            p.enter(1.0);
             p.editing = false;
             p.search.set("");
             p.searching = false;
@@ -1166,10 +1200,20 @@ impl Prefs {
 
     fn set_scroll(&mut self, v: f32) {
         let v = v.clamp(0.0, self.max_scroll());
-        if (v - self.scroll).abs() > 0.1 {
-            self.scroll = v;
+        if (v - self.scroll_to).abs() > 0.1 {
+            self.scroll_to = v;
             self.dirty = true;
         }
+    }
+
+    /// Conteúdo novo na direita: volta ao alto e anima a entrada.
+    fn enter(&mut self, dir: f32) {
+        self.scroll = 0.0;
+        self.scroll_to = 0.0;
+        self.page_at = Instant::now();
+        self.page_dir = dir;
+        self.knobs.clear();
+        self.dirty = true;
     }
 
     fn nav_view_h(&self) -> f32 {
@@ -1208,18 +1252,18 @@ impl Prefs {
         let top = self.top_h() + self.row as f32 * (ROW_H + ROW_GAP);
         let bottom = top + ROW_H;
         let view = self.view_h();
-        if top < self.scroll {
+        if top < self.scroll_to {
             self.set_scroll(top);
-        } else if bottom > self.scroll + view {
+        } else if bottom > self.scroll_to + view {
             self.set_scroll(bottom - view);
         }
     }
 
     fn set_page(&mut self, page: usize) {
         if page != self.page || self.results() {
+            self.enter(if page < self.page { -1.0 } else { 1.0 });
             self.page = page;
             self.row = 0;
-            self.scroll = 0.0;
             self.hover = None;
             self.search.set("");
             self.searching = false;
@@ -1231,7 +1275,10 @@ impl Prefs {
     /// A busca mudou: volta para o primeiro resultado.
     fn search_changed(&mut self) {
         self.row = 0;
+        // Sem animar a cada letra digitada.
         self.scroll = 0.0;
+        self.scroll_to = 0.0;
+        self.knobs.clear();
         self.hover = None;
         self.dirty = true;
     }
@@ -1392,7 +1439,7 @@ impl Prefs {
                     let v = self.nav_scroll - delta * 48.0;
                     self.set_nav_scroll(v);
                 } else {
-                    let v = self.scroll - delta * 64.0;
+                    let v = self.scroll_to - delta * 84.0;
                     self.set_scroll(v);
                 }
                 (Some(LRESULT(0)), false)
@@ -1549,8 +1596,38 @@ impl Prefs {
         if !animating {
             self.preview_started = None;
         }
+        let still = crate::appearance::reduced_motion();
+        let dt = self.drawn.elapsed().as_secs_f32().clamp(0.004, 0.05);
+        self.drawn = Instant::now();
+        let mut moving = false;
         // Tudo o que o desenho lê, separado da janela (que o vidro precisa mutável).
         let max = self.max_scroll();
+        // A lista pode ter encolhido (opção que some): nunca passa do fim.
+        self.scroll_to = self.scroll_to.clamp(0.0, max);
+        let gap = self.scroll_to - self.scroll;
+        if still || gap.abs() < 0.3 {
+            self.scroll = self.scroll_to;
+        } else {
+            self.scroll += gap * (1.0 - (-dt * 18.0).exp());
+            moving = true;
+        }
+        let glow_to = nav_layout().into_iter().find(|(p, ..)| *p == Some(self.page)).map_or(0.0, |n| n.2);
+        let glow = match self.nav_glow {
+            Some(y) if !still && (glow_to - y).abs() > 0.3 => {
+                moving = true;
+                y + (glow_to - y) * (1.0 - (-dt * 22.0).exp())
+            }
+            _ => glow_to,
+        };
+        self.nav_glow = Some(glow);
+        let t_page = if still { 60.0 } else { self.page_at.elapsed().as_secs_f32() };
+        let page_dir = self.page_dir;
+        moving |= t_page < 0.6;
+        // Quanto a linha `i` já entrou (0 a 1), com freada no fim.
+        let arrive = |i: usize| {
+            let t = ((t_page - i.min(9) as f32 * 0.024) / 0.24).clamp(0.0, 1.0);
+            1.0 - (1.0 - t).powi(3)
+        };
         let view_h = self.view_h();
         let content_h = self.content_h();
         let psize = self.preview_size();
@@ -1566,6 +1643,9 @@ impl Prefs {
         let rows = self.rows();
         let editing = self.editing;
         let searching = self.searching;
+        let knob_page = if results { usize::MAX } else { self.page };
+        let knobs = &mut self.knobs;
+        let moving_ref = &mut moving;
         let edit = &mut self.edit;
         let search = &mut self.search;
         let (h1, brand, dwrite) = (&self.h1, &self.brand, &self.dwrite);
@@ -1573,6 +1653,7 @@ impl Prefs {
         // Chaves das regras: por cima das linhas (o clique na chave não abre o editor).
         let mut switches: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         let draw = |c: &Ctx| {
+            let whole = c;
             let d2d = c.d2d;
             let stroke = |r: D2D_RECT_F, radius: f32, width: f32| unsafe {
                 d2d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, c.brush, width, None);
@@ -1580,7 +1661,7 @@ impl Prefs {
             let (ar, ag, ab) = crate::appearance::accent();
             let light = crate::appearance::light();
             // Destaque mais claro para texto sobre o vidro escuro (mais escuro no modo claro).
-            let accent_text = |a: f32| {
+            let accent_text = |c: &Ctx, a: f32| {
                 if light {
                     c.color(ar * 0.7, ag * 0.7, ab * 0.7, a);
                 } else {
@@ -1619,6 +1700,18 @@ impl Prefs {
             // Lista de páginas, por seção (rola se não couber).
             let nav_clip = rect(12.0 * s, NAV_TOP * s - 4.0 * s, (SIDE - 14.0) * s, nav_view_h * s + 8.0 * s);
             unsafe { d2d.PushAxisAlignedClip(&nav_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            if !results {
+                // Realce da página atual: desliza de uma para a outra.
+                let r = rect(20.0 * s, (NAV_TOP + glow - nav_scroll) * s, (SIDE - 30.0) * s, TAB_H * s);
+                c.accent(0.20);
+                c.fill_round(r, 10.0 * s);
+                c.white(0.05);
+                c.fill_round(r, 10.0 * s);
+                c.accent(0.30);
+                stroke(r, 10.0 * s, 1.0 * s);
+                c.accent(1.0);
+                c.fill_round(rect(r.left + 5.0 * s, r.top + 8.0 * s, 3.0 * s, TAB_H * s - 16.0 * s), 1.5 * s);
+            }
             for (item, section, y, h) in nav_layout() {
                 let r = rect(20.0 * s, (NAV_TOP + y - nav_scroll) * s, (SIDE - 30.0) * s, h * s);
                 if r.bottom < nav_clip.top || r.top > nav_clip.bottom {
@@ -1632,23 +1725,19 @@ impl Prefs {
                 };
                 let page = &PAGES[i];
                 let sel = i == page_i && !results;
-                if sel {
-                    c.white(0.13);
-                    c.fill_round(r, 10.0 * s);
-                    c.white(0.10);
-                    stroke(r, 10.0 * s, 1.0 * s);
-                    c.accent(1.0);
-                    c.fill_round(rect(r.left + 5.0 * s, r.top + 8.0 * s, 3.0 * s, h * s - 16.0 * s), 1.5 * s);
-                } else if hover == Some(Hit::Tab(i)) {
-                    c.white(if press == Some(Hit::Tab(i)) { 0.10 } else { 0.06 });
-                    c.fill_round(r, 10.0 * s);
+                if !sel {
+                    let lv = crate::hoverfx::level(&r, hover == Some(Hit::Tab(i)));
+                    if lv > 0.002 {
+                        c.white(if press == Some(Hit::Tab(i)) { 0.10 } else { 0.065 } * lv);
+                        c.fill_round(r, 10.0 * s);
+                    }
                 }
                 if keys && in_tabs && i == page_i && active && !searching {
                     c.accent(0.9);
                     stroke(r, 10.0 * s, 1.5 * s);
                 }
                 if sel {
-                    accent_text(1.0);
+                    accent_text(c, 1.0);
                 } else {
                     c.white(0.6);
                 }
@@ -1695,7 +1784,7 @@ impl Prefs {
                 let ur = rect(close.left - 10.0 * s - lw - 46.0 * s, 22.0 * s, lw + 46.0 * s, 30.0 * s);
                 c.accent(if hover == Some(Hit::Undo) { if press == Some(Hit::Undo) { 0.4 } else { 0.3 } } else { 0.18 });
                 c.fill_round(ur, 15.0 * s);
-                accent_text(1.0);
+                accent_text(c, 1.0);
                 text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E7A7}", rect(ur.left + 12.0 * s, ur.top, 18.0 * s, 30.0 * s));
                 text::draw(d2d, &c.fonts.button, c.brush, &label, rect(ur.left + 34.0 * s, ur.top, lw + 4.0 * s, 30.0 * s));
                 hits.push((Hit::Undo, ur));
@@ -1710,16 +1799,23 @@ impl Prefs {
             } else {
                 (tr(PAGES[page_i].name).into_owned(), tr(PAGES[page_i].sub).into_owned())
             };
-            c.white(0.97);
-            text::draw(d2d, h1, c.brush, &title, rect(CX * s, 22.0 * s, header_right - CX * s, 36.0 * s));
-            c.white(0.55);
-            text::draw(d2d, &c.fonts.body, c.brush, &sub, rect(CX * s + 1.0, 60.0 * s, right - CX * s - 50.0 * s, 20.0 * s));
+            {
+                let k = arrive(0);
+                let c = &Ctx { alpha: whole.alpha * k, ..*whole };
+                let x = CX * s + (1.0 - k) * 10.0 * s;
+                c.white(0.97);
+                text::draw(d2d, h1, c.brush, &title, rect(x, 22.0 * s, header_right - CX * s, 36.0 * s));
+                c.white(0.55);
+                text::draw(d2d, &c.fonts.body, c.brush, &sub, rect(x + 1.0, 60.0 * s, right - CX * s - 50.0 * s, 20.0 * s));
+            }
 
             // --- opções (rolam se não couberem) ---
             let view = rect(CX * s - 4.0 * s, ROWS_TOP * s - 6.0 * s, right - CX * s + 8.0 * s, hp - ROWS_TOP * s - 12.0 * s);
             unsafe { d2d.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
             // Cartão do alto: resumo (Visão geral) ou prévia (páginas de aparência).
-            let card_top = ROWS_TOP * s - scroll * s;
+            let k0 = arrive(0);
+            let card_top = (ROWS_TOP - scroll + (1.0 - k0) * 16.0 * page_dir) * s;
+            let c = &Ctx { alpha: whole.alpha * k0, ..*whole };
             match top {
                 Top::None => {}
                 Top::Overview => {
@@ -1735,17 +1831,23 @@ impl Prefs {
                     }
                 }
             }
+            let c = whole;
             let mut y = (ROWS_TOP + top_h) * s - scroll * s;
+            let first_row = usize::from(top_h > 0.0);
             for (i, row) in rows.iter().enumerate() {
-                let r = rect(CX * s, y, right - CX * s, ROW_H * s);
+                let k = arrive(i + first_row);
+                let c = &Ctx { alpha: whole.alpha * k, ..*whole };
+                let r = rect(CX * s, y + (1.0 - k) * 16.0 * page_dir * s, right - CX * s, ROW_H * s);
                 y += (ROW_H + ROW_GAP) * s;
                 if r.bottom < view.top || r.top > view.bottom {
                     continue;
                 }
                 let over = hover == Some(Hit::Row(i));
-                c.white(if press == Some(Hit::Row(i)) { 0.14 } else if over { 0.10 } else { 0.06 });
+                // A chave do realce não muda com a rolagem.
+                let lv = crate::hoverfx::level(&rect(9000.0 + i as f32 * 4.0, 9000.0, 1.0, 1.0), over);
+                c.white(if press == Some(Hit::Row(i)) { 0.14 } else { 0.058 + 0.045 * lv });
                 c.fill_round(r, 16.0 * s);
-                c.white(if over { 0.15 } else { 0.08 });
+                c.white(0.08 + 0.09 * lv);
                 stroke(r, 16.0 * s, 1.0 * s);
                 if keys && !in_tabs && row_i == i && active {
                     c.accent(0.95);
@@ -1772,19 +1874,30 @@ impl Prefs {
                         if row.switch.is_some() && t.bottom > view.top && t.top < view.bottom {
                             switches.push((Hit::Switch(i), rect(t.left - 8.0 * s, t.top - 8.0 * s, tw + 16.0 * s, th + 16.0 * s)));
                         }
-                        if on {
-                            c.accent(0.95);
-                            c.fill_round(t, th * 0.5);
+                        // A bolinha desliza e a cor vem junto.
+                        let goal = f32::from(u8::from(on));
+                        let v = knobs.entry((knob_page, i)).or_insert(goal);
+                        if still || (*v - goal).abs() < 0.01 {
+                            *v = goal;
                         } else {
-                            c.white(0.14);
-                            c.fill_round(t, th * 0.5);
-                            c.white(0.2);
-                            stroke(t, th * 0.5, 1.0 * s);
+                            *v += (goal - *v) * (1.0 - (-dt * 20.0).exp());
+                            *moving_ref = true;
                         }
+                        let v = *v;
+                        c.white(0.14 * (1.0 - v));
+                        c.fill_round(t, th * 0.5);
+                        c.white(0.2 * (1.0 - v));
+                        stroke(t, th * 0.5, 1.0 * s);
+                        c.accent(0.95 * v);
+                        c.fill_round(t, th * 0.5);
                         let k = th - 6.0 * s;
-                        let kx = if on { t.right - 3.0 * s - k } else { t.left + 3.0 * s };
-                        c.color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.85 });
-                        c.fill_round(rect(kx, t.top + 3.0 * s, k, k), k * 0.5);
+                        // No meio do caminho ela estica um pouco.
+                        let long = k + 5.0 * s * (1.0 - (v * 2.0 - 1.0).abs());
+                        let kx = t.left + 3.0 * s + (tw - 6.0 * s - long) * v;
+                        c.color(0.0, 0.0, 0.0, 0.16);
+                        c.fill_round(rect(kx, t.top + 4.0 * s, long, k), k * 0.5);
+                        c.color(1.0, 1.0, 1.0, 0.85 + 0.15 * v);
+                        c.fill_round(rect(kx, t.top + 3.0 * s, long, k), k * 0.5);
                         tw + 18.0 * s
                     }
                     None => {
@@ -1794,13 +1907,13 @@ impl Prefs {
                         let cw = lw + 40.0 * s;
                         let chip = rect(r.right - 16.0 * s - cw, (r.top + r.bottom - ch) * 0.5, cw, ch);
                         if !label.is_empty() {
-                            c.accent(if over { 0.28 } else { 0.18 });
+                            c.accent(0.18 + 0.12 * lv);
                             c.fill_round(chip, ch * 0.5);
-                            accent_text(1.0);
+                            accent_text(c, 1.0);
                             text::draw(d2d, &c.fonts.button, c.brush, &label, rect(chip.left + 12.0 * s, chip.top, lw + 4.0 * s, ch));
                         }
-                        accent_text(0.9);
-                        text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E76C}", rect(chip.right - 24.0 * s, chip.top, 14.0 * s, ch));
+                        accent_text(c, 0.9);
+                        text::draw(d2d, &c.fonts.small_icon, c.brush, "\u{E76C}", rect(chip.right - 24.0 * s + 2.0 * s * lv, chip.top, 14.0 * s, ch));
                         cw + 16.0 * s
                     }
                 };
@@ -1845,7 +1958,7 @@ impl Prefs {
         let result = self.win.draw(gpu, capture, quality, shape, cursor, draw);
         hits.extend(switches);
         self.hits = hits;
-        self.dirty = animating;
+        self.dirty = animating || moving;
         result
     }
 }
@@ -2019,7 +2132,7 @@ mod tests {
 
     #[test]
     fn every_action_is_on_some_page() {
-        for id in 0..=Action::RestartPart as usize {
+        for id in 0..=Action::UpdateCheck as usize {
             assert!(Action::from_id(id).is_some(), "a opção {id} não está em nenhuma página");
         }
     }

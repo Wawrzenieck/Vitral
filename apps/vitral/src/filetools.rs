@@ -48,7 +48,7 @@ pub fn toggle_favorite(dir: &Path) -> bool {
         None => v.push(dir.to_path_buf()),
     }
     let text: String = v.iter().map(|p| format!("{}\n", p.display())).collect();
-    let _ = std::fs::write(favorites_file(), text);
+    let _ = vitral_core::safefile::write(&favorites_file(), text);
     had.is_none()
 }
 

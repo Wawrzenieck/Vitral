@@ -28,17 +28,19 @@ const CLASS_NAME: PCWSTR = w!("VitralMenu");
 
 /// Medidas em pixels lógicos (multiplicadas pela escala do monitor).
 const PAD: f32 = 6.0;
-const ROW: f32 = 28.0;
+const ROW: f32 = 30.0;
 const SEP: f32 = 9.0;
 const CHECK_COL: f32 = 28.0;
 const ARROW_COL: f32 = 24.0;
 const ACCEL_GAP: f32 = 30.0;
 const MIN_W: f32 = 190.0;
 const MAX_W: f32 = 560.0;
-const RADIUS: f32 = 10.0;
+const RADIUS: f32 = 13.0;
 /// Tempo parado em cima de um item com submenu até ele abrir (ou fechar o outro).
 const HOVER_DELAY: Duration = Duration::from_millis(220);
-const OPEN_ANIM: Duration = Duration::from_millis(130);
+const OPEN_ANIM: Duration = Duration::from_millis(210);
+/// Glifo da lixeira: o item de apagar ganha o tom de perigo.
+const TRASH: char = '\u{E74D}';
 
 #[derive(Clone, Default)]
 struct Entry {
@@ -177,6 +179,10 @@ struct Level {
     /// Abre para cima (cresce de baixo para cima na animação).
     up: bool,
     dirty: bool,
+    /// Realce que desliza de uma linha para a outra: (topo, altura, força).
+    glow: Option<(f32, f32, f32)>,
+    glow_moving: bool,
+    drawn: Instant,
 }
 
 impl Level {
@@ -202,39 +208,87 @@ impl Level {
         let t = (self.opened.elapsed().as_secs_f32() / OPEN_ANIM.as_secs_f32()).min(1.0);
         // Movimento reduzido: aparece já pronto.
         let e = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 - (1.0 - t).powi(3) };
-        let f = 0.92 + 0.08 * e;
+        let f = 0.88 + 0.12 * e;
+        let dt = self.drawn.elapsed().as_secs_f32().min(0.05);
+        self.drawn = Instant::now();
+        let want = self.hover.filter(|i| self.items.get(*i).is_some_and(Entry::selectable)).map(|i| self.rows[i]);
+        let still = crate::appearance::reduced_motion();
+        self.glow_moving = false;
+        self.glow = match (self.glow, want) {
+            // Aparece já na linha certa; depois disso, desliza.
+            (None, Some((y, h))) => {
+                self.glow_moving = !still;
+                Some((y, h, if still { 1.0 } else { 0.35 }))
+            }
+            (Some((y, h, a)), Some((ty, th))) => {
+                let k = if still { 1.0 } else { 1.0 - (-dt * 28.0).exp() };
+                let next = (y + (ty - y) * k, h + (th - h) * k, a + (1.0 - a) * k);
+                if (next.0 - ty).abs() < 0.3 && next.2 > 0.99 {
+                    Some((ty, th, 1.0))
+                } else {
+                    self.glow_moving = true;
+                    Some(next)
+                }
+            }
+            (Some((y, h, a)), None) => {
+                let a = if still { 0.0 } else { a * (-dt * 16.0).exp() };
+                self.glow_moving = a > 0.01;
+                (a > 0.01).then_some((y, h, a))
+            }
+            (None, None) => None,
+        };
         let h = (self.h * f).round().max(1.0);
         let shape = ShapeRect { x: 0.0, y: if self.up { self.h - h } else { 0.0 }, w: self.w, h };
-        let (items, rows, hover, w) = (&self.items, &self.rows, self.hover, self.w);
+        let (items, rows, glow, w) = (&self.items, &self.rows, self.glow, self.w);
+        let secs = if still { 60.0 } else { self.opened.elapsed().as_secs_f32() };
+        let up = self.up;
         let alpha = e;
         self.win.draw(env.gpu, env.capture, env.quality, shape, None, |c| {
             let c = Ctx { alpha, ..*c };
-            paint(&c, items, rows, hover, w, s);
+            paint(&c, items, rows, glow, w, s, secs, up);
         })?;
-        self.dirty = self.animating();
+        self.dirty = self.animating() || self.glow_moving;
         Ok(())
     }
 }
 
-fn paint(c: &Ctx, items: &[Entry], rows: &[(f32, f32)], hover: Option<usize>, w: f32, s: f32) {
+#[allow(clippy::too_many_arguments)]
+fn paint(c: &Ctx, items: &[Entry], rows: &[(f32, f32)], glow: Option<(f32, f32, f32)>, w: f32, s: f32, secs: f32, up: bool) {
     let f = c.fonts;
+    if let Some((y, h, a)) = glow {
+        let r = draw::rect(PAD * s, y, w - PAD * 2.0 * s, h);
+        c.accent(0.92 * a);
+        c.fill_round(r, 8.0 * s);
+        // Luz fina no alto do realce, como vidro.
+        c.color(1.0, 1.0, 1.0, 0.16 * a);
+        let line = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT { rect: draw::rect(r.left + 0.5, r.top + 0.5, r.right - r.left - 1.0, h - 1.0), radiusX: 8.0 * s, radiusY: 8.0 * s };
+        unsafe { c.d2d.DrawRoundedRectangle(&line, c.brush, s.max(1.0), None) };
+    }
+    let n = items.len();
+    let whole = c;
     for (i, (e, (top, h))) in items.iter().zip(rows).enumerate() {
+        // Entrada: as linhas chegam uma atrás da outra, a partir de onde o menu nasceu.
+        let order = (if up { n - 1 - i } else { i }).min(14) as f32;
+        let t = ((secs - order * 0.009) / 0.15).clamp(0.0, 1.0);
+        let k = 1.0 - (1.0 - t).powi(3);
+        let shift = (1.0 - k) * 7.0 * s * if up { 1.0 } else { -1.0 };
+        let c = &Ctx { alpha: whole.alpha * k, ..*whole };
         if e.separator {
-            c.white(0.13);
+            c.white(0.11);
             let y = (top + h * 0.5).floor();
             unsafe { c.d2d.FillRectangle(&draw::rect(PAD * 2.0 * s, y, w - PAD * 4.0 * s, s.max(1.0)), c.brush) };
             continue;
         }
+        let top = &(*top + shift);
         let row = draw::rect(PAD * s, *top, w - PAD * 2.0 * s, *h);
-        // O realce acende rápido e apaga devagar ao passar o mouse (sem piscar).
-        let lv = crate::hoverfx::level(&row, hover == Some(i) && !e.disabled);
-        let lit = lv > 0.5;
-        if lv > 0.002 {
-            c.accent(0.92 * lv);
-            c.fill_round(row, 6.0 * s);
-        }
+        // Texto branco quando o realce está em cima da linha.
+        let lit = glow.is_some_and(|(y, gh, a)| a > 0.5 && (y + gh * 0.5 - rows[i].0 - h * 0.5).abs() < h * 0.5);
+        let danger = e.icon == Some(TRASH) && !e.disabled && !lit;
         let ink = |a: f32| {
-            if lit {
+            if danger {
+                let (r, g, b) = crate::appearance::DANGER;
+                c.color(r, g, b, a);
+            } else if lit {
                 c.color(1.0, 1.0, 1.0, a);
             } else {
                 c.white(a);
@@ -351,6 +405,15 @@ impl Drop for Tracker {
 }
 
 impl Tracker {
+    /// Fecha os submenus além dos `keep` primeiros níveis, com a animação de saída.
+    fn cut(&mut self, keep: usize) {
+        while self.levels.len() > keep.max(1) {
+            if let Some(l) = self.levels.pop() {
+                crate::fadeout::push(l.win, 0.0, if l.up { 1.0 } else { 0.0 });
+            }
+        }
+    }
+
     fn open_level(&mut self, env: &Env, items: Vec<Entry>, anchor: RECT, flags: TRACK_POPUP_MENU_FLAGS, parent: Option<usize>, sub: bool) -> windows_core::Result<()> {
         let pt = POINT { x: anchor.left, y: anchor.top };
         let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
@@ -402,11 +465,11 @@ impl Tracker {
         y = y.clamp(work.top, (work.bottom - hi).max(work.top));
         let rect = RECT { left: x, top: y, right: x + wi, bottom: y + hi };
         let mut params = panel_params(RADIUS);
-        params.tint[3] = 0.62;
+        params.tint[3] = 0.74;
         params.body_alpha = 0.95;
         let win = GlassWin::new_class(CLASS_NAME, env.gpu, rect, s, false, env.prints, params)?;
         win.show(false);
-        self.levels.push(Level { win, items, rows, w, h, hover: None, parent, opened: Instant::now(), up, dirty: true });
+        self.levels.push(Level { win, items, rows, w, h, hover: None, parent, opened: Instant::now(), up, dirty: true, glow: None, glow_moving: false, drawn: Instant::now() });
         Ok(())
     }
 
@@ -416,7 +479,7 @@ impl Tracker {
 
     /// Abre o submenu do item `idx` do nível `lv` (fecha os mais fundos antes).
     fn open_sub(&mut self, env: &Env, lv: usize, idx: usize) {
-        self.levels.truncate(lv + 1);
+        self.cut(lv + 1);
         let Some(items) = self.levels[lv].items.get(idx).and_then(|e| e.sub.clone()) else { return };
         if items.is_empty() {
             return;
@@ -476,7 +539,7 @@ impl Tracker {
         self.pending = None;
         match idx.filter(|i| self.levels[lv].items[*i].sub.is_some() && !self.levels[lv].items[*i].disabled) {
             Some(i) => self.open_sub(env, lv, i),
-            None => self.levels.truncate(lv + 1),
+            None => self.cut(lv + 1),
         }
     }
 
@@ -573,9 +636,22 @@ pub fn track(menu: HMENU, flags: TRACK_POPUP_MENU_FLAGS, x: i32, y: i32, owner: 
     result as usize
 }
 
+/// Muda quando a placa de vídeo é refeita: um menu aberto fecha em vez de desenhar com a antiga.
+static GPU_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn gpu_changed() {
+    GPU_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
+    let generation = GPU_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
     let mut msg = MSG::default();
     loop {
+        if GPU_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+            log::info!("menu: fechado porque a parte gráfica foi refeita");
+            t.levels.clear();
+            return 0;
+        }
         unsafe {
             if GetForegroundWindow() != fg {
                 log::info!("menu: fechado porque outra janela ficou em primeiro plano");
@@ -625,14 +701,14 @@ fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
                                 if d == 0 {
                                     return 0;
                                 }
-                                t.levels.truncate(d);
+                                t.cut(d);
                             }
                             VK_MENU | VK_LWIN | VK_RWIN | VK_F10 => return 0,
                             VK_UP => t.step(false),
                             VK_DOWN => t.step(true),
                             VK_LEFT => {
                                 if d > 0 {
-                                    t.levels.truncate(d);
+                                    t.cut(d);
                                 }
                             }
                             VK_RIGHT | VK_RETURN | VK_SPACE => {
@@ -671,13 +747,14 @@ fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
         // tratadas acima podem ter trocado a etapa).
         crate::watchdog::idle();
         crate::watchdog::busy(crate::watchdog::Ui::Menu);
+        // Uma mensagem acima pode ter refeito a parte gráfica: não desenha com a antiga.
+        if GPU_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+            continue;
+        }
         let Some(env) = crate::app::menu_env() else { return 0 };
         t.fire_pending(&env);
-        if crate::hoverfx::busy() {
-            for l in t.levels.iter_mut() {
-                l.dirty = true;
-            }
-        }
+        // O laço principal está parado aqui: os submenus que saíram são destruídos por nós.
+        let _ = crate::fadeout::tick(Instant::now());
         for l in t.levels.iter_mut() {
             if l.dirty || l.animating() {
                 if let Err(e) = l.draw(&env) {
@@ -686,7 +763,7 @@ fn run(t: &mut Tracker, root: HWND, fg: HWND) -> u32 {
                 }
             }
         }
-        let busy = t.levels.iter().any(|l| l.animating() || l.dirty) || crate::hoverfx::busy();
+        let busy = t.levels.iter().any(|l| l.animating() || l.dirty);
         let wait = if busy {
             8
         } else if t.pending.is_some() {

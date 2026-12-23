@@ -227,8 +227,9 @@ pub fn is_app_window(h: HWND, own_pid: u32) -> bool {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
+        // Das nossas, só o explorador de arquivos é uma janela "de verdade".
         if pid == own_pid {
-            return false;
+            return class_name(h) == "VitralArquivos";
         }
         !matches!(class_name(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
@@ -764,7 +765,7 @@ fn bitmap_from_bgra(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1
     bitmap_from_bgra_raw(gpu, w, h, px)
 }
 
-fn bitmap_from_bgra_raw(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1> {
+pub(crate) fn bitmap_from_bgra_raw(gpu: &Gpu, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap1> {
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
         dpiX: 96.0,
@@ -779,8 +780,8 @@ unsafe fn bitmap_from_hbitmap(gpu: &Gpu, hbmp: HBITMAP) -> Option<ID2D1Bitmap1> 
     unsafe { bitmap_from_hbitmap_with(gpu, hbmp, false) }
 }
 
-/// `round`: ícone quadrado e opaco ganha cantos arredondados (para combinar no dock).
-unsafe fn bitmap_from_hbitmap_with(gpu: &Gpu, hbmp: HBITMAP, round: bool) -> Option<ID2D1Bitmap1> {
+/// Os pontos da imagem do Windows: (largura, altura, BGRA já multiplicado pela transparência).
+pub(crate) fn hbitmap_pixels(hbmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut bm = BITMAP::default();
         if GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) == 0 {
@@ -807,6 +808,14 @@ unsafe fn bitmap_from_hbitmap_with(gpu: &Gpu, hbmp: HBITMAP, round: bool) -> Opt
             return None;
         }
         premultiply_if_needed(&mut px);
+        Some((w, h, px))
+    }
+}
+
+/// `round`: ícone quadrado e opaco ganha cantos arredondados (para combinar no dock).
+unsafe fn bitmap_from_hbitmap_with(gpu: &Gpu, hbmp: HBITMAP, round: bool) -> Option<ID2D1Bitmap1> {
+    unsafe {
+        let (w, h, mut px) = hbitmap_pixels(hbmp)?;
         if round {
             crate::appicon::round_if_square(w, h, &mut px);
         }
@@ -902,7 +911,7 @@ pub fn failure_reason(code: isize) -> &'static str {
 
 /// Abre o app (atalho, executável ou app da loja).
 pub fn launch(target: &str) {
-    if target.is_empty() {
+    if target.is_empty() || open_here(target) {
         return;
     }
     log::info!("dock: abrindo {target}");
@@ -921,6 +930,34 @@ pub fn launch(target: &str) {
             report_failure(t, r);
         }
     });
+}
+
+/// Janela que recebe o pedido de abrir pastas no explorador do Vitral (0 = desligado).
+static FOLDERS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn folders_here(main: HWND) {
+    FOLDERS.store(main.0 as isize, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Pasta do disco (ou o próprio Vitral fixado no dock): abre no explorador do Vitral.
+fn open_here(target: &str) -> bool {
+    let main = FOLDERS.load(std::sync::atomic::Ordering::Relaxed);
+    let p = std::path::Path::new(target);
+    // Pasta de rede fica com o Windows: conferir se ela existe pode demorar segundos.
+    if main == 0 || !p.is_absolute() || target.starts_with(r"\\") {
+        return false;
+    }
+    let me = std::env::current_exe().is_ok_and(|e| e == p);
+    if !me && !p.is_dir() {
+        return false;
+    }
+    let ptr = if me { 0 } else { Box::into_raw(Box::new(p.to_path_buf())) as isize };
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let ok = unsafe { PostMessageW(Some(HWND(main as *mut _)), crate::explorer::WM_APP_OPEN, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(ptr)) }.is_ok();
+    if !ok && ptr != 0 {
+        drop(unsafe { Box::from_raw(ptr as *mut std::path::PathBuf) });
+    }
+    ok
 }
 
 /// Abre arquivos com um programa (arquivo solto em cima do app no dock).

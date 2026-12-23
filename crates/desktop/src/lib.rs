@@ -1,4 +1,4 @@
-//! Área de trabalho do Vitral: papel de parede animado (Aurora), em vídeo, e widgets atrás dos
+//! Área de trabalho do Vitral: papel de parede animado (cenas), em vídeo, e widgets atrás dos
 //! ícones. Uma thread própria, que só existe enquanto o módulo está ligado e que dorme quando
 //! nada aparece (janela maximizada por cima, tela cheia, economia de bateria).
 
@@ -28,7 +28,7 @@ pub enum Mode {
     /// O papel de parede do próprio Windows (o Vitral só desenha se houver widgets).
     Windows,
     /// Ondas lentas de cor.
-    Aurora,
+    Scene(Scene),
     /// Um arquivo de vídeo, mudo e em repetição.
     Video(PathBuf),
 }
@@ -121,8 +121,37 @@ pub struct Config {
     pub photos: Option<PathBuf>,
     /// Widgets sobre um cartão de vidro translúcido (desligado: só o texto com sombra).
     pub card: bool,
-    /// Fora da tomada, o vídeo e a Aurora param (a imagem fica parada).
+    /// Fora da tomada, o vídeo e as cenas param (a imagem fica parada).
     pub pause_on_battery: bool,
+}
+
+/// Cenas animadas desenhadas na hora pela placa de vídeo (sem arquivo e quase sem memória).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    Aurora,
+    Waves,
+    Stars,
+    Lights,
+    Silk,
+}
+
+impl Scene {
+    pub const ALL: [Scene; 5] = [Scene::Aurora, Scene::Waves, Scene::Stars, Scene::Lights, Scene::Silk];
+
+    /// (valor guardado na configuração, nome mostrado)
+    pub fn info(self) -> (&'static str, &'static str) {
+        match self {
+            Scene::Aurora => ("aurora", "Aurora"),
+            Scene::Waves => ("ondas", "Ondas"),
+            Scene::Stars => ("estrelas", "Noite estrelada"),
+            Scene::Lights => ("luzes", "Luzes"),
+            Scene::Silk => ("seda", "Seda"),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.info().0 == key)
+    }
 }
 
 impl Config {
@@ -364,13 +393,13 @@ fn windows_layout() -> (Vec<(windows::Win32::Foundation::RECT, PathBuf)>, bool) 
     }
 }
 
-/// Tamanho do buffer de cada monitor. Aurora sem widgets: metade (a imagem é suave). Vídeo:
+/// Tamanho do buffer de cada monitor. Cenas animadas: metade (a imagem é suave). Vídeo:
 /// no máximo o pedaço do vídeo que aparece (ampliar antes só gastaria memória). Com widgets o
 /// monitor principal fica na resolução inteira, para o texto sair nítido.
 /// Os widgets têm camada própria, então o fundo pode ser menor que a tela (a composição amplia).
 fn buffer_size(config: &Config, _primary: bool, screen: (u32, u32), video: Option<(u32, u32)>) -> (u32, u32) {
     match (&config.mode, video) {
-        (Mode::Aurora, _) => (screen.0.div_ceil(2), screen.1.div_ceil(2)),
+        (Mode::Scene(_), _) => (screen.0.div_ceil(2), screen.1.div_ceil(2)),
         (Mode::Video(_), Some((vw, vh))) if vw > 0 && vh > 0 => {
             let (sa, va) = (screen.0 as f32 / screen.1.max(1) as f32, vw as f32 / vh as f32);
             // Largura do pedaço do vídeo que cobre a tela (mesma proporção da tela).
@@ -395,7 +424,7 @@ mod tests {
         assert_eq!(buffer_size(&video, false, (1080, 1920), Some((1920, 1080))), (608, 1080));
         // Vídeo maior que a tela: a tela manda.
         assert_eq!(buffer_size(&video, false, (1920, 1080), Some((3840, 2160))), (1920, 1080));
-        let aurora = Config { mode: Mode::Aurora, widgets: true, items: Item::ALL.to_vec(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
+        let aurora = Config { mode: Mode::Scene(Scene::Aurora), widgets: true, items: Item::ALL.to_vec(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
         assert_eq!(buffer_size(&aurora, true, (2560, 1080), None), (1280, 540));
         assert_eq!(buffer_size(&aurora, false, (1920, 1080), None), (960, 540));
     }
@@ -456,7 +485,7 @@ fn run(shared: Arc<Shared>) {
         let now = Instant::now();
         if let Some(c) = inbox.config {
             let video_changed = c.mode != config.mode;
-            // A Aurora usa meia resolução onde não há widgets: mudar o modo refaz as janelas.
+            // As cenas usam meia resolução: mudar o modo refaz as janelas.
             need_build |= c.mode != config.mode
                 || c.widgets != config.widgets
                 || layer_height(&c.items, c.cities.len()) != layer_height(&config.items, config.cities.len());
@@ -524,7 +553,7 @@ fn run(shared: Arc<Shared>) {
             }
         }
         // Coberto por janela maximizada / tela cheia?
-        let animated = matches!(config.mode, Mode::Aurora | Mode::Video(_));
+        let animated = matches!(config.mode, Mode::Scene(_) | Mode::Video(_));
         if now.duration_since(last_cover) >= Duration::from_millis(if animated { 700 } else { 1500 }) {
             last_cover = now;
             let rects: Vec<_> = screens.iter().map(|s| s.rect).collect();
@@ -606,14 +635,14 @@ fn run(shared: Arc<Shared>) {
                 new_frame = v.tick();
             }
         }
-        let aurora_live = config.mode == Mode::Aurora && !saver;
+        let scene_live = matches!(config.mode, Mode::Scene(_)) && !saver;
         let time = start.elapsed().as_secs_f32();
         for (i, s) in screens.iter_mut().enumerate() {
             if covered.get(i).copied().unwrap_or(false) {
                 continue;
             }
             let draw = match &config.mode {
-                Mode::Aurora => aurora_live || s.dirty,
+                Mode::Scene(_) => scene_live || s.dirty,
                 Mode::Video(_) => new_frame || s.dirty,
                 Mode::Windows => s.dirty,
             };
@@ -637,8 +666,9 @@ fn run(shared: Arc<Shared>) {
                     let own = if layout.1 { None } else { layout.0.iter().find(|(r, _)| *r == s.rect).map(|(_, p)| p.as_path()) };
                     s.image(&gfx, own.or(wallpaper.0.as_deref()), wallpaper.1, span)
                 }
-                // Aurora, ou vídeo que não abriu: as ondas no lugar.
-                _ => s.aurora(&gfx, origin, if aurora_live { time } else { 0.0 }),
+                // Vídeo que não abriu: a Aurora parada no lugar.
+                (Mode::Scene(k), _) => s.scene(&gfx, *k, origin, time),
+                _ => s.scene(&gfx, Scene::Aurora, origin, 0.0),
             }
             s.present();
             s.dirty = false;
@@ -646,7 +676,7 @@ fn run(shared: Arc<Shared>) {
         // Dormir até o próximo quadro, a próxima checagem ou um aviso do app.
         let timeout = if !visible || saver {
             1500
-        } else if aurora_live {
+        } else if scene_live {
             33
         } else if video.as_ref().is_some_and(|v| v.playing) {
             15

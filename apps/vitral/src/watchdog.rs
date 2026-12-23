@@ -37,7 +37,7 @@ impl Ui {
         [Waiting, Messages, Drawing, Music, Lyrics, Cover, Menu, Fullscreen, Sound, Dock, Foreground, Timers, Taskbar, DrawIsland, DrawDock, DrawBar, DrawPanels, Desks, Bar, Launcher, Display, Agenda].get(v as usize).copied().unwrap_or(Messages)
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Ui::Waiting => "esperando",
             Ui::Messages => "tratando mensagens do Windows",
@@ -332,8 +332,23 @@ fn restart_exit_code(spawned_pid: Option<u32>, handoff_recorded: bool) -> u32 {
     }
 }
 
+/// Fecha e abre de novo a pedido da pessoa (para uma cópia importada valer). Só volta se falhar.
+pub fn relaunch() {
+    log::info!("abrindo o Vitral de novo");
+    relaunch_as(1);
+}
+
+/// Etapa que a tela está fazendo agora.
+pub fn stage() -> Ui {
+    unpack_activity(ACTIVITY.load(Relaxed)).1
+}
+
 fn restart_now(stage: Ui, n: u32) {
     log::error!("interface travada há mais de {} s em \"{}\"; reiniciando a ilha ({n}º reinício)", RESTART_AFTER_MS / 1000, stage.label());
+    relaunch_as(n);
+}
+
+fn relaunch_as(n: u32) {
     let mut args: Vec<String> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {

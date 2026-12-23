@@ -109,6 +109,7 @@ impl App {
                     Action::Language => {
                         vitral_core::i18n::apply_setting(self.settings.get("idioma"));
                         crate::preferences::relabel();
+                        crate::explorer::relabel();
                     }
                     Action::Wallpaper => self.sync_desktop(),
                     _ => crate::appearance::refresh_look(&self.settings),

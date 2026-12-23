@@ -18,6 +18,12 @@ pub fn push(win: GlassWin, ox: f32, oy: f32) {
     LIST.with_borrow_mut(|l| l.push((win, Instant::now() + d)));
 }
 
+/// Destrói todas já (a placa de vídeo delas vai embora).
+pub fn clear() {
+    let gone = LIST.with_borrow_mut(std::mem::take);
+    drop(gone);
+}
+
 /// Destrói as que já terminaram; devolve quando a próxima termina.
 pub fn tick(now: Instant) -> Option<Instant> {
     LIST.with_borrow_mut(|l| {

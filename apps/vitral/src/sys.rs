@@ -133,13 +133,14 @@ pub fn choose_settings_file(owner: HWND, save: bool) -> Option<String> {
         } else {
             CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
         };
-        let filters = [COMDLG_FILTERSPEC { pszName: w!("Vitral (*.ini)"), pszSpec: w!("*.ini") }];
+        // `.ini`: cópias antigas, só com as configurações.
+        let filters = [if save { COMDLG_FILTERSPEC { pszName: w!("Vitral (*.vitral)"), pszSpec: w!("*.vitral") } } else { COMDLG_FILTERSPEC { pszName: w!("Vitral (*.vitral, *.ini)"), pszSpec: w!("*.vitral;*.ini") } }];
         d.SetFileTypes(&filters).ok()?;
-        let _ = d.SetDefaultExtension(w!("ini"));
+        let _ = d.SetDefaultExtension(w!("vitral"));
         if save {
-            let _ = d.SetFileName(w!("vitral-configuracoes.ini"));
+            let _ = d.SetFileName(w!("Minha cópia.vitral"));
         }
-        let _ = d.SetTitle(&crate::text::tw(if save { "Exportar configurações" } else { "Importar configurações" }));
+        let _ = d.SetTitle(&crate::text::tw(if save { "Exportar tudo" } else { "Importar uma cópia" }));
         let options = d.GetOptions().ok()?;
         let _ = d.SetOptions(options | if save { FOS_OVERWRITEPROMPT } else { FOS_FILEMUSTEXIST });
         d.Show(Some(owner)).ok()?;
@@ -147,6 +148,17 @@ pub fn choose_settings_file(owner: HWND, save: bool) -> Option<String> {
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const _));
         path
+    }
+}
+
+/// (identificadores, objetos GDI, objetos USER) deste processo, para achar acúmulo.
+pub fn resources() -> (u32, u32, u32) {
+    use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount};
+    unsafe {
+        let p = GetCurrentProcess();
+        let mut n = 0;
+        let _ = GetProcessHandleCount(p, &mut n);
+        (n, GetGuiResources(p, GR_GDIOBJECTS), GetGuiResources(p, GR_USEROBJECTS))
     }
 }
 

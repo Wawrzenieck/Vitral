@@ -95,7 +95,7 @@ pub fn load() -> Vec<Option<Snap>> {
 pub fn save(all: &[Option<Snap>]) {
     let Some(f) = file() else { return };
     let text: Vec<String> = all.iter().map(|s| s.as_ref().map(Snap::to_line).unwrap_or_default()).collect();
-    if let Err(e) = std::fs::write(&f, text.join("\n")) {
+    if let Err(e) = vitral_core::safefile::write(&f, text.join("\n")) {
         log::warn!("som: não deu para guardar os perfis ({e})");
     }
 }

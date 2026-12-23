@@ -145,7 +145,7 @@ fn save(hwnd: HWND) {
             let mut r = RECT::default();
             let _ = GetWindowRect(hwnd, &mut r);
             let _ = std::fs::create_dir_all(dir());
-            let _ = std::fs::write(&note.file, format!("#pos {} {} {} {}\n{text}", r.left, r.top, r.right - r.left, r.bottom - r.top));
+            let _ = vitral_core::safefile::write(&note.file, format!("#pos {} {} {} {}\n{text}", r.left, r.top, r.right - r.left, r.bottom - r.top));
         }
         note.dirty = false;
     });

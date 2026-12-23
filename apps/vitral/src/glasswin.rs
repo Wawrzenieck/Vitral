@@ -129,7 +129,7 @@ impl GlassWin {
     /// Mostra com entrada suave (esmaece e cresce a partir de `ox`, `oy`, frações da janela).
     pub fn show_animated(&self, activate: bool, ox: f32, oy: f32) {
         if !crate::appearance::reduced_motion() {
-            let _ = self.surface.animate_in(ox, oy, 0.94, 0.17);
+            let _ = self.surface.animate_in(ox, oy, 0.95, if oy < 0.5 { -8.0 } else { 12.0 } * self.scale, 0.24);
         }
         self.show(activate);
     }
@@ -140,8 +140,8 @@ impl GlassWin {
         if crate::appearance::reduced_motion() {
             return None;
         }
-        let secs = 0.13;
-        self.surface.animate_out(ox, oy, 0.95, secs).ok()?;
+        let secs = 0.15;
+        self.surface.animate_out(ox, oy, 0.94, secs).ok()?;
         Some(std::time::Duration::from_secs_f32(secs + 0.02))
     }
 

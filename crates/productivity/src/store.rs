@@ -137,8 +137,9 @@ fn unesc(s: &str) -> String {
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
-        let text = std::fs::read_to_string(&path)
-            .or_else(|_| std::fs::read_to_string(path.with_extension("bak")))
+        // O arquivo certo tem sempre a linha do começo: vazio ou estragado, vale a cópia.
+        let text = vitral_core::safefile::read_text(&path)
+            .or_else(|| vitral_core::safefile::read_text(&path.with_extension("bak")))
             .unwrap_or_default();
         let mut s = Self::parse(&text);
         s.path = Some(path);
@@ -184,14 +185,11 @@ impl Store {
     /// Grava (o arquivo anterior vira .bak).
     pub fn save(&self) {
         let Some(p) = &self.path else { return };
-        if p.exists() {
+        if vitral_core::safefile::read_text(p).is_some() {
             let _ = std::fs::copy(p, p.with_extension("bak"));
         }
-        let tmp = p.with_extension("tmp");
-        if std::fs::write(&tmp, self.serialize()).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
-        } else {
-            log::warn!("produtividade: não consegui gravar {}", p.display());
+        if let Err(e) = vitral_core::safefile::write(p, self.serialize()) {
+            log::warn!("produtividade: não consegui gravar {} ({e})", p.display());
         }
     }
 

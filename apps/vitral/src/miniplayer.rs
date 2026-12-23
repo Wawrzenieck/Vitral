@@ -35,6 +35,8 @@ pub struct View {
     pub can_next: bool,
     /// Progresso (0..1); None = duração desconhecida.
     pub frac: Option<f32>,
+    /// Duração (zero = desconhecida).
+    pub total: std::time::Duration,
     pub accent: [f32; 3],
     pub art: Option<ID2D1Bitmap1>,
 }
@@ -62,6 +64,10 @@ struct Mini {
     tracking: bool,
     /// Arrastando: onde o mouse pegou a janela (pixels da janela) e se já mexeu.
     drag: Option<(i32, i32, bool)>,
+    /// Arrastando a barrinha do progresso: o ponto escolhido (0..1).
+    seek: Option<f32>,
+    /// A barrinha pode ser usada (a duração é conhecida).
+    can_seek: bool,
     playing: bool,
 }
 
@@ -126,7 +132,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, at: POINT, saved: Option<(i32,
         SetTimer(Some(win.hwnd), TIMER, 1000, None);
     }
     log::info!("mini player: aberto");
-    OPEN.with(|o| *o.borrow_mut() = Some(Mini { win, owner, dirty: true, opened: Instant::now(), cursor: None, tracking: false, drag: None, playing: false }));
+    OPEN.with(|o| *o.borrow_mut() = Some(Mini { win, owner, dirty: true, opened: Instant::now(), cursor: None, tracking: false, drag: None, seek: None, can_seek: false, playing: false }));
     Ok(())
 }
 
@@ -163,6 +169,22 @@ fn with<R>(f: impl FnOnce(&mut Mini) -> R) -> Option<R> {
     OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
+/// Demonstração: como se a pessoa estivesse arrastando a barrinha.
+pub fn demo_drag(f: f32) {
+    with(|m| {
+        let (w, h) = m.win.size_px();
+        let l = layout(m.win.scale, w, h);
+        m.seek = Some(f);
+        m.cursor = Some((l.bar.left + (l.bar.right - l.bar.left) * f, l.bar.top));
+        m.dirty = true;
+    });
+}
+
+/// Ponto da barrinha (0..1) embaixo do mouse; fora das pontas vale a ponta.
+fn bar_frac(bar: &D2D_RECT_F, x: f32) -> f32 {
+    ((x - bar.left) / (bar.right - bar.left).max(1.0)).clamp(0.0, 1.0)
+}
+
 pub fn invalidate() {
     with(|m| m.dirty = true);
 }
@@ -182,6 +204,12 @@ pub fn frame(gpu: &Gpu, capture: Option<&Capture>, quality: Quality, view: Optio
         }
         m.dirty = false;
         m.playing = view.is_some_and(|v| v.playing);
+        m.can_seek = view.is_some_and(|v| v.frac.is_some());
+        // A música trocou ou parou no meio do arrasto: solta.
+        if !m.can_seek {
+            m.seek = None;
+        }
+        let seek = m.seek;
         let s = m.win.scale;
         let (wp, hp) = m.win.size_px();
         let shape = ShapeRect { x: 0.0, y: 0.0, w: wp, h: hp };
@@ -224,8 +252,15 @@ pub fn frame(gpu: &Gpu, capture: Option<&Capture>, quality: Quality, view: Optio
             c.white(0.97 * k);
             let title = if v.title.is_empty() { "Sem título" } else { &v.title };
             text::draw(c.d2d, &c.fonts.title, c.brush, title, l.title);
-            c.white(0.65 * k);
-            text::draw(c.d2d, &c.fonts.body, c.brush, &v.artist, l.artist);
+            // Com o mouse na barrinha, o tempo entra no lugar do artista.
+            let on_bar = seek.is_some() || (v.frac.is_some() && hover(&l.bar_hit));
+            c.white(if on_bar { 0.92 } else { 0.65 } * k);
+            if let (true, Some(f)) = (on_bar, seek.or_else(|| cursor.map(|(x, _)| bar_frac(&l.bar, x)))) {
+                let t = format!("{} / {}", crate::draw::fmt_time(v.total.mul_f32(f)), crate::draw::fmt_time(v.total));
+                text::draw(c.d2d, &c.fonts.body, c.brush, &t, l.artist);
+            } else {
+                text::draw(c.d2d, &c.fonts.body, c.brush, &v.artist, l.artist);
+            }
             let btn = |r: D2D_RECT_F, g: &str, on: bool| {
                 if on && hover(&r) {
                     c.white(0.12 * k);
@@ -242,13 +277,22 @@ pub fn frame(gpu: &Gpu, capture: Option<&Capture>, quality: Quality, view: Optio
             if crate::appearance::light() { c.color(1.0, 1.0, 1.0, 0.97 * k) } else { c.color(0.05, 0.05, 0.07, 0.95 * k) }
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, if v.playing { glyph::PAUSE } else { glyph::PLAY }, l.play);
             // Progresso fino embaixo, na cor da capa.
-            if let Some(f) = v.frac {
-                let h = l.bar.bottom - l.bar.top;
-                c.white(0.14 * k);
-                c.fill_round(l.bar, h * 0.5);
+            if let Some(f) = seek.or(v.frac) {
+                // Engrossa para cima e para baixo quando dá para pegar.
+                let grow = if on_bar { 1.0 * s } else { 0.0 };
+                let bar = D2D_RECT_F { top: l.bar.top - grow, bottom: l.bar.bottom + grow, ..l.bar };
+                let h = bar.bottom - bar.top;
+                c.white(if on_bar { 0.22 } else { 0.14 } * k);
+                c.fill_round(bar, h * 0.5);
                 c.color(acc[0], acc[1], acc[2], 0.95 * k);
-                let w = (l.bar.right - l.bar.left) * f.clamp(0.0, 1.0);
-                c.fill_round(D2D_RECT_F { right: l.bar.left + w.max(h), ..l.bar }, h * 0.5);
+                let w = (bar.right - bar.left) * f.clamp(0.0, 1.0);
+                c.fill_round(D2D_RECT_F { right: bar.left + w.max(h), ..bar }, h * 0.5);
+                if on_bar {
+                    let r = if seek.is_some() { 6.0 } else { 5.0 } * s;
+                    let (cx, cy) = ((bar.left + w).clamp(bar.left + r, bar.right - r), (bar.top + bar.bottom) * 0.5);
+                    c.white(0.98 * k);
+                    c.fill_round(rect(cx - r, cy - r, r * 2.0, r * 2.0), r);
+                }
             }
             // Fechar: só aparece com o mouse em cima.
             if cursor.is_some() {
@@ -268,6 +312,7 @@ pub fn frame(gpu: &Gpu, capture: Option<&Capture>, quality: Quality, view: Optio
 /// Mensagens da janela: (resposta, ações). `gpu` serve para mover a janela ao arrastar.
 pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LRESULT>, Vec<Out>) {
     let mut out = Vec::new();
+    let mut release = false;
     let r = with(|m| {
         let pt = || ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
         match msg {
@@ -287,6 +332,10 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
                 if !m.tracking {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: m.win.hwnd, dwHoverTime: 0 };
                     m.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                }
+                if m.seek.is_some() {
+                    let (wp_, hp_) = m.win.size_px();
+                    m.seek = Some(bar_frac(&layout(m.win.scale, wp_, hp_).bar, x as f32));
                 }
                 if let Some((ox, oy, moved)) = m.drag {
                     let mut c = POINT::default();
@@ -318,6 +367,14 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
                 let (wp_, hp_) = m.win.size_px();
                 let l = layout(m.win.scale, wp_, hp_);
                 let (fx, fy) = (x as f32, y as f32);
+                if m.can_seek && hit(&l.bar_hit, fx, fy) && !hit(&l.art, fx, fy) {
+                    m.seek = Some(bar_frac(&l.bar, fx));
+                    m.dirty = true;
+                    unsafe {
+                        SetCapture(m.win.hwnd);
+                    }
+                    return Some(LRESULT(0));
+                }
                 let on_button = [l.prev, l.play, l.next, l.close, l.bar_hit, l.art].iter().any(|r| hit(r, fx, fy));
                 if !on_button {
                     m.drag = Some((x, y, false));
@@ -327,11 +384,23 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
                 }
                 Some(LRESULT(0))
             }
+            // Outra janela tomou o mouse no meio do arrasto: desiste, sem pular a música.
+            WM_CAPTURECHANGED => {
+                if m.seek.take().is_some() {
+                    m.dirty = true;
+                }
+                m.drag = None;
+                Some(LRESULT(0))
+            }
             WM_LBUTTONUP => {
+                if let Some(f) = m.seek.take() {
+                    out.push(Out::Seek(f));
+                    m.dirty = true;
+                    release = true;
+                    return Some(LRESULT(0));
+                }
                 if let Some((_, _, moved)) = m.drag.take() {
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
+                    release = true;
                     if moved {
                         out.push(Out::Moved(m.win.rect.left, m.win.rect.top));
                     }
@@ -349,8 +418,6 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
                     out.push(Out::Next);
                 } else if hit(&l.prev, fx, fy) {
                     out.push(Out::Prev);
-                } else if hit(&l.bar_hit, fx, fy) {
-                    out.push(Out::Seek(((fx - l.bar.left) / (l.bar.right - l.bar.left)).clamp(0.0, 1.0)));
                 } else if hit(&l.art, fx, fy) || hit(&l.title, fx, fy) {
                     out.push(Out::Focus);
                 }
@@ -365,8 +432,31 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
         }
     })
     .flatten();
+    // Fora do empréstimo: soltar o mouse manda WM_CAPTURECHANGED de volta na hora.
+    if release {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
     if out.iter().any(|o| matches!(o, Out::Closed)) {
         close();
     }
     (r, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_position_stays_inside() {
+        let l = layout(1.5, W * 1.5, H * 1.5);
+        assert_eq!(bar_frac(&l.bar, l.bar.left - 50.0), 0.0);
+        assert_eq!(bar_frac(&l.bar, l.bar.right + 50.0), 1.0);
+        assert!((bar_frac(&l.bar, (l.bar.left + l.bar.right) * 0.5) - 0.5).abs() < 0.001);
+        // A área de pegar a barrinha não cobre os botões.
+        for b in [l.prev, l.play, l.next, l.close] {
+            assert!(b.bottom <= l.bar_hit.top || b.right <= l.bar_hit.left, "botão por cima da barrinha");
+        }
+    }
 }

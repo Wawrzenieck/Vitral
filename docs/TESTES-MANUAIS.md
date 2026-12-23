@@ -71,7 +71,7 @@ Abrir o Vitral:
       Escolha o tema "Pôr do sol" e depois volte para o seu tema.
 
 ## Área de trabalho
-- [ ] Configurações → Área de trabalho → Papel de parede "Aurora". No notebook, tire da tomada:
+- [ ] Configurações → Área de trabalho → Papel de parede animado › "Aurora". No notebook, tire da tomada:
       em até 5 s a Aurora para. Ponha na tomada: volta a se mexer.
       (Para não pausar, desligue "Pausar na bateria".)
 
@@ -367,3 +367,13 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Entre numa chamada (Discord, Teams, WhatsApp): depois de 10 s com o microfone em uso, a ilha mostra "Chamada · app" com o tempo correndo.
 4. Faixa de jogo: agora mostra também a temperatura da placa de vídeo e o uso de memória.
 5. Configurações → Aparência → **Widgets**: ligue/desligue cada widget (relógio, data, clima, relógio mundial, lembrete, tarefas, temporizador, baterias, sistema, música, foto). Escolha as cidades e a pasta das fotos. A camada muda de tamanho conforme o que está ligado.
+
+## Explorador, papel de parede animado, cópia completa (dez/2026)
+1. Ctrl+Alt+E: abre o explorador do Vitral. Entre numa pasta, volte com o botão lateral do mouse, abra uma aba (Ctrl+T) e troque entre lista e grade.
+2. Numa pasta de teste: crie uma pasta, renomeie (F2), copie e cole, apague (Del) e desfaça (Ctrl+Z). Arraste um arquivo para outra pasta e depois para a Lixeira da lateral.
+3. Botão direito num arquivo: o menu entra e sai com animação. "Mostrar no Explorador do Windows" abre a pasta no do Windows.
+4. Configurações › Área de trabalho › Papel de parede animado: experimente as 5 cenas e um vídeo seu. Os ícones continuam na frente? Cubra a tela com uma janela: ele pausa. "Do Windows (parado)" desliga.
+5. Configurações: troque de página, role e ligue uma chave. Tudo desliza sem tranco?
+6. Mini player: arraste a barrinha da música.
+7. Configurações › Diagnóstico › Exportar tudo: guarde o arquivo num lugar só seu (ele leva notas, tarefas e o link da agenda).
+8. Suspenda o PC e volte: dock, barra e ilha aparecem normais. Desligue e ligue um monitor: idem.

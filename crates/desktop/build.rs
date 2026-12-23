@@ -5,7 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SHADERS: &[(&str, &str, &str)] = &[("VSFull", "vs_5_0", "wallpaper_vs.cso"), ("PSAurora", "ps_5_0", "wallpaper_aurora.cso")];
+const SHADERS: &[(&str, &str, &str)] = &[
+    ("VSFull", "vs_5_0", "wallpaper_vs.cso"),
+    ("PSAurora", "ps_5_0", "wallpaper_aurora.cso"),
+    ("PSWaves", "ps_5_0", "wallpaper_waves.cso"),
+    ("PSStars", "ps_5_0", "wallpaper_stars.cso"),
+    ("PSLights", "ps_5_0", "wallpaper_lights.cso"),
+    ("PSSilk", "ps_5_0", "wallpaper_silk.cso"),
+];
 
 fn find_fxc() -> PathBuf {
     if let Some(p) = std::env::var_os("VITRAL_FXC") {

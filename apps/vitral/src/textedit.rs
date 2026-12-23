@@ -54,6 +54,12 @@ impl TextEdit {
         self.scroll = 0.0;
     }
 
+    /// Deixa escolhido o pedaço `a..b` (bytes).
+    pub fn select(&mut self, a: usize, b: usize) {
+        self.anchor = a.min(self.text.len());
+        self.caret = b.min(self.text.len());
+    }
+
     pub fn take(&mut self) -> String {
         let t = std::mem::take(&mut self.text);
         self.caret = 0;

@@ -642,6 +642,13 @@ impl TopBar {
         false
     }
 
+    /// O PC acordou: confere o espaço reservado já, sem o descanso entre um pedido e outro.
+    pub fn check_reserved_soon(&mut self) {
+        self.last_reserve_fix = None;
+        self.reserve_fails = 0;
+        self.dirty = true;
+    }
+
     /// O Explorer reiniciou: o lugar reservado precisa ser pedido de novo.
     pub fn place_appbar_again(&mut self) {
         self.appbar = false;

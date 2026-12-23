@@ -63,6 +63,17 @@ pub fn set_on_monitor(n: usize, path: &str) -> Result<(), &'static str> {
     }
 }
 
+/// A mesma imagem em todos os monitores.
+pub fn set_all(path: &str) -> Result<(), &'static str> {
+    let w = api().ok_or("O Windows não deixou trocar o papel de parede.")?;
+    unsafe {
+        if w.GetPosition().is_ok_and(|p| p == DWPOS_SPAN) {
+            let _ = w.SetPosition(DWPOS_FILL);
+        }
+        w.SetWallpaper(PCWSTR::null(), &HSTRING::from(path)).map_err(|_| "O Windows não aceitou essa imagem.")
+    }
+}
+
 /// Uma imagem atravessando todos os monitores (panorâmica).
 pub fn set_span(path: &str) -> Result<(), &'static str> {
     let w = api().ok_or("O Windows não deixou trocar o papel de parede.")?;

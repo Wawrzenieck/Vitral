@@ -292,7 +292,7 @@ pub fn save_layout() -> usize {
         return 0;
     }
     let _ = std::fs::create_dir_all(layout_dir());
-    let _ = std::fs::write(layout_file(&monitors_key()), to_text(&icons));
+    let _ = vitral_core::safefile::write(&layout_file(&monitors_key()), to_text(&icons));
     icons.len()
 }
 

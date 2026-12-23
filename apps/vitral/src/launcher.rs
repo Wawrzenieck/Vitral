@@ -40,9 +40,9 @@ const ROW: f32 = 48.0;
 const ROWS: usize = 9;
 const TOP: f32 = 70.0;
 /// Botão "Adicionar app" no topo da grade (x, y, largura, altura).
-const ADD_BTN: (f32, f32, f32, f32) = (GW - 296.0, 20.0, 136.0, 30.0);
+const ADD_BTN: (f32, f32, f32, f32) = (GW - 160.0, 20.0, 136.0, 30.0);
 /// Engrenagem ao lado do "Adicionar app": abre as Configurações do Windows.
-const SET_BTN: (f32, f32, f32, f32) = (GW - 334.0, 20.0, 30.0, 30.0);
+const SET_BTN: (f32, f32, f32, f32) = (GW - 198.0, 20.0, 30.0, 30.0);
 
 fn in_btn(b: (f32, f32, f32, f32), p: (f32, f32)) -> bool {
     p.0 >= b.0 && p.0 < b.0 + b.2 && p.1 >= b.1 && p.1 < b.1 + b.3
@@ -196,7 +196,7 @@ impl SearchData {
             }
         };
         let body: String = self.grid_pins.iter().map(|p| format!("{p}\n")).collect();
-        let _ = std::fs::write(&self.grid_pins_path, body);
+        let _ = vitral_core::safefile::write(&self.grid_pins_path, body);
         on
     }
 
@@ -206,7 +206,7 @@ impl SearchData {
         self.grid_pins = order;
         self.grid_pins.extend(rest);
         let body: String = self.grid_pins.iter().map(|p| format!("{p}\n")).collect();
-        let _ = std::fs::write(&self.grid_pins_path, body);
+        let _ = vitral_core::safefile::write(&self.grid_pins_path, body);
     }
 
     fn used(&mut self, key: &str) {
@@ -421,8 +421,8 @@ impl Launcher {
         // A grade fica no meio da tela, acima do dock; a busca, mais para cima.
         let top = if grid { m.top + ((m.bottom - m.top) - h) / 2 } else { m.top + ((m.bottom - m.top) as f32 * 0.18) as i32 };
         let rc = RECT { left, top, right: left + w, bottom: (top + h).min(m.bottom - 8) };
-        let mut params = panel_params(18.0);
-        params.tint = [0.04, 0.045, 0.06, 0.72];
+        let mut params = panel_params(if grid { 24.0 } else { 18.0 });
+        params.tint = [0.04, 0.045, 0.06, if grid { 0.80 } else { 0.74 }];
         let win = GlassWin::new(gpu, rc, s, true, prints, params)?;
         crate::shelf::accept_drops(win.hwnd);
         win.show_animated(true, 0.5, if grid { 0.5 } else { 0.0 });
@@ -1040,8 +1040,13 @@ impl Launcher {
             c.white(0.55);
             text::draw(c.d2d, &c.fonts.icon, c.brush, G_SEARCH, sr(rect(20.0, 14.0, 30.0, 40.0)));
             edit.draw(c, &dw, &c.fonts.title, sr(rect(54.0, 18.0, SET_BTN.0 - 64.0, 32.0)), true, false);
-            c.white(0.38);
-            text::draw(c.d2d, &c.fonts.body_right, c.brush, &count, sr(rect(GW - 150.0, 24.0, 126.0, 22.0)));
+            // Rodapé: uma faixa mais clara com as dicas e quantos apps há.
+            c.white(0.035);
+            unsafe { c.d2d.FillRectangle(&sr(rect(0.0, GH - 42.0, GW, 42.0)), c.brush) };
+            c.white(0.07);
+            unsafe { c.d2d.FillRectangle(&sr(rect(0.0, GH - 42.0, GW, 1.0)), c.brush) };
+            c.white(0.5);
+            text::draw(c.d2d, &c.fonts.small_right, c.brush, &count, sr(rect(GW - 126.0, GH - 32.0, 102.0, 20.0)));
             // Botão para pôr programas que não aparecem sozinhos (portáteis, por exemplo).
             let (bx, by, bw, bh) = ADD_BTN;
             c.white(crate::hoverfx::mix(&sr(rect(bx, by, bw, bh)), add_hover, 0.1, 0.2));
@@ -1068,26 +1073,30 @@ impl Launcher {
             // Destaque do escolhido: desliza de um app para o outro.
             if !cells.is_empty() && sel < total {
                 let (hx, hy) = (20.0 + hl.0, TOP + hl.1 - grid_y * CELL_H);
-                c.white(0.13);
-                c.fill_round(sr(rect(hx + 4.0, hy, CELL_W - 8.0, CELL_H - 4.0)), c.s(14.0));
-                c.accent(0.85);
-                c.fill_round(sr(rect(hx + CELL_W * 0.5 - 9.0, hy + CELL_H - 10.0, 18.0, 3.0)), c.s(1.5));
+                let box_ = sr(rect(hx + 4.0, hy, CELL_W - 8.0, CELL_H - 4.0));
+                c.accent(0.20);
+                c.fill_round(box_, c.s(16.0));
+                c.white(0.05);
+                c.fill_round(box_, c.s(16.0));
+                c.accent(0.55);
+                let line = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: box_.left + 0.5, top: box_.top + 0.5, right: box_.right - 0.5, bottom: box_.bottom - 0.5 }, radiusX: c.s(16.0), radiusY: c.s(16.0) };
+                unsafe { c.d2d.DrawRoundedRectangle(&line, c.brush, c.s(1.0), None) };
             }
             for (i, name, id, pinned, frequent, x, y, vis_row) in &cells {
-                // Abrindo: cada linha aparece um pouquinho depois da de cima.
-                let a = ((t_open - *vis_row as f32 * 0.035) / 0.22).clamp(0.0, 1.0);
+                // Abrindo: a onda sai do canto de cima e os ícones crescem até o tamanho certo.
+                let a = ((t_open - *vis_row as f32 * 0.032 - (*i % COLS) as f32 * 0.014) / 0.26).clamp(0.0, 1.0);
                 let a = 1.0 - (1.0 - a).powi(3);
                 let cc = crate::draw::Ctx { d2d: c.d2d, brush: c.brush, fonts: c.fonts, scale: c.scale, alpha: c.alpha * a };
                 let y0 = *y;
-                let y = y0 + (1.0 - a) * 10.0;
+                let y = y0 + (1.0 - a) * 14.0;
                 let r = rect(*x, y, CELL_W, CELL_H - 4.0);
                 // Chave do realce: a célula parada (sem o deslize de abertura).
                 let key = rect(*x, y0, CELL_W, CELL_H - 4.0);
                 let hv = crate::hoverfx::level(&key, hover == Some(*i) && *i != sel);
                 let sv = crate::hoverfx::level(&rect(key.left, key.top + 9000.0, CELL_W, CELL_H - 4.0), *i == sel);
                 if hv > 0.002 {
-                    cc.white(0.06 * hv);
-                    cc.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(14.0));
+                    cc.white(0.07 * hv);
+                    cc.fill_round(sr(rect(r.left + 4.0, r.top, CELL_W - 8.0, CELL_H - 4.0)), c.s(16.0));
                 }
                 if r.bottom > TOP - 4.0 && r.top < TOP + CELL_H * GRID_ROWS as f32 {
                     hits.push((*i, r));
@@ -1095,7 +1104,7 @@ impl Launcher {
                 // O ícone cresce um pouco com o mouse em cima e no escolhido.
                 let lifted = pin_drag == Some(*i);
                 // Cresce aos poucos (sem pular) ao virar o escolhido ou ganhar o mouse.
-                let grow = if lifted { 10.0 } else { (4.0 * sv).max(2.0 * hv) };
+                let grow = if lifted { 10.0 } else { (4.0 * sv).max(3.0 * hv) - (1.0 - a) * 14.0 };
                 let gi = GICON + grow;
                 let ir = rect(r.left + (CELL_W - gi) * 0.5, r.top + 9.0 - grow * 0.5 - if lifted { 6.0 } else { 0.0 }, gi, gi);
                 if lifted {
@@ -1114,10 +1123,12 @@ impl Launcher {
                         text::draw(c.d2d, &c.fonts.icon_big, c.brush, G_APP, sr(rect(ir.left, ir.top + 8.0, gi, gi - 8.0)));
                     }
                 }
-                if *pinned {
-                    cc.accent(1.0);
+                // Alfinete só com o mouse em cima ou no escolhido: a grade fica limpa.
+                let mark = hv.max(sv);
+                if *pinned && mark > 0.01 {
+                    cc.accent(mark);
                     text::draw(c.d2d, &c.fonts.small_icon, c.brush, G_PIN, sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
-                } else if *frequent {
+                } else if *frequent && !*pinned {
                     // Mais usados: um reloginho discreto no canto.
                     cc.white(0.5);
                     text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E823}", sr(rect(r.left + CELL_W - 30.0, r.top + 6.0, 16.0, 16.0)));
@@ -1160,7 +1171,7 @@ impl Launcher {
                 }
             }
             c.white(0.42);
-            text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, GH - 32.0, GW - 48.0, 18.0)));
+            text::draw(c.d2d, &c.fonts.small, c.brush, &hint, sr(rect(24.0, GH - 31.0, GW - 156.0, 18.0)));
         })?;
         let _ = first;
         self.hits = hits;

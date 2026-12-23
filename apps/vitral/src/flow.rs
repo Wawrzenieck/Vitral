@@ -401,7 +401,7 @@ fn file() -> PathBuf {
 impl Flow {
     /// Lê as regras (primeira vez: as receitas prontas, desligadas).
     pub fn load() -> Self {
-        let read = |p: PathBuf| std::fs::read_to_string(p).ok();
+        let read = |p: PathBuf| vitral_core::safefile::read_text(&p);
         let text = read(file()).or_else(|| read(file().with_extension("txt.bak")));
         let rules = match text {
             Some(t) => t.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).filter_map(Rule::from_line).collect(),
@@ -417,10 +417,10 @@ impl Flow {
             out.push('\n');
         }
         let path = file();
-        if path.exists() {
+        if vitral_core::safefile::read_text(&path).is_some() {
             let _ = std::fs::copy(&path, path.with_extension("txt.bak"));
         }
-        if let Err(e) = std::fs::write(&path, out) {
+        if let Err(e) = vitral_core::safefile::write(&path, out) {
             log::warn!("flow: não deu para salvar as regras ({e})");
         }
     }

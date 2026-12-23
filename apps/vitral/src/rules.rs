@@ -55,7 +55,7 @@ impl Rules {
             .iter()
             .map(|r| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.key, r.rect.left, r.rect.top, r.rect.right, r.rect.bottom, r.maximized as u8, r.name))
             .collect();
-        if let Err(e) = std::fs::write(&self.path, text) {
+        if let Err(e) = vitral_core::safefile::write(&self.path, text) {
             log::warn!("regras de janela: não deu para salvar ({e})");
         }
     }

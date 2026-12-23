@@ -36,6 +36,7 @@ mod pinwin;
 mod qrwin;
 mod sounds;
 mod quicklook;
+mod explorer;
 mod miniplayer;
 mod frameclock;
 mod hoverfx;
@@ -60,6 +61,7 @@ mod minfx;
 mod phone;
 mod draw;
 mod glasswin;
+mod fullbackup;
 mod game_overlay;
 mod googlebar;
 mod island;
@@ -84,6 +86,7 @@ mod textedit;
 mod topbar;
 mod toasts;
 mod tray;
+mod updates;
 mod watchdog;
 mod wincal;
 
@@ -215,6 +218,13 @@ fn main() {
         if !took {
             log::info!("o Vitral já está aberto; saindo");
             return;
+        }
+    }
+
+    // Cópia importada na sessão anterior: entra no lugar antes de qualquer leitura.
+    if !options::side_demo() {
+        if let Some(n) = fullbackup::apply_pending(&vitral_core::paths::data_dir()) {
+            log::info!("importação: {n} arquivo(s) no lugar (os de antes ficaram em {})", fullbackup::BEFORE);
         }
     }
 

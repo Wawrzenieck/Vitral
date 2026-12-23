@@ -450,7 +450,11 @@ impl App {
             }
             Some((Popup::Flow { path: Some(p), .. }, _)) => {
                 self.island.popup = None;
-                reveal(&p);
+                if p == std::path::Path::new(crate::updates::PAGE) {
+                    crate::apps::launch(crate::updates::PAGE);
+                } else {
+                    reveal(&p);
+                }
                 self.dirty = true;
                 true
             }

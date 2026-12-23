@@ -124,7 +124,8 @@ pub fn daily_backup(dir: &Path, today: &str) {
     let bdir = dir.join("backup");
     let _ = std::fs::create_dir_all(&bdir);
     let dest = bdir.join(format!("config-{today}.ini"));
-    if !dest.exists() {
+    // Só guarda o que está inteiro (uma cópia estragada ocuparia o lugar de uma boa).
+    if !dest.exists() && vitral_core::safefile::read_text(&cfg).is_some() {
         let _ = std::fs::copy(&cfg, &dest);
     }
     let v = backups(dir);
@@ -140,9 +141,9 @@ pub fn daily_backup(dir: &Path, today: &str) {
 pub fn restore_previous(dir: &Path) -> Option<String> {
     let cfg = dir.join("config.ini");
     let now = std::fs::read(&cfg).unwrap_or_default();
-    let pick = backups(dir).into_iter().rev().find(|p| std::fs::read(p).is_ok_and(|b| b != now && !b.is_empty()))?;
+    let pick = backups(dir).into_iter().rev().find(|p| std::fs::read(p).is_ok_and(|b| b != now && !vitral_core::safefile::damaged(&b)))?;
     let _ = std::fs::write(dir.join("config.antes-de-restaurar.ini"), &now);
-    std::fs::copy(&pick, &cfg).ok()?;
+    vitral_core::safefile::write(&cfg, std::fs::read(&pick).ok()?).ok()?;
     pick.file_stem().and_then(|s| s.to_str()).map(|s| s.trim_start_matches("config-").to_string())
 }
 
@@ -165,9 +166,82 @@ thread_local! {
     static PARTS: std::cell::RefCell<(std::time::Instant, Vec<Part>)> = std::cell::RefCell::new((std::time::Instant::now(), Vec::new()));
 }
 
+/// Um quadro acima disto dá para ver (3 quadros perdidos a 60 Hz) e vai para o registro.
+const HITCH_FRAME_MS: f64 = 50.0;
+/// Uma mensagem do Windows que segurou a tela por mais que isto também.
+const HITCH_MESSAGE_MS: f64 = 100.0;
+/// No máximo uma linha por minuto de cada coisa; as outras são contadas na próxima.
+const HITCH_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Default)]
+struct Hitch {
+    logged: Option<std::time::Instant>,
+    hidden: u32,
+    worst_ms: f64,
+}
+
+thread_local! {
+    static HITCHES: std::cell::RefCell<std::collections::HashMap<String, Hitch>> = Default::default();
+}
+
+/// Decide se escreve agora: `Some((quantas ficaram de fora, a pior delas))`.
+fn hitch_line(key: &str, ms: f64, now: std::time::Instant) -> Option<(u32, f64)> {
+    HITCHES.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.len() > 200 && !h.contains_key(key) {
+            return None;
+        }
+        let e = h.entry(key.to_string()).or_default();
+        if e.logged.is_some_and(|t| now.duration_since(t) < HITCH_LOG_EVERY) {
+            e.hidden += 1;
+            e.worst_ms = e.worst_ms.max(ms);
+            return None;
+        }
+        let r = (e.hidden, e.worst_ms);
+        *e = Hitch { logged: Some(now), ..Default::default() };
+        Some(r)
+    })
+}
+
+fn log_hitch(key: &str, ms: f64, extra: &str) {
+    if let Some((hidden, worst)) = hitch_line(key, ms, std::time::Instant::now()) {
+        let more = if hidden > 0 { format!("; mais {hidden} no intervalo, a pior de {worst:.0} ms") } else { String::new() };
+        log::info!("engasgo: {key} levou {ms:.0} ms{extra}{more}");
+    }
+}
+
+/// Tempo de processador gasto por esta thread, em ms.
+pub fn thread_cpu_ms() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    if unsafe { GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut k, &mut u) }.is_err() {
+        return 0.0;
+    }
+    let ms = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000.0;
+    ms(k) + ms(u)
+}
+
+/// Quanto uma mensagem do Windows segurou a tela. O tempo de processador separa "estava
+/// trabalhando" de "ficou esperando alguém" (ou uma janela ou menu aberto).
+pub fn note_message(msg: u32, wp: usize, d: std::time::Duration, cpu_ms: f64) {
+    let ms = d.as_secs_f64() * 1000.0;
+    if ms < HITCH_MESSAGE_MS || crate::watchdog::stage() == crate::watchdog::Ui::Menu {
+        return;
+    }
+    let what = match msg {
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER => format!("temporizador {wp}"),
+        m => format!("mensagem 0x{m:04X}"),
+    };
+    log_hitch(&what, ms, &format!(" (processador {cpu_ms:.0} ms; {})", crate::watchdog::stage().label()));
+}
+
 /// Anota quanto um quadro de uma parte levou (só a thread da interface chama).
 pub fn note(name: &'static str, d: std::time::Duration) {
     let ms = d.as_secs_f64() * 1000.0;
+    if ms >= HITCH_FRAME_MS {
+        log_hitch(name, ms, "");
+    }
     PARTS.with(|p| {
         let mut p = p.borrow_mut();
         // Janelas de 10 minutos: o relatório olha a atual e a anterior.
@@ -226,6 +300,18 @@ mod tests {
         assert_eq!(s.n, 12);
         assert!((s.ram_avg - 40.0).abs() < 0.01);
         assert!(h.growing().is_some());
+    }
+
+    #[test]
+    fn hitches_are_grouped() {
+        let t = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        assert_eq!(hitch_line("teste", 80.0, t), Some((0, 0.0)));
+        assert_eq!(hitch_line("teste", 300.0, t + s(5)), None);
+        assert_eq!(hitch_line("teste", 90.0, t + s(9)), None);
+        assert_eq!(hitch_line("outro", 60.0, t + s(9)), Some((0, 0.0)));
+        assert_eq!(hitch_line("teste", 70.0, t + s(61)), Some((2, 300.0)));
+        assert_eq!(hitch_line("teste", 70.0, t + s(200)), Some((0, 0.0)));
     }
 
     #[test]

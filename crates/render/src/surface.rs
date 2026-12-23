@@ -148,11 +148,13 @@ impl Surface {
     /// Entrada suave: a janela esmaece de 0 a 1 e cresce de `from_scale` até o tamanho certo,
     /// a partir do ponto (`ox`, `oy`) dado em fração da largura/altura. Quem anima é o
     /// compositor do Windows (DWM), na taxa do monitor e sem nenhum quadro nosso.
-    pub fn animate_in(&self, ox: f32, oy: f32, from_scale: f32, secs: f32) -> windows_core::Result<()> {
+    /// `rise`: de quantos pixels abaixo ela vem subindo enquanto cresce.
+    pub fn animate_in(&self, ox: f32, oy: f32, from_scale: f32, rise: f32, secs: f32) -> windows_core::Result<()> {
         unsafe {
             let d = &self.dcomp;
             let fade = d.CreateAnimation()?;
-            ease_out_cubic(&fade, 0.0, 1.0, secs)?;
+            // Fica visível antes de terminar de crescer: parece mais rápido e mais macio.
+            ease_out_cubic(&fade, 0.0, 1.0, secs * 0.7)?;
             let effect = d.CreateEffectGroup()?;
             effect.SetOpacity(&fade)?;
             let grow = d.CreateAnimation()?;
@@ -163,7 +165,16 @@ impl Surface {
             scale.SetScaleX(&grow)?;
             scale.SetScaleY(&grow)?;
             self._visual.SetEffect(&effect)?;
-            self._visual.SetTransform(&scale)?;
+            if rise != 0.0 {
+                let up = d.CreateAnimation()?;
+                ease_out_cubic(&up, rise, 0.0, secs)?;
+                let slide = d.CreateTranslateTransform()?;
+                slide.SetOffsetY(&up)?;
+                let parts: [Option<windows::Win32::Graphics::DirectComposition::IDCompositionTransform>; 2] = [Some(scale.cast()?), Some(slide.cast()?)];
+                self._visual.SetTransform(&d.CreateTransformGroup(&parts)?)?;
+            } else {
+                self._visual.SetTransform(&scale)?;
+            }
             d.Commit()
         }
     }
