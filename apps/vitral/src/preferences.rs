@@ -47,7 +47,7 @@ const ROWS_TOP: f32 = 104.0;
 const ROW_H: f32 = 60.0;
 const ROW_GAP: f32 = 8.0;
 const PREVIEW_H: f32 = 138.0;
-const OVERVIEW_H: f32 = 136.0;
+const OVERVIEW_H: f32 = 184.0;
 const SEARCH_TOP: f32 = 74.0;
 const SEARCH_H: f32 = 32.0;
 const NAV_TOP: f32 = 116.0;
@@ -2000,23 +2000,17 @@ fn draw_overview(c: &Ctx, dwrite: &IDWriteFactory, card: D2D_RECT_F, v: &Snapsho
     c.white(0.5);
     text::draw(d2d, &c.fonts.small, c.brush, "As etiquetas mostram quanto cada opção gasta quando está ligada:", rect(x, card.top + 70.0 * s, w, 16.0 * s));
     let legend = [(1u8, "quase nada"), (2, "alguns MB ou um pouco de placa de vídeo"), (3, "dezenas de MB ou uso contínuo")];
-    let mut lx = x;
-    for (level, what) in legend {
-        let label = tr(IMPACT_LABEL[level as usize]).into_owned();
-        let lw = measure(dwrite, &c.fonts.small, &label);
-        let chip = rect(lx, card.top + 94.0 * s, lw + 18.0 * s, 19.0 * s);
+    // Uma por linha, com as explicações alinhadas: cabe em qualquer idioma.
+    let labels = legend.map(|(level, _)| tr(IMPACT_LABEL[level as usize]).into_owned());
+    let widest = labels.iter().map(|l| measure(dwrite, &c.fonts.small, l)).fold(0.0, f32::max);
+    for (i, ((level, what), label)) in legend.into_iter().zip(&labels).enumerate() {
+        let chip = rect(x, card.top + (94.0 + 24.0 * i as f32) * s, widest + 18.0 * s, 19.0 * s);
         impact_color(c, level, 0.16);
         c.fill_round(chip, 9.5 * s);
         impact_color(c, level, 0.95);
-        text::draw(d2d, &c.fonts.small, c.brush, &label, rect(chip.left + 9.0 * s, chip.top, lw + 4.0 * s, 19.0 * s));
-        let what = tr(what).into_owned();
-        let ww = measure(dwrite, &c.fonts.small, &what);
+        text::draw(d2d, &c.fonts.small, c.brush, label, rect(chip.left + 9.0 * s, chip.top, widest + 4.0 * s, 19.0 * s));
         c.white(0.55);
-        text::draw(d2d, &c.fonts.small, c.brush, &what, rect(chip.right + 6.0 * s, chip.top, ww + 4.0 * s, 19.0 * s));
-        lx = chip.right + ww + 20.0 * s;
-        if lx > card.right - 60.0 * s {
-            break;
-        }
+        text::draw(d2d, &c.fonts.small, c.brush, what, rect(chip.right + 10.0 * s, chip.top, x + w - chip.right - 10.0 * s, 19.0 * s));
     }
 }
 

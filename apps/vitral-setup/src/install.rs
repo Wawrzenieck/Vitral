@@ -178,6 +178,11 @@ pub fn close_running(dir: &Path) -> bool {
             pids.push(pid);
         }
     }
+    // Copiando arquivos pelo explorador do Vitral: forçar agora deixaria arquivos pela metade.
+    let copying = Instant::now();
+    while copying_files() && copying.elapsed() < Duration::from_secs(30 * 60) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     for pid in pids {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -199,6 +204,20 @@ pub fn close_running(dir: &Path) -> bool {
         }
     }
     !pids_named("vitral.exe").into_iter().any(inside)
+}
+
+/// O Vitral mantém este nome enquanto copia, move ou apaga arquivos.
+fn copying_files() -> bool {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows_core::w!("Local\\VitralArquivos")) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {

@@ -498,6 +498,10 @@ impl Tray {
                         visible_change = true;
                     }
                 }
+                // Ícone novo que chegou sem imagem ficaria invisível: a barra procura a do Explorer logo.
+                if pos.is_none() && ic.icon.is_invalid() {
+                    MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if flags & NIF_TIP != 0 {
                     ic.tip = read_wstr(n, 24, if old { 64 } else { 128 });
                 }

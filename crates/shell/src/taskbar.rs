@@ -1,8 +1,10 @@
 //! Esconder/devolver a barra de tarefas do Windows.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex, WaitForSingleObject,
 };
@@ -97,18 +99,44 @@ pub fn is_explorer(h: HWND) -> bool {
     }
 }
 
-/// A barra principal do Explorer (não a do Vitral).
-/// O Explorer está respondendo? Pergunta à barra dele com um limite de 250 ms; travado, a
-/// resposta é na hora (sem esperar). Quem conversa com o Explorer a cada segundo (áreas de
-/// trabalho, espaço reservado, esconder a barra) confere isto antes, para não travar junto.
-pub fn explorer_responsive() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL};
-    use windows::Win32::Foundation::WPARAM;
-    let Some(h) = explorer_tray() else { return true };
-    let mut out = 0usize;
-    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, Some(&mut out)).0 != 0 }
+/// Pergunta em aberto ao Explorer (hora em ms; 0 = nenhuma) e se a última foi respondida logo.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicBool = AtomicBool::new(true);
+/// Mais que isto para responder "oi" é um Explorer ocupado.
+const QUICK_MS: u64 = 250;
+
+unsafe extern "system" fn on_answer(_: HWND, _: u32, _: usize, _: windows::Win32::Foundation::LRESULT) {
+    let took = unsafe { GetTickCount64() }.saturating_sub(ASKED.swap(0, Ordering::Relaxed));
+    ANSWERED.store(took <= QUICK_MS, Ordering::Relaxed);
 }
 
+/// O Explorer está respondendo? Nunca espera por ele: deixa uma pergunta no ar e usa a resposta da
+/// anterior (chega sozinha pelas mensagens da thread da tela). Quem conversa com o Explorer a cada
+/// segundo (áreas de trabalho, espaço reservado, esconder a barra) confere isto antes, para não
+/// travar junto. Só a thread da tela chama.
+pub fn explorer_responsive() -> bool {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, WM_NULL};
+    let Some(h) = explorer_tray() else { return true };
+    unsafe {
+        if IsHungAppWindow(h).as_bool() {
+            return false;
+        }
+        let now = GetTickCount64().max(1);
+        let asked = ASKED.load(Ordering::Relaxed);
+        // Sem resposta há muito tempo (o Explorer reiniciou?): pergunta de novo.
+        if asked == 0 || now.saturating_sub(asked) > 10_000 {
+            ASKED.store(now, Ordering::Relaxed);
+            if SendMessageCallbackW(h, WM_NULL, WPARAM(0), LPARAM(0), Some(on_answer), 0).is_err() {
+                ASKED.store(0, Ordering::Relaxed);
+            }
+            return asked == 0 && ANSWERED.load(Ordering::Relaxed);
+        }
+        now.saturating_sub(asked) <= QUICK_MS && ANSWERED.load(Ordering::Relaxed)
+    }
+}
+
+/// A barra principal do Explorer (não a do Vitral).
 pub fn explorer_tray() -> Option<HWND> {
     let mut prev: Option<HWND> = None;
     loop {
@@ -284,6 +312,29 @@ pub fn restore() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Só pergunta "oi" ao Explorer de verdade: `cargo test -p vitral-shell explorer_answers -- --ignored`.
+    #[test]
+    #[ignore]
+    fn explorer_answers_without_waiting() {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            assert!(explorer_responsive());
+            assert!(t.elapsed().as_millis() < 100);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while ASKED.load(Ordering::Relaxed) != 0 && std::time::Instant::now() < until {
+                let mut m = MSG::default();
+                unsafe {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(ASKED.load(Ordering::Relaxed), 0, "a resposta chegou");
+        }
+    }
 
     #[test]
     fn saved_state_preserves_original_autohide_setting() {

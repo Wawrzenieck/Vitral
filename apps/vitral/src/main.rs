@@ -241,6 +241,14 @@ fn main() {
     msgprof::start();
     let code = app::run(opts, start);
     shelf::clear_images();
+    // Arquivos sendo copiados: o Vitral já pode ser aberto de novo, mas este só termina no fim da cópia.
+    if let Ok(m) = &_mutex {
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(*m);
+            let _ = windows::Win32::Foundation::CloseHandle(*m);
+        }
+    }
+    explorer::wait_files();
     log::logger().flush();
     std::process::exit(code);
 }

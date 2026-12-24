@@ -7052,7 +7052,26 @@ impl App {
     }
 }
 
-/// Energia agora: (na tomada, % da bateria). None se não houver bateria.
+/// Guarda o arranjo dos ícones da área de trabalho. Quem responde é o Explorer, que pode estar
+/// ocupado: fora da thread da tela, e só uma leitura por vez.
+fn save_desktop_layout() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            crate::deskicons::save_layout();
+            if com {
+                CoUninitialize();
+            }
+        }
+        BUSY.store(false, Ordering::Release);
+    });
+}
+
 /// Nome da unidade ("PENDRIVE"), ou vazio.
 fn drive_label(letter: char) -> String {
     let root = HSTRING::from(format!("{letter}:\\"));
@@ -7913,7 +7932,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         watchdog::busy(watchdog::Ui::Bar);
                         // Áreas de trabalho e espaço reservado são perguntas ao Explorer: com ele travado,
                         // pula este segundo em vez de travar junto (a barra do Windows voltaria pelo vigia).
+                        let mut steps = crate::health::Steps::new("giro da barra");
                         let explorer_ok = vitral_shell::taskbar::explorer_responsive();
+                        steps.done("Explorer");
                         if let Some(t) = &mut a.tray {
                             let pruned = t.prune();
                             // Enquanto outra janela "Shell_TrayWnd" estava na frente, os ícones novos
@@ -7933,12 +7954,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 }
                             }
                         }
+                        steps.done("bandeja");
                         if a.game_mode {
                             // Modo jogo: nada de relógio, CPU, IAs ou avisos enquanto joga.
                             return LRESULT(0);
                         }
                         if let Some(b) = &mut a.topbar {
                             b.tick();
+                            steps.done("idioma e consumo");
                             if explorer_ok {
                                 watchdog::busy(watchdog::Ui::Desks);
                                 b.check_desks();
@@ -7946,6 +7969,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                         }
                         a.desk_popup();
+                        steps.done("áreas de trabalho");
                         // Pedir o espaço de novo não adiantou (acontece depois que os monitores mudam):
                         // refaz a barra, no máximo a cada 10 min.
                         if explorer_ok && a.topbar.as_mut().is_some_and(|b| b.check_reserved()) {
@@ -7959,6 +7983,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 a.start_topbar();
                             }
                         }
+                        steps.done("espaço reservado");
                         if let Some(b) = &mut a.topbar {
                             b.refresh_ai();
                             b.refresh_dev();
@@ -7967,6 +7992,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 a.dirty = true;
                             }
                         }
+                        steps.done("IAs e portas");
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);
                         if a.bar_ticks % 15 == 0 {
@@ -7974,12 +8000,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 n.refresh();
                             }
                         }
+                        steps.done("rede");
                         if let Some(p) = &mut a.prod {
                             if a.opts.demo.is_none() {
                                 p.tick(&mut a.settings);
                             }
                             p.save_store();
                         }
+                        steps.done("clima, agenda e tarefas");
                     }
                     TIMER_PROD => a.check_reminders(),
                     TIMER_TRAY_IMPORT => {
@@ -8007,7 +8035,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         // de um monitor sair ou voltar, quando o Explorer pode estar rearrumando.
                         let calm = a.desk_display_change.is_none_or(|t| t.elapsed() > Duration::from_secs(120));
                         if a.settings.get_bool("icones_voltar_monitores", true) && calm {
-                            crate::deskicons::save_layout();
+                            save_desktop_layout();
                         }
                         if a.settings.get_bool("janelas_voltar_monitores", true) && calm {
                             crate::winplaces::snapshot(&crate::deskicons::monitors_key());
