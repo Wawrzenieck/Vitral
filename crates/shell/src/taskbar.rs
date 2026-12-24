@@ -62,7 +62,7 @@ impl TaskbarLock {
     fn acquire() -> Option<Self> {
         unsafe {
             let h = CreateMutexW(None, false, w!("Local\\VitralTaskbar")).ok()?;
-            let r = WaitForSingleObject(h, 500);
+            let r = WaitForSingleObject(h, 1500);
             if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
                 Some(Self(h))
             } else {
@@ -248,13 +248,14 @@ pub fn is_hidden() -> bool {
 }
 
 /// Esconde a barra (salva antes o estado original, uma vez só).
-pub fn hide() {
+/// Devolve `false` se o Explorer ainda não respondeu (nada foi mudado; pode tentar de novo).
+pub fn hide() -> bool {
     // Seguro contra corrida: se não obtiver o lock (ex.: restauração em curso), não esconde.
-    let Some(_lock) = TaskbarLock::acquire() else { return };
+    let Some(_lock) = TaskbarLock::acquire() else { return false };
     if saved().is_none() {
-        let Some(st) = appbar(None) else { return };
+        let Some(st) = appbar(None) else { return false };
         if !save_at(&state_file(), Saved { was_autohide: st & ABS_AUTOHIDE != 0 }) {
-            return;
+            return false;
         }
     }
     // Ocultar automaticamente: a área útil da tela passa a ir até embaixo.
@@ -268,6 +269,22 @@ pub fn hide() {
             let _ = ShowWindowAsync(h, SW_HIDE);
         }
     }
+    // Ao ligar o "ocultar automaticamente", o Explorer reabre logo depois as barras dos outros
+    // monitores: confere até todas ficarem escondidas em duas olhadas seguidas (no máximo ~1,2 s).
+    let mut quiet = 0;
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if tray_windows().iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() }) {
+            quiet = 0;
+            rehide_windows();
+        } else {
+            quiet += 1;
+            if quiet == 2 {
+                break;
+            }
+        }
+    }
+    true
 }
 
 /// Só esconde de novo as janelas (o Explorer às vezes as mostra sozinho), sem mexer no estado.
@@ -312,6 +329,27 @@ pub fn restore() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Esconde e devolve a barra de verdade, em todos os monitores (pisca por um instante):
+    /// `cargo test -p vitral-shell hides_and_returns -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hides_and_returns_the_real_bar() {
+        assert!(saved().is_none(), "o Vitral está cuidando da barra agora");
+        let visible = || tray_windows().iter().filter(|h| unsafe { IsWindowVisible(**h).as_bool() }).count();
+        let (total, before) = (tray_windows().len(), appbar(None));
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(400));
+        for _ in 0..2 {
+            let hid = hide();
+            wait();
+            let left = visible();
+            let back = restore();
+            wait();
+            assert!(hid && back);
+            assert_eq!((left, visible()), (0, total));
+            assert_eq!(appbar(None), before);
+        }
+    }
 
     /// Só pergunta "oi" ao Explorer de verdade: `cargo test -p vitral-shell explorer_answers -- --ignored`.
     #[test]

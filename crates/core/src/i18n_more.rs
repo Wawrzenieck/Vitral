@@ -163,6 +163,8 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Mini dock no topo", "Mini dock en haut", "Mini dock in alto", "Мини-док сверху", "上部のミニドック"),
     ("Deixa os ícones pequenos visíveis em tela cheia compatível.", "Garde de petites icônes visibles en plein écran compatible.", "Mantiene piccole icone visibili a schermo intero compatibile.", "Оставляет маленькие значки в совместимом полноэкранном режиме.", "対応する全画面表示で小さなアイコンを表示し続けます。"),
     ("Esconder a barra do Windows", "Masquer la barre de Windows", "Nascondi la barra di Windows", "Скрыть панель Windows", "Windows のバーを隠す"),
+    ("Barra do Windows à mostra", "La barre de Windows est visible", "La barra di Windows è visibile", "Панель Windows показана", "Windows のバーを表示中"),
+    ("Para esconder: Configurações › Dock › Esconder a barra do Windows.", "Pour la masquer : Paramètres › Dock › Masquer la barre de Windows.", "Per nasconderla: Impostazioni › Dock › Nascondi la barra di Windows.", "Чтобы скрыть: Настройки › Док › Скрыть панель Windows.", "隠すには：設定 › ドック › Windows のバーを隠す"),
     ("Ctrl+Alt+Shift+F12 devolve a barra do Windows.", "Ctrl+Alt+Shift+F12 rétablit la barre de Windows.", "Ctrl+Alt+Shift+F12 ripristina la barra di Windows.", "Ctrl+Alt+Shift+F12 возвращает панель Windows.", "Ctrl+Alt+Shift+F12 で Windows のバーを戻します。"),
     ("Barra superior", "Barre du haut", "Barra superiore", "Верхняя панель", "トップバー"),
     ("Controles flutuantes nas laterais da ilha.", "Commandes flottantes sur les côtés de l’île.", "Controlli fluttuanti ai lati dell’isola.", "Плавающие элементы по бокам острова.", "アイランドの横に浮かぶコントロール。"),

@@ -552,6 +552,8 @@ pub struct App {
     pending_taskbar_hide: bool,
     /// Vezes em que o Vitral escondeu a barra de novo depois de o vigia devolvê-la por uma travada curta.
     bar_reclaims: Vec<Instant>,
+    /// Atalho de emergência: a barra do Windows fica à mostra até o Vitral abrir de novo (ou você pedir).
+    bar_paused: bool,
     /// Luz noturna do Vitral (cores mais quentes à noite).
     night: crate::sunlight::NightLight,
     /// Aviso do Windows quando a lixeira muda (só com a barra superior ligada).
@@ -839,6 +841,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             taskbar_hidden: false,
             pending_taskbar_hide: false,
             bar_reclaims: Vec::new(),
+            bar_paused: false,
             night: crate::sunlight::NightLight::new(),
             trash_watch: None,
             guard_ready: false,
@@ -998,6 +1001,15 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             }
         }
         // Barra de tarefas: escondida só se o usuário pediu (e nunca no modo de segurança ou em testes).
+        // Versões antigas gravavam "não esconder" sozinhas ao desligar ou reiniciar o dock: volta ao padrão uma vez.
+        if !tests && !app.settings.get_bool("barra_revista", false) {
+            if !app.settings.get_bool("esconder_barra", true) {
+                log::info!("a barra do Windows volta a ficar escondida (a opção tinha sido desligada numa versão antiga)");
+                app.settings.set_bool("esconder_barra", true);
+            }
+            app.settings.set_bool("barra_revista", true);
+            app.save_settings();
+        }
         let want_hidden = !tests && !app.safe_mode && app.settings.get_bool("dock", true) && app.settings.get_bool("esconder_barra", true);
         if want_hidden {
             app.set_taskbar_hidden(true);
@@ -2675,14 +2687,36 @@ impl App {
         }
     }
 
-    /// Desliga o dock. Sem dock, a barra do Windows nunca fica escondida.
+    /// Desliga o dock. Sem dock, a barra do Windows nunca fica escondida; a escolha de
+    /// escondê-la continua guardada e volta a valer quando o dock voltar.
     fn turn_off_dock(&mut self) {
-        if self.taskbar_hidden {
-            self.settings.set_bool("esconder_barra", false);
-            self.save_settings();
-            self.set_taskbar_hidden(false);
-        }
         self.stop_dock();
+        self.sync_taskbar();
+    }
+
+    /// Deixa a barra do Windows como você escolheu. Conferido a cada giro: nenhum caminho
+    /// (dock religado, vigia, Explorer reiniciado) a deixa no estado errado para sempre.
+    fn sync_taskbar(&mut self) {
+        // Testes e demonstrações não mexem na barra; sem placa de vídeo, quem cuida é a recuperação.
+        if self.opts.demo.is_some() || self.opts.quit_after.is_some() || self.gfx_lost.is_some() {
+            return;
+        }
+        if self.pending_taskbar_hide {
+            if vitral_shell::handoff::guard_running() {
+                return;
+            }
+            // O vigia antigo saiu sem confirmar. O Vitral está respondendo: liga outro e segue.
+            log::info!("o vigia anterior saiu; ligando outro");
+            self.guard_ready = true;
+            self.pending_taskbar_hide = false;
+        }
+        let want = bar_should_hide(self.settings.get_bool("esconder_barra", true), self.dock.is_some(), self.safe_mode, self.bar_paused);
+        if want != self.taskbar_hidden {
+            if want && !vitral_shell::handoff::guard_running() {
+                self.guard_ready = true;
+            }
+            self.set_taskbar_hidden(want);
+        }
     }
 
     fn stop_dock(&mut self) {
@@ -2793,9 +2827,13 @@ impl App {
             // Ligar o "ocultar automaticamente" demora (o Explorer responde devagar): fora da tela.
             TASKBAR_HIDING.fetch_add(1, Ordering::Release);
             std::thread::spawn(|| {
-                vitral_shell::taskbar::hide();
+                let ok = vitral_shell::taskbar::hide();
                 TASKBAR_HIDING.fetch_sub(1, Ordering::Release);
-                log::info!("barra de tarefas do Windows escondida (Ctrl+Alt+Shift+F12 devolve)");
+                if ok {
+                    log::info!("barra de tarefas do Windows escondida (Ctrl+Alt+Shift+F12 devolve)");
+                } else {
+                    log::info!("o Explorer ainda não respondeu; tento esconder a barra de novo em instantes");
+                }
             });
         } else {
             self.unhook_tray();
@@ -2837,6 +2875,7 @@ impl App {
     /// seguidas ao abrir ligam o modo de segurança, que também deixa a barra à mostra.)
     fn on_bar_returned(&mut self) {
         self.pending_taskbar_hide = false;
+        self.bar_paused = true;
         if self.taskbar_hidden {
             self.unhook_tray();
             log::info!("a barra foi devolvida pelo vigia; fica à mostra até o Vitral abrir de novo");
@@ -2868,18 +2907,21 @@ impl App {
         }
     }
 
-    /// O vigia devolveu a barra durante uma travada curta e o Vitral já voltou a responder:
-    /// esconde de novo (no máximo 6 vezes por hora; depois disso deixa a barra à mostra).
+    /// A barra não está escondida como deveria: o vigia a devolveu numa travada curta ou o Explorer
+    /// ainda não estava pronto. Esconde de novo; depois de 6 vezes numa hora, uma tentativa a cada
+    /// 2 minutos. Nunca desiste.
     fn reclaim_taskbar(&mut self) {
         let now = Instant::now();
         self.bar_reclaims.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
-        if self.bar_reclaims.len() >= 6 || !self.settings.get_bool("esconder_barra", true) {
-            log::warn!("o vigia devolveu a barra várias vezes na última hora; ela fica à mostra até o Vitral abrir de novo");
-            self.on_bar_returned();
+        // Explorer ainda abrindo (logo depois de ligar o PC) ou reiniciando: espera, sem contar.
+        if vitral_shell::taskbar::explorer_tray().is_none() || !vitral_shell::taskbar::explorer_responsive() {
+            return;
+        }
+        if self.bar_reclaims.len() >= 6 && self.bar_reclaims.last().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(120)) {
             return;
         }
         self.bar_reclaims.push(now);
-        log::info!("o vigia devolveu a barra durante uma travada curta; o Vitral já responde: escondendo de novo");
+        log::info!("a barra do Windows não estava escondida (travada curta ou Explorer abrindo): escondendo de novo");
         self.set_taskbar_hidden(true);
     }
 
@@ -2894,7 +2936,13 @@ impl App {
                 }
                 self.settings.set_bool("esconder_barra", hide);
                 self.save_settings();
+                self.bar_paused = false;
+                log::info!("esconder a barra do Windows: {} (pedido seu)", if hide { "sim" } else { "não" });
                 self.set_taskbar_hidden(hide);
+                if !hide {
+                    use vitral_core::i18n::tr;
+                    self.cmd_popup(tr("Barra do Windows à mostra").into_owned(), tr("Para esconder: Configurações › Dock › Esconder a barra do Windows.").into_owned());
+                }
             }
             dock::Request::AllApps => self.toggle_launcher(crate::launcher::Mode::Apps),
             dock::Request::Google => self.sync_google(),
@@ -6182,7 +6230,7 @@ impl App {
         use vitral_core::i18n::tr;
         let name = match which {
             1 if self.dock.is_some() => {
-                self.turn_off_dock();
+                self.stop_dock();
                 self.start_dock();
                 "Dock"
             }
@@ -7836,9 +7884,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             a.on_media();
                         }
                         watchdog::busy(watchdog::Ui::Taskbar);
-                        if a.pending_taskbar_hide && !vitral_shell::handoff::guard_running() {
-                            a.pending_taskbar_hide = false;
-                            std::thread::spawn(vitral_shell::taskbar::restore);
+                        a.sync_taskbar();
+                        // O Explorer não estava pronto quando a barra foi escondida: vigia as janelas dele agora.
+                        if a.taskbar_hidden && a.tray_hook.is_none() {
+                            a.hook_tray();
                         }
                         if a.taskbar_hidden && TASKBAR_HIDING.load(Ordering::Acquire) == 0 {
                             if !vitral_shell::taskbar::state_file().exists() {
@@ -8642,9 +8691,26 @@ fn phone_power(kind: &str) -> Option<String> {
     }
 }
 
+/// A barra do Windows deve ficar escondida? Só com o dock aberto, fora do modo de segurança e
+/// sem o atalho de emergência.
+fn bar_should_hide(chosen: bool, dock: bool, safe_mode: bool, paused: bool) -> bool {
+    chosen && dock && !safe_mode && !paused
+}
+
 #[cfg(test)]
 mod player_tests {
     use super::audio_matches;
+
+    #[test]
+    fn bar_follows_the_choice() {
+        use super::bar_should_hide;
+        assert!(bar_should_hide(true, true, false, false));
+        // Sem dock, no modo de segurança ou depois do atalho de emergência ela aparece.
+        assert!(!bar_should_hide(true, false, false, false));
+        assert!(!bar_should_hide(true, true, true, false));
+        assert!(!bar_should_hide(true, true, false, true));
+        assert!(!bar_should_hide(false, true, false, false));
+    }
 
     #[test]
     fn player_audio_is_found_by_exe_or_package() {
