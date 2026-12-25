@@ -172,6 +172,8 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Mini dock no topo", "Mini dock at the top", "Mini dock arriba", "顶部迷你程序坞"),
     ("Deixa os ícones pequenos visíveis em tela cheia compatível.", "Keeps small icons visible in compatible full screen.", "Deja los iconos pequeños visibles en pantalla completa compatible.", "在兼容的全屏中保持小图标可见。"),
     ("Esconder a barra do Windows", "Hide the Windows taskbar", "Ocultar la barra de Windows", "隐藏 Windows 任务栏"),
+    ("Barra do Windows à mostra", "Windows taskbar is showing", "La barra de Windows está visible", "Windows 任务栏已显示"),
+    ("Para esconder: Configurações › Dock › Esconder a barra do Windows.", "To hide it: Settings › Dock › Hide the Windows taskbar.", "Para ocultarla: Configuración › Dock › Ocultar la barra de Windows.", "要隐藏：设置 › 程序坞 › 隐藏 Windows 任务栏。"),
     ("Ctrl+Alt+Shift+F12 devolve a barra do Windows.", "Ctrl+Alt+Shift+F12 brings back the Windows taskbar.", "Ctrl+Alt+Shift+F12 devuelve la barra de Windows.", "Ctrl+Alt+Shift+F12 恢复 Windows 任务栏。"),
     ("Barra superior", "Top bar", "Barra superior", "顶栏"),
     ("Controles flutuantes nas laterais da ilha.", "Floating controls beside the island.", "Controles flotantes a los lados de la isla.", "灵动岛两侧的悬浮控件。"),

@@ -210,6 +210,38 @@ fn log_hitch(key: &str, ms: f64, extra: &str) {
     }
 }
 
+/// Mede os passos de uma tarefa periódica: se o conjunto demorar, o registro diz qual passo foi.
+pub struct Steps {
+    task: &'static str,
+    at: std::time::Instant,
+    worst: (&'static str, f64),
+    total: f64,
+}
+
+impl Steps {
+    pub fn new(task: &'static str) -> Self {
+        Self { task, at: std::time::Instant::now(), worst: ("", 0.0), total: 0.0 }
+    }
+
+    /// Terminou este passo.
+    pub fn done(&mut self, step: &'static str) {
+        let ms = self.at.elapsed().as_secs_f64() * 1000.0;
+        self.at = std::time::Instant::now();
+        self.total += ms;
+        if ms > self.worst.1 {
+            self.worst = (step, ms);
+        }
+    }
+}
+
+impl Drop for Steps {
+    fn drop(&mut self) {
+        if self.total >= HITCH_MESSAGE_MS {
+            log_hitch(&format!("{}: {}", self.task, self.worst.0), self.worst.1, "");
+        }
+    }
+}
+
 /// Tempo de processador gasto por esta thread, em ms.
 pub fn thread_cpu_ms() -> f64 {
     use windows::Win32::Foundation::FILETIME;

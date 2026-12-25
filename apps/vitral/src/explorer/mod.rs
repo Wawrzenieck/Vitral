@@ -204,6 +204,8 @@ struct Explorer {
     undo: Vec<Undo>,
     typed: (String, Option<Instant>),
     watch: Option<u32>,
+    /// Número do último pedido de aviso (o que chegar de outro é desfeito).
+    watch_ticket: u64,
     /// Tamanho antes de maximizar.
     restore: Option<RECT>,
     dirty: bool,
@@ -343,6 +345,7 @@ fn create(gpu: &Gpu, prefs: Prefs, rect: RECT, s: f32, places: Vec<Place>, tab: 
         undo: Vec::new(),
         typed: (String::new(), None),
         watch: None,
+        watch_ticket: 0,
         restore: None,
         dirty: true,
         out: vec![Out::Changed],
@@ -374,6 +377,11 @@ pub fn suspend() -> Option<Session> {
     let mut e = OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.take()))?;
     e.shut();
     Some(Session { places: e.tabs.iter().map(|t| t.place.clone()).collect(), tab: e.tab, rect: e.restore.unwrap_or(e.win.rect) })
+}
+
+/// O Vitral está fechando: só termina depois das cópias em andamento.
+pub fn wait_files() {
+    work::wait_finish();
 }
 
 pub fn hwnd() -> Option<HWND> {
@@ -504,7 +512,7 @@ fn drop_effect(files: &[PathBuf], to: &Path, keys: u32, allowed: DROPEFFECT) -> 
     const SHIFT: u32 = 4;
     const CTRL: u32 = 8;
     // Pasta dentro dela mesma não existe.
-    if files.is_empty() || files.iter().any(|f| to.starts_with(f)) {
+    if files.is_empty() || files.iter().any(|f| inside(to, f)) {
         return DROPEFFECT_NONE;
     }
     let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_uppercase());
@@ -512,7 +520,7 @@ fn drop_effect(files: &[PathBuf], to: &Path, keys: u32, allowed: DROPEFFECT) -> 
     if copy {
         return if allowed.0 & DROPEFFECT_COPY.0 != 0 { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
     }
-    if files.iter().all(|f| f.parent() == Some(to)) {
+    if files.iter().all(|f| f.parent().is_some_and(|d| work::same_path(d, to))) {
         return DROPEFFECT_NONE;
     }
     // Quem arrasta só deixa copiar (anexo de um programa): copia.
@@ -614,7 +622,10 @@ impl Explorer {
         if let Some(id) = self.watch.take() {
             work::unwatch(id);
         }
-        self.watch = self.dir().and_then(|d| work::watch(self.win.hwnd, d));
+        self.watch_ticket = self.generation;
+        if let Some(d) = self.dir() {
+            work::watch(self.win.hwnd, d.to_path_buf(), self.watch_ticket);
+        }
     }
 
     fn go(&mut self, to: Place) {
@@ -718,11 +729,27 @@ impl Explorer {
     }
 
     fn receive(&mut self) {
+        for (ticket, id) in work::take_watches() {
+            if ticket == self.watch_ticket && self.watch.is_none() {
+                self.watch = Some(id);
+            } else {
+                work::unwatch(id);
+            }
+        }
+        // Demorou e a pessoa já foi para outro lugar: não a tira de lá.
+        if let Some((p, file, _)) = work::take_typed().filter(|t| t.2 == self.watch_ticket) {
+            if file {
+                self.after = Some(After::Launch(p));
+            } else {
+                self.go(Place::Dir(p));
+            }
+        }
         for l in work::take_listings() {
             if l.generation != self.generation {
                 continue;
             }
             let (keep, focus) = (self.selected(), self.focus.map(|f| self.path_at(f)));
+            let at = self.focus;
             if l.done {
                 self.loading = None;
             }
@@ -739,6 +766,11 @@ impl Explorer {
             // Um nome sendo digitado continua no mesmo arquivo.
             let editing = self.rename.take().map(|(i, t)| (keep.first().cloned(), i, t));
             self.arrange(keep, focus);
+            // O item do teclado foi apagado ou movido: continua no vizinho, não no começo da lista.
+            if let (Some(at), None, Some(last)) = (at, self.focus, self.shown.len().checked_sub(1)) {
+                self.focus = Some(at.min(last));
+                self.anchor = at.min(last);
+            }
             if let Some((Some(p), _, t)) = editing {
                 let base = self.dir().map(Path::to_path_buf);
                 if let Some(i) = self.shown.iter().find(|i| self.entries[**i as usize].full(base.as_deref()) == p) {
@@ -757,6 +789,9 @@ impl Explorer {
             view::store_pic(self, p.key, p.px, p.image);
         }
         for d in work::take_done() {
+            if d.forget {
+                self.undo.clear();
+            }
             if !d.undo.is_empty() {
                 self.undo.push(d.undo);
                 if self.undo.len() > 20 {
@@ -1012,6 +1047,8 @@ impl Explorer {
         let Some(d) = self.dir().map(Path::to_path_buf) else { return };
         match work::new_folder(&d) {
             Ok(n) => {
+                // Criar pasta não se desfaz: Ctrl+Z não pode voltar outra coisa no lugar.
+                self.undo.clear();
                 self.filter.set("");
                 self.want_select = vec![n];
                 self.want_rename = true;
@@ -1032,6 +1069,9 @@ impl Explorer {
         if work::copy_files(self.win.hwnd, &files, cut) {
             self.cut = if cut { files } else { Vec::new() };
             self.dirty = true;
+        } else {
+            // Sem aviso, o próximo "colar" traria o que estava copiado antes.
+            self.out.push(Out::Notice("Não deu para copiar", String::new()));
         }
     }
 
@@ -1039,14 +1079,17 @@ impl Explorer {
         let Some(to) = self.dir().map(Path::to_path_buf) else { return };
         let (files, cut) = work::clipboard_files(self.win.hwnd);
         // Uma pasta não cabe dentro dela mesma.
-        if files.is_empty() || files.iter().any(|f| to.starts_with(f)) {
+        if files.is_empty() || files.iter().any(|f| inside(&to, f)) {
             return;
         }
         self.cut.clear();
         if cut {
-            if files.iter().all(|f| f.parent() == Some(&to)) {
+            // Os que já estão aqui ficam como estão.
+            let files: Vec<PathBuf> = files.into_iter().filter(|f| !f.parent().is_some_and(|d| work::same_path(d, &to))).collect();
+            if files.is_empty() {
                 return;
             }
+            work::clear_clipboard(self.win.hwnd);
             work::start(Op::Move(files, to));
         } else {
             work::start(Op::Copy(files, to));
@@ -1085,11 +1128,8 @@ impl Explorer {
         }
         // "D:" sozinho quer dizer a raiz do disco.
         let p = PathBuf::from(if text.len() == 2 && text.ends_with(':') { format!("{text}\\") } else { text });
-        if p.is_file() {
-            self.after = Some(After::Launch(p));
-        } else {
-            self.go(Place::Dir(p));
-        }
+        // A resposta chega em `receive`: abre o arquivo ou entra na pasta.
+        work::check_typed(p, self.watch_ticket);
     }
 
     fn deep_search(&mut self) {
@@ -1144,7 +1184,8 @@ impl Explorer {
         work::next_generation();
         work::set_window(HWND::default());
         work::want(Vec::new());
-        if let Some(id) = self.watch.take() {
+        work::take_typed();
+        for id in self.watch.take().into_iter().chain(work::take_watches().into_iter().map(|w| w.1)) {
             work::unwatch(id);
         }
         drop::revoke(self.win.hwnd);
@@ -1413,6 +1454,12 @@ impl Explorer {
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let alt = msg == WM_SYSKEYDOWN;
+                // Tecla segurada: cola, apaga, abre… uma vez só (nas caixas de texto e nas setas, repete).
+                let held = lp.0 & (1 << 30) != 0;
+                let typing = self.rename.is_some() || self.path_edit.is_some() || self.filtering;
+                if held && !typing && once(wp.0 as u16, ctrl) {
+                    return done;
+                }
                 self.key(wp.0 as u16, ctrl, shift, alt, gpu).then_some(LRESULT(0))
             }
             // Alt sozinho não abre o menu do sistema (roubaria o teclado).
@@ -1829,6 +1876,16 @@ impl Explorer {
     }
 }
 
+/// Teclas que fazem alguma coisa com arquivos, abas ou janelas: segurar não repete.
+fn once(vk: u16, ctrl: bool) -> bool {
+    matches!(VIRTUAL_KEY(vk), VK_DELETE | VK_RETURN | VK_F2 | VK_F5 | VK_F11 | VK_SPACE) || (ctrl && b"CXVZNTWH".contains(&(vk as u8)))
+}
+
+/// `dir` é a própria pasta `f` ou fica dentro dela? (maiúsculas não contam)
+fn inside(dir: &Path, f: &Path) -> bool {
+    dir.ancestors().any(|a| work::same_path(a, f))
+}
+
 /// `%APPDATA%\x` → o caminho de verdade.
 fn expand_vars(t: &str) -> String {
     let mut out = String::new();
@@ -1865,6 +1922,14 @@ mod tests {
         assert_eq!(drop_effect(&f(r"D:\"), to, 8, all), DROPEFFECT_NONE);
         // A origem só deixa copiar.
         assert_eq!(drop_effect(&f(r"D:\a.txt"), to, 0, DROPEFFECT_COPY), DROPEFFECT_COPY);
+    }
+
+    #[test]
+    fn holding_a_key_and_folder_inside_itself() {
+        assert!(once(VK_DELETE.0, false) && once(b'V' as u16, true));
+        assert!(!once(b'V' as u16, false) && !once(VK_DOWN.0, true));
+        assert!(inside(Path::new(r"D:\Fotos\2024"), Path::new(r"d:\fotos")));
+        assert!(!inside(Path::new(r"D:\Fotos 2"), Path::new(r"D:\Fotos")));
     }
 
     #[test]

@@ -244,13 +244,14 @@ pub fn clean_temp(dir: &Path, days: u64) -> usize {
 }
 
 fn recycle(p: &Path) -> bool {
-    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW};
     let mut from: Vec<u16> = p.as_os_str().to_string_lossy().encode_utf16().collect();
     from.extend([0, 0]);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        // Disco sem lixeira ou arquivo grande demais para ela: o Windows pergunta em vez de apagar de vez.
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING).0 as u16,
         ..Default::default()
     };
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
@@ -268,7 +269,9 @@ pub fn maybe_clean(dir: &str, days: u64) {
     let due = LAST_CLEAN.with(|l| l.borrow().is_none_or(|t| t.elapsed().as_secs() >= 3600));
     if due {
         LAST_CLEAN.with(|l| *l.borrow_mut() = Some(std::time::Instant::now()));
-        clean_temp(Path::new(dir), days);
+        // Pasta grande ou disco dormindo leva segundos: fora da thread da tela.
+        let dir = std::path::PathBuf::from(dir);
+        std::thread::spawn(move || clean_temp(&dir, days));
     }
 }
 

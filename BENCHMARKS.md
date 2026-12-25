@@ -582,6 +582,19 @@ Papel de parede animado: até 2 ms por quadro a 960×540 num teste isolado. **Fa
 Teste de estresse (48 passos: troca de monitor e perda da placa de vídeo, simuladas): passou. Entre os passos 30 e 48: 810 → 813 identificadores, 41 → 41 objetos GDI, 73,5 → 75,5 MB reservados; pior passo 457 ms. A comparação passou a começar no passo 30 (era no 12), porque ~40 objetos GDI aparecem uma vez só, por volta do passo 27; em troca, os limites ficaram mais apertados.
 Falta repetir a medição de 1 h com a versão nova em uso.
 
+## 2026-12-24 — Correções do explorador e das travadas da barra
+
+Medição curta (13 s, 7 amostras, três cenários ao mesmo tempo, vidro fixo, sem dock e sem barra), comparada com a de 22/12 feita do mesmo jeito:
+
+| Cenário | Em uso (pico) | Reservada (média) | CPU parado |
+|---|---|---|---|
+| Sem janela | 10,9 MB (antes 11,0) | 55,8 MB (antes 55,9) | 0,000% |
+| Explorador em lista | 20,5 MB (antes 21,4) | 70,6 MB (antes 72,2) | 0,000% |
+| Explorador em grade | 19,0 MB (antes 19,8) | 69,0 MB (antes 68,6) | 0,000% |
+
+Sem piora. Teste de estresse: passou (809 identificadores, 41 GDI, 75,1 MB reservados; pior passo 328 ms).
+No registro do uso real (23 e 24/12), a tarefa de 2 s da barra segurou a tela 10 vezes, de 104 a 1.816 ms, sem usar processador. A pergunta ao Explorer podia esperar até 250 ms e agora não espera. As duas acima de 1,6 s ainda não têm causa provada: o registro passou a dizer qual passo demorou.
+
 ## 2026-12-25 — Gênio, dock por monitor, vidro leve, visão das janelas, neve e avisos no dock
 
 **Ainda não medido no Windows.** O código foi escrito e testado fora do PC do Thiago, no Wine (Linux, sem placa de vídeo, build de depuração). RAM e uso da placa de vídeo no Wine **não valem** e não estão aqui. O que deu para conferir lá foi se algo trabalha parado:

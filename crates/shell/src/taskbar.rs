@@ -1,8 +1,10 @@
 //! Esconder/devolver a barra de tarefas do Windows.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex, WaitForSingleObject,
 };
@@ -60,7 +62,7 @@ impl TaskbarLock {
     fn acquire() -> Option<Self> {
         unsafe {
             let h = CreateMutexW(None, false, w!("Local\\VitralTaskbar")).ok()?;
-            let r = WaitForSingleObject(h, 500);
+            let r = WaitForSingleObject(h, 1500);
             if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
                 Some(Self(h))
             } else {
@@ -97,18 +99,44 @@ pub fn is_explorer(h: HWND) -> bool {
     }
 }
 
-/// A barra principal do Explorer (não a do Vitral).
-/// O Explorer está respondendo? Pergunta à barra dele com um limite de 250 ms; travado, a
-/// resposta é na hora (sem esperar). Quem conversa com o Explorer a cada segundo (áreas de
-/// trabalho, espaço reservado, esconder a barra) confere isto antes, para não travar junto.
-pub fn explorer_responsive() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL};
-    use windows::Win32::Foundation::WPARAM;
-    let Some(h) = explorer_tray() else { return true };
-    let mut out = 0usize;
-    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, Some(&mut out)).0 != 0 }
+/// Pergunta em aberto ao Explorer (hora em ms; 0 = nenhuma) e se a última foi respondida logo.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicBool = AtomicBool::new(true);
+/// Mais que isto para responder "oi" é um Explorer ocupado.
+const QUICK_MS: u64 = 250;
+
+unsafe extern "system" fn on_answer(_: HWND, _: u32, _: usize, _: windows::Win32::Foundation::LRESULT) {
+    let took = unsafe { GetTickCount64() }.saturating_sub(ASKED.swap(0, Ordering::Relaxed));
+    ANSWERED.store(took <= QUICK_MS, Ordering::Relaxed);
 }
 
+/// O Explorer está respondendo? Nunca espera por ele: deixa uma pergunta no ar e usa a resposta da
+/// anterior (chega sozinha pelas mensagens da thread da tela). Quem conversa com o Explorer a cada
+/// segundo (áreas de trabalho, espaço reservado, esconder a barra) confere isto antes, para não
+/// travar junto. Só a thread da tela chama.
+pub fn explorer_responsive() -> bool {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, WM_NULL};
+    let Some(h) = explorer_tray() else { return true };
+    unsafe {
+        if IsHungAppWindow(h).as_bool() {
+            return false;
+        }
+        let now = GetTickCount64().max(1);
+        let asked = ASKED.load(Ordering::Relaxed);
+        // Sem resposta há muito tempo (o Explorer reiniciou?): pergunta de novo.
+        if asked == 0 || now.saturating_sub(asked) > 10_000 {
+            ASKED.store(now, Ordering::Relaxed);
+            if SendMessageCallbackW(h, WM_NULL, WPARAM(0), LPARAM(0), Some(on_answer), 0).is_err() {
+                ASKED.store(0, Ordering::Relaxed);
+            }
+            return asked == 0 && ANSWERED.load(Ordering::Relaxed);
+        }
+        now.saturating_sub(asked) <= QUICK_MS && ANSWERED.load(Ordering::Relaxed)
+    }
+}
+
+/// A barra principal do Explorer (não a do Vitral).
 pub fn explorer_tray() -> Option<HWND> {
     let mut prev: Option<HWND> = None;
     loop {
@@ -220,13 +248,14 @@ pub fn is_hidden() -> bool {
 }
 
 /// Esconde a barra (salva antes o estado original, uma vez só).
-pub fn hide() {
+/// Devolve `false` se o Explorer ainda não respondeu (nada foi mudado; pode tentar de novo).
+pub fn hide() -> bool {
     // Seguro contra corrida: se não obtiver o lock (ex.: restauração em curso), não esconde.
-    let Some(_lock) = TaskbarLock::acquire() else { return };
+    let Some(_lock) = TaskbarLock::acquire() else { return false };
     if saved().is_none() {
-        let Some(st) = appbar(None) else { return };
+        let Some(st) = appbar(None) else { return false };
         if !save_at(&state_file(), Saved { was_autohide: st & ABS_AUTOHIDE != 0 }) {
-            return;
+            return false;
         }
     }
     // Ocultar automaticamente: a área útil da tela passa a ir até embaixo.
@@ -240,6 +269,22 @@ pub fn hide() {
             let _ = ShowWindowAsync(h, SW_HIDE);
         }
     }
+    // Ao ligar o "ocultar automaticamente", o Explorer reabre logo depois as barras dos outros
+    // monitores: confere até todas ficarem escondidas em duas olhadas seguidas (no máximo ~1,2 s).
+    let mut quiet = 0;
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if tray_windows().iter().any(|h| unsafe { IsWindowVisible(*h).as_bool() }) {
+            quiet = 0;
+            rehide_windows();
+        } else {
+            quiet += 1;
+            if quiet == 2 {
+                break;
+            }
+        }
+    }
+    true
 }
 
 /// Só esconde de novo as janelas (o Explorer às vezes as mostra sozinho), sem mexer no estado.
@@ -284,6 +329,50 @@ pub fn restore() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Esconde e devolve a barra de verdade, em todos os monitores (pisca por um instante):
+    /// `cargo test -p vitral-shell hides_and_returns -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hides_and_returns_the_real_bar() {
+        assert!(saved().is_none(), "o Vitral está cuidando da barra agora");
+        let visible = || tray_windows().iter().filter(|h| unsafe { IsWindowVisible(**h).as_bool() }).count();
+        let (total, before) = (tray_windows().len(), appbar(None));
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(400));
+        for _ in 0..2 {
+            let hid = hide();
+            wait();
+            let left = visible();
+            let back = restore();
+            wait();
+            assert!(hid && back);
+            assert_eq!((left, visible()), (0, total));
+            assert_eq!(appbar(None), before);
+        }
+    }
+
+    /// Só pergunta "oi" ao Explorer de verdade: `cargo test -p vitral-shell explorer_answers -- --ignored`.
+    #[test]
+    #[ignore]
+    fn explorer_answers_without_waiting() {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            assert!(explorer_responsive());
+            assert!(t.elapsed().as_millis() < 100);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while ASKED.load(Ordering::Relaxed) != 0 && std::time::Instant::now() < until {
+                let mut m = MSG::default();
+                unsafe {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(ASKED.load(Ordering::Relaxed), 0, "a resposta chegou");
+        }
+    }
 
     #[test]
     fn saved_state_preserves_original_autohide_setting() {

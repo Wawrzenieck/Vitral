@@ -368,15 +368,21 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 4. Faixa de jogo: agora mostra também a temperatura da placa de vídeo e o uso de memória.
 5. Configurações → Aparência → **Widgets**: ligue/desligue cada widget (relógio, data, clima, relógio mundial, lembrete, tarefas, temporizador, baterias, sistema, música, foto). Escolha as cidades e a pasta das fotos. A camada muda de tamanho conforme o que está ligado.
 
+## Barra do Windows sempre escondida (24/12/2026)
+1. Abra o Vitral: a barra do Windows some nos três monitores. Leve o mouse até embaixo: ela não aparece.
+2. Botão direito no dock › Desligar o dock: a barra do Windows aparece. Ligue o dock de novo pela ilha: ela some sozinha.
+3. Reinicie o PC: depois de alguns segundos ela está escondida.
+
 ## Explorador, papel de parede animado, cópia completa (dez/2026)
 1. Ctrl+Alt+E: abre o explorador do Vitral. Entre numa pasta, volte com o botão lateral do mouse, abra uma aba (Ctrl+T) e troque entre lista e grade.
-2. Numa pasta de teste: crie uma pasta, renomeie (F2), copie e cole, apague (Del) e desfaça (Ctrl+Z). Arraste um arquivo para outra pasta e depois para a Lixeira da lateral.
+2. Numa pasta de teste: crie uma pasta, renomeie (F2), copie e cole, apague (Del) e desfaça (Ctrl+Z: o arquivo volta da Lixeira). Segure Ctrl+V: cola uma vez só. Arraste um arquivo para outra pasta e depois para a Lixeira da lateral.
 3. Botão direito num arquivo: o menu entra e sai com animação. "Mostrar no Explorador do Windows" abre a pasta no do Windows.
 4. Configurações › Área de trabalho › Papel de parede animado: experimente as 5 cenas e um vídeo seu. Os ícones continuam na frente? Cubra a tela com uma janela: ele pausa. "Do Windows (parado)" desliga.
 5. Configurações: troque de página, role e ligue uma chave. Tudo desliza sem tranco?
 6. Mini player: arraste a barrinha da música.
 7. Configurações › Diagnóstico › Exportar tudo: guarde o arquivo num lugar só seu (ele leva notas, tarefas e o link da agenda).
-8. Suspenda o PC e volte: dock, barra e ilha aparecem normais. Desligue e ligue um monitor: idem.
+8. Copie uma pasta grande de teste e, com a janela de progresso aberta, feche o Vitral pelo menu: a cópia continua até o fim.
+9. Suspenda o PC e volte: dock, barra e ilha aparecem normais. Desligue e ligue um monitor: idem.
 
 ## Gênio, dock por monitor, vidro leve e página Conheça (dez/2026)
 1. Configurações › **Conheça**: clique em "Mostrar" em cada linha. Cada uma demonstra o recurso e não muda nada.
