@@ -367,7 +367,10 @@ pub fn on_shot(gpu: Option<&Gpu>, wp: WPARAM, lp: LPARAM) {
                 None
             }
         },
-        _ => None,
+        _ => {
+            log::debug!("efeito gênio: sem foto desta janela; seguindo sem o efeito");
+            None
+        }
     };
     let Some((view, shot)) = ready else {
         plain(&f);
@@ -488,7 +491,13 @@ fn open(gpu: &Gpu, f: &Flight, shot: &Shot) -> windows_core::Result<View> {
 
 /// Algum voo precisa de quadro (ou de atenção)?
 pub fn busy() -> bool {
-    FLIGHTS.with_borrow(|f| f.iter().any(|x| !matches!(x.stage, Stage::Shooting(_))))
+    FLIGHTS.with_borrow(|f| {
+        f.iter().any(|x| match x.stage {
+            // A foto que não chegou a tempo também precisa de um quadro, para desistir do efeito.
+            Stage::Shooting(t) => t.elapsed() >= SHOT_LIMIT,
+            _ => true,
+        })
+    })
 }
 
 /// Quando olhar de novo para uma foto que não chega.

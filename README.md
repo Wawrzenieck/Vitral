@@ -180,6 +180,17 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 - **Notificações só na ilha** (ligado por padrão): os balões e o aviso de volume do Windows saem da tela e a ilha mostra o aviso;
   tudo continua na central de notificações. Desligar: Configurações → Ilha → "Só na ilha".
 
+- **Página Conheça** (Configurações): botões "Mostrar" que demonstram cada recurso na hora.
+- **Janelas entram no dock** (efeito gênio) ao minimizar pelo dock, e saem dele ao voltar. Clicar no meio do caminho inverte.
+  O botão de minimizar da própria janela continua com a animação do Windows. Desliga em Configurações → Dock.
+- **Um dock em cada monitor**: Configurações → Dock. O botão direito em cada dock muda só aquele monitor.
+- **Ampliar no lugar**: o ícone cresce sem empurrar os vizinhos (Configurações → Dock → Jeito de ampliar).
+- **Visão das janelas** (`Ctrl+Alt+J`, ou `janelas` na busca): todas as janelas e áreas de trabalho de uma vez.
+- **Avisos em cima do dock** quando a ilha está escondida (`Ctrl+Alt+Shift+I`).
+- **Motor do vidro**: "Com refração" (padrão) ou "Leve", em que o Windows desfoca o fundo e o Vitral não lê a tela.
+- **Neve ou chuva no dock**, desligada por padrão; pode seguir o clima da cidade.
+- **Comprimir imagem até um tamanho** (200 KB, 500 KB, 1 MB, 2 MB): roda de conversão → Reduzir.
+
 ## Pacote e instalação
 
 - Ícone próprio: `packaging\icone\gerar_icone.py` (gera o `.ico` e as imagens do pacote).

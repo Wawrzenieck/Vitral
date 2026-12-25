@@ -581,3 +581,15 @@ O explorador soma cerca de 10 MB no pico, só aberto. No fim das amostras os tr�
 Papel de parede animado: até 2 ms por quadro a 960×540 num teste isolado. **Falta medir** CPU, placa de vídeo e RAM na área de trabalho de verdade.
 Teste de estresse (48 passos: troca de monitor e perda da placa de vídeo, simuladas): passou. Entre os passos 30 e 48: 810 → 813 identificadores, 41 → 41 objetos GDI, 73,5 → 75,5 MB reservados; pior passo 457 ms. A comparação passou a começar no passo 30 (era no 12), porque ~40 objetos GDI aparecem uma vez só, por volta do passo 27; em troca, os limites ficaram mais apertados.
 Falta repetir a medição de 1 h com a versão nova em uso.
+
+## 2026-12-25 — Gênio, dock por monitor, vidro leve, visão das janelas, neve e avisos no dock
+
+**Ainda não medido no Windows.** O código foi escrito e testado fora do PC do Thiago, no Wine (Linux, sem placa de vídeo, build de depuração). RAM e uso da placa de vídeo no Wine **não valem** e não estão aqui. O que deu para conferir lá foi se algo trabalha parado:
+
+| Cenário parado (12 s, build de depuração) | Quadros | CPU de um núcleo |
+|---|---|---|
+| Ilha escondida (3 leituras) | 0 | 0,25% |
+| Depois do efeito gênio | — | 0,6% |
+
+Desligados, os módulos novos não criam janela nem carregam DLL a mais (a `coremessaging.dll` só entra com o vidro Leve).
+**Falta medir com `medir.ps1`:** núcleo com 1 dock (comparar com 12–25 MB de antes), com 3 docks (estimativa de 3–5 MB por dock extra), vidro Leve contra "Com refração", neve ligada, pico ao minimizar com o gênio e as até 8 fotos de janela guardadas (estimativa de 100–300 KB cada).

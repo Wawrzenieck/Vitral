@@ -164,7 +164,8 @@ pub fn toggle(gpu: &Gpu, prints: bool) -> windows_core::Result<()> {
         let count = desks.len().max(1) + 1;
         let row = count as f32 * DESK_W + (count - 1) as f32 * 10.0;
         let x0 = (w / s - row).max(0.0) * 0.5;
-        let top = (info.rcWork.top - m.top) as f32 / s + 16.0;
+        // Abaixo da ilha, mesmo com a barra superior desligada.
+        let top = ((info.rcWork.top - m.top) as f32 / s + 16.0).max(46.0);
         let chips = (0..count)
             .map(|i| {
                 let name = if i + 1 == count {

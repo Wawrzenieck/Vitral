@@ -280,7 +280,7 @@ const ROW_MINI: Row = Row(Action::Mini, "Mini dock no topo", "Deixa os ícones p
 const ROW_WIDGETS: Row = Row(Action::Widgets, "Widgets na área de trabalho", "Liga os widgets atrás dos ícones. Escolha quais na página Widgets.");
 const ROW_DOCK_ALL: Row = Row(Action::DockAll, "Um dock em cada monitor", "Tamanho, posição e ocultar podem ser só daquele monitor: botão direito no dock dele.");
 const ROW_OVERVIEW: Row = Row(Action::Overview, "Visão das janelas", "Ctrl+Alt+J mostra todas as janelas e áreas de trabalho de uma vez.");
-const ROW_GLASS_ENGINE: Row = Row(Action::GlassEngine, "Motor do vidro", "Com refração: lê a tela e entorta o fundo nas bordas. Leve: o Windows desfoca o fundo, sem refração e sem ler a tela.");
+const ROW_GLASS_ENGINE: Row = Row(Action::GlassEngine, "Motor do vidro", "Com refração: entorta o fundo e lê a tela. Leve: só desfoca, sem ler a tela.");
 const ROW_PHONE_PAIR: Row = Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado.");
 const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o papel de parede animado fica parado para poupar bateria.");
 
@@ -324,12 +324,12 @@ const PAGES: [Page; 22] = [
             Row(Action::DockHide, "Ocultar o dock", "A última linha da tela revela o dock oculto."),
             Row(Action::DockEdge, "Posição do dock", "Embaixo, nas laterais ou em cima; como dock ou barra inteira."),
             ROW_DOCK_ALL,
-            Row(Action::Genie, "Janelas entram no dock", "Ao minimizar pelo dock, a janela escorre até o ícone. Clicar no meio do caminho a traz de volta."),
+            Row(Action::Genie, "Janelas entram no dock", "Minimizar pelo dock faz a janela escorrer até o ícone. Clicar de novo a traz de volta."),
             Row(Action::DockKeys, "Alt+1 a Alt+9 abrem os apps", "O número é a posição do app no dock. Apertar de novo alterna as janelas dele."),
             Row(Action::TintIcons, "Ícones tingidos", "Pinta os ícones do dock na cor de destaque, para tudo combinar."),
             Row(Action::MusicPulse, "Pulsar com a música", "O ícone do app que está tocando pulsa de leve no ritmo da música."),
             Row(Action::MusicColors, "Cores da música", "Enquanto toca, o dock e a Central de controle ganham um tom leve da capa."),
-            Row(Action::DockFall, "Neve ou chuva no dock", "Cai e se junta em cima do dock. Para em jogos, na economia de bateria e com o dock oculto."),
+            Row(Action::DockFall, "Neve ou chuva no dock", "Cai e se junta em cima do dock. Para em jogos e na economia de bateria."),
             Row(Action::ExplorerApps, "Botão direito do Explorer", "Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock."),
             ROW_MINI,
             Row(Action::Taskbar, "Esconder a barra do Windows", "Ctrl+Alt+Shift+F12 devolve a barra do Windows."),
@@ -343,7 +343,7 @@ const PAGES: [Page; 22] = [
         top: Top::Island,
         rows: &[
             Row(Action::IslandShow, "Mostrar a ilha", "Escondida, ela não desenha nada; os avisos vão para cima do dock."),
-            Row(Action::DockNotices, "Avisos em cima do dock", "Só com a ilha escondida: volume, notificações e temporizadores num cartão acima do dock."),
+            Row(Action::DockNotices, "Avisos em cima do dock", "Com a ilha escondida: volume, notificações e temporizadores acima do dock."),
             Row(Action::Size, "Tamanho", "Ajusta a escala da ilha em relação ao monitor."),
             Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),

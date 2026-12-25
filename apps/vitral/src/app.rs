@@ -191,7 +191,7 @@ const HK_DOCK: i32 = 70;
 /// Prévia rápida do arquivo selecionado no Explorer (Ctrl+Alt+P).
 const HK_QUICKLOOK: i32 = 31;
 /// Teclas do player (Espaço, ←, →, ↑, ↓) só enquanto o mouse está na ilha aberta com música.
-const HK_MEDIA: i32 = 32;
+const HK_MEDIA: i32 = 90;
 /// Central de controle da barra (Ctrl+Alt+Shift+C).
 const HK_CONTROL: i32 = 33;
 /// Ctrl+Alt+J: visão das janelas.
@@ -8770,6 +8770,26 @@ fn phone_power(kind: &str) -> Option<String> {
             Some(vitral_core::i18n::tr("Desligamento cancelado").into_owned())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    /// Dois atalhos com o mesmo número: um passa a fazer o trabalho do outro.
+    #[test]
+    fn cada_atalho_tem_o_seu_numero() {
+        let single = [
+            HK_TOGGLE, HK_QUIT, HK_SEARCH, HK_MIC, HK_GAME_OVERLAY, HK_BROWSER, HK_PREFERENCES, HK_CONVERT, HK_AI, HK_ASSIST, HK_QUICKLOOK,
+            HK_CONTROL, HK_OVERVIEW, explorerapp::HK_EXPLORER,
+        ];
+        let ranges = [(HK_TILE, crate::tiling::KEYS.len() as i32), (HK_DESK, 9), (HK_DOCK, 9), (HK_MEDIA, 5)];
+        let mut all: Vec<i32> = single.into_iter().chain(ranges.into_iter().flat_map(|(a, n)| a..a + n)).collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
     }
 }
 

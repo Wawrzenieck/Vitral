@@ -90,7 +90,8 @@ pub fn is_fullscreen_on(hmon: HMONITOR, ours: HWND) -> bool {
 pub fn foreground_fullscreen_on(hmon: HMONITOR, ours: HWND) -> Option<HWND> {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.is_invalid() || fg == ours {
+        // A visão das janelas cobre a tela, mas não é um jogo nem um vídeo.
+        if fg.is_invalid() || fg == ours || crate::overview::owns(fg) {
             return None;
         }
         let mut cls = [0u16; 64];

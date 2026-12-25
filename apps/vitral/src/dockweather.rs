@@ -122,11 +122,11 @@ struct Sim {
 impl Sim {
     fn new(w: f32, ground: f32, fall: Fall) -> Sim {
         let n = match fall {
-            Fall::Snow => (w / 24.0) as usize,
+            Fall::Snow => (w / 10.0) as usize,
             Fall::Rain => (w / 17.0) as usize,
         };
         let mut s = Sim { w, ground, fall, drops: Vec::new(), pile: vec![0.0; (w / COL).ceil().max(1.0) as usize], bits: Vec::new(), seed: 0x9E37_79B9, time: 0.0 };
-        for _ in 0..n.clamp(8, 90) {
+        for _ in 0..n.clamp(14, 100) {
             let y = s.rnd() * ground;
             let d = s.spawn(y);
             s.drops.push(d);
@@ -145,7 +145,8 @@ impl Sim {
     fn spawn(&mut self, y: f32) -> Flake {
         let (x, k, phase) = (self.rnd() * self.w, self.rnd(), self.rnd() * std::f32::consts::TAU);
         match self.fall {
-            Fall::Snow => Flake { x, y, vy: 13.0 + 17.0 * k, size: 0.8 + 1.2 * k, phase },
+            // Poucos flocos grandes (perto) e muitos pequenos (longe): dá profundidade.
+            Fall::Snow => Flake { x, y, vy: 14.0 + 20.0 * k, size: 0.9 + 1.7 * k * k, phase },
             Fall::Rain => Flake { x, y, vy: 230.0 + 110.0 * k, size: 7.0 + 6.0 * k, phase },
         }
     }
@@ -153,7 +154,7 @@ impl Sim {
     /// Colunas onde o dock está mesmo embaixo (as margens não acumulam neve).
     fn on_dock(&self, x: f32) -> bool {
         // Os cantos do dock são redondos: a neve começa um pouco para dentro.
-        x > MARGIN + 9.0 && x < self.w - MARGIN - 9.0
+        x > MARGIN + 17.0 && x < self.w - MARGIN - 17.0
     }
 
     fn step(&mut self, dt: f32, broom: Option<(f32, f32)>) {
@@ -172,7 +173,12 @@ impl Sim {
             if self.on_dock(d.x) {
                 match self.fall {
                     Fall::Snow => {
-                        self.pile[c] = (self.pile[c] + d.size * 0.42).min(MAX_PILE);
+                        // O floco se espalha pelas colunas vizinhas: monte macio desde o começo.
+                        for (i, k) in [(c.wrapping_sub(1), 0.25), (c, 0.5), (c + 1, 0.25)] {
+                            if let Some(h) = self.pile.get_mut(i) {
+                                *h = (*h + d.size * 0.55 * k).min(MAX_PILE);
+                            }
+                        }
                     }
                     Fall::Rain => {
                         for _ in 0..2 {
@@ -394,7 +400,7 @@ fn draw(gpu: &Gpu, s: &Sky) -> windows_core::Result<()> {
             let fade = (d.y / 26.0).clamp(0.0, 1.0);
             match sim.fall {
                 Fall::Snow => {
-                    s.brush.SetColor(&color(0.85 * fade));
+                    s.brush.SetColor(&color((0.45 + 0.2 * d.size).min(0.95) * fade));
                     d2d.FillEllipse(&dot(d.x, d.y, d.size), &s.brush);
                 }
                 Fall::Rain => {

@@ -377,3 +377,18 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 6. Mini player: arraste a barrinha da música.
 7. Configurações › Diagnóstico › Exportar tudo: guarde o arquivo num lugar só seu (ele leva notas, tarefas e o link da agenda).
 8. Suspenda o PC e volte: dock, barra e ilha aparecem normais. Desligue e ligue um monitor: idem.
+
+## Gênio, dock por monitor, vidro leve e página Conheça (dez/2026)
+1. Configurações › **Conheça**: clique em "Mostrar" em cada linha. Cada uma demonstra o recurso e não muda nada.
+2. Minimize uma janela clicando no ícone dela no dock: ela escorre até o ícone sem tranco? Clique de novo: ela volta. Clique **no meio** do caminho: ela inverte. Teste com o Chrome, um vídeo tocando e uma janela maximizada.
+3. Minimize pelo botão da própria janela: usa a animação do Windows, como antes.
+4. Configurações › Dock › **Um dock em cada monitor**: aparecem nos 3 monitores. No dock do 2º, botão direito › mude o tamanho e a borda: só ele muda. Fixe um app em um: aparece nos outros.
+5. Com os 3 docks, desconecte e conecte um monitor: nenhum dock duplica nem some. "Desligar o dock neste monitor" apaga só aquele.
+6. Abra um vídeo em tela cheia em um monitor: só o dock dele some.
+7. Configurações › Vidro e efeitos › Motor do vidro › **Leve**: o fundo aparece desfocado atrás do dock, da barra e dos painéis? As bordas ficam limpas? Volte para "Com refração".
+8. **Ctrl+Alt+J**: todas as janelas aparecem com miniatura ao vivo. Clique numa, use as setas + Enter, feche uma pelo X, troque de área de trabalho e crie uma no "+". Esc volta. O dock não pode se mexer.
+9. **Ctrl+Alt+Shift+I** (esconde a ilha) e mude o volume: o aviso aparece em cima do dock. O mesmo atalho traz a ilha.
+10. Neve no dock: ela se acumula e o mouse a varre? Abra um jogo: ela para.
+11. Selecione uma foto grande no Explorer, Ctrl+Alt+C › Reduzir › 500 KB: o arquivo novo tem até 500 KB.
+12. Com música tocando e o mouse na ilha aberta: ← e → trocam de música (antes abriam a Central de controle e o Explorador). Depois, Ctrl+Alt+E e Ctrl+Alt+Shift+C continuam funcionando.
+13. Medir: `powershell -ExecutionPolicy Bypass -File scripts\medir.ps1 -Processo vitral -Minutos 10`, uma vez com um dock, uma com os 3 docks e uma com o vidro Leve.

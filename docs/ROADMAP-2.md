@@ -60,7 +60,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 | Restaurar janelas ao reconectar | ✅ automático (Configurações › Área de trabalho › Janelas no lugar): cada janela volta para onde estava quando o monitor volta; o Flow continua com os layouts salvos |
 | Ilha no monitor escolhido ou **seguindo o mouse** (menu da ilha › Monitor) | ✅ |
 | Lembrar ilha e dock por combinação de monitores (volta sozinho ao reconectar) | ✅ |
-| Um dock em cada monitor ao mesmo tempo | 📝 proposta (ver abaixo) |
+| Um dock em cada monitor ao mesmo tempo | ✅ Configurações › Dock › Um dock em cada monitor (desligado por padrão) |
 | Brilho por monitor | ✅ busca `brilho 2 70` (DDC/CI nos externos, tela do notebook direto) |
 | Papel de parede por monitor ou panorâmico | ✅ busca `papel de parede monitor 2` / `papel de parede panoramico` (pelo próprio Windows: 0 MB) |
 
@@ -71,7 +71,7 @@ Legenda: ✅ pronto · 🟡 parte pronta · ⏳ a fazer · ⚠️ limite do Wind
 - ✅ Os 8 temas novos (Crystal Clear, Midnight, Graphite, Frost, Aurora, Obsidian, Minimal, OLED Black): menu da ilha › Tema, Configurações › Temas, ou a busca (`tema midnight`).
 - ✅ Editor visual (Configurações › Vidro e efeitos): refração, transparência, borda, reflexos, granulação, sombras, cantos, velocidade e elasticidade das animações. Muda na hora no dock, barra e ilha (a prévia é o próprio Vitral); "Voltar ao padrão" desfaz.
 - Desfoque: segue o nível em Configurações › Vidro e efeitos › Qualidade do vidro. Cor adaptativa: Cor de destaque › "Do papel de parede" (já existia).
-- 📝 Vários docks ao mesmo tempo (um por monitor): não feito. O dock já aparece em qualquer monitor ao encostar o mouse na borda de baixo (0 MB a mais). Docks simultâneos custariam ~3–5 MB cada e mexeriam em ~40 pontos do código; fica como proposta, para o Thiago decidir.
+- ✅ Vários docks ao mesmo tempo (um por monitor), desligado por padrão. Cada um pode ter tamanho, borda, estilo, ocultar e ampliação próprios (botão direito nele). Estimativa de ~3–5 MB por dock extra: **falta medir**.
 
 ## 14. Celular
 ✅ pronto: arquivos nos dois sentidos, QR cifrado, desligado por padrão; touchpad, teclado, mídia e apresentação (já existiam);
