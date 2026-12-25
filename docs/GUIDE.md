@@ -1,0 +1,181 @@
+# Vitral: full guide
+
+**English** · [Português](GUIA.pt-BR.md) · [Back to the start](../README.md)
+
+What each part does, its shortcuts and its options. The measurements, plan and project rules are in Portuguese:
+[BENCHMARKS.md](../BENCHMARKS.md), [PLANO.md](PLANO.md) and [CLAUDE.md](../CLAUDE.md).
+
+**On this page:** [Install](#install) · [Island](#dynamic-island) · [Dock](#dock) · [Top bar](#top-bar) · [Settings](#settings) ·
+[Games and browser](#games-and-quick-browser) · [More features](#more-features) · [Package](#package) · [Build](#build) ·
+[Glass test bench](#glass-test-bench) · [Measure](#measure)
+
+## Install
+
+Download the installer from the [releases page](https://github.com/Wawrzenieck/Vitral/releases) and open it. It installs for your
+user only, without administrator rights, in `%LOCALAPPDATA%\Programs\Vitral`, with a Start menu shortcut and the option to start
+with Windows. To uninstall: Windows Settings › Apps › Vitral › Uninstall.
+
+To build the installer yourself:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\montar-instalador.ps1
+```
+
+The result is `dist\Instalar Vitral.exe`. Options: `--desinstalar` (uninstall), `--silencioso` (silent), `--destino <folder>`,
+`--foto <folder>` (draws its screens to PNG) and `--idioma <code>` (language).
+
+## Dynamic island
+
+Sits at the top of the main monitor, on Living Glass.
+
+- **Music** from any player that talks to Windows (Spotify, YouTube in the browser, Media Player and others): cover, title, progress
+  and controls. Short pauses do not close the island, and the glass takes a touch of the cover's colour.
+  - Click the **progress bar** to jump to that point.
+  - Click the **cover or title** to bring the player to the front.
+  - **Mouse wheel** over the island changes the volume, 2% per step.
+  - **Bars that dance to the sound** are off by default, because they use about 0.5% CPU while music plays.
+- **Synced lyrics** (LRCLIB): the current line shows in the island; open, it also shows the next one. They are on by default and use
+  the internet; turn them off in the right-click menu. Lyrics are cached in `%APPDATA%\Vitral\cache\letras`.
+- **Alerts** for volume, brightness (laptop screen), audio output and headphones (with battery level, if Bluetooth reports it),
+  charger, and low battery at 20% and 10%.
+- **Timer:** open the island with no music playing and choose 5, 15, 25 or 45 minutes.
+- **Camera and microphone in use:** small dots while any app is using them.
+- **AI agents** (Claude Code and others): see who is working and for how long. Setup is in [AGENTES.md](AGENTES.md), in Portuguese.
+- **Starts with Windows** by default. To change it: right-click the island. Disabling Vitral in Task Manager's Startup tab is respected.
+- Hides by itself in full screen and games.
+
+Rest the mouse on the island, or click it, to open it. Right-click for glass quality, shape (attached notch or floating island), size,
+monitor, lyrics, the dock and top bar switches, appearing in screenshots, hiding and quitting.
+
+Shortcuts: `Ctrl+Alt+Shift+I` hides or shows it, `Ctrl+Alt+Shift+Q` quits Vitral.
+Choices are saved in `%APPDATA%\Vitral\config.ini`, with a copy in `config.ini.bak`.
+
+## Dock
+
+A glass app bar, part of the same program and on by default.
+
+- Starts with the apps **pinned to the Windows taskbar**; after a thin line come the open apps that are not pinned.
+- **Wave magnification** as the mouse passes. A dot below means the app is open: wider for the app in use, orange when it wants attention.
+- **Click** opens the app, or brings it forward; click again to minimize. With several windows, each click goes to the next one.
+  Middle click opens a new window.
+- **Live thumbnails:** rest the mouse on an open app to see its windows. Click one to go to it; the **×** or a middle click closes it.
+- **Drag** a pinned app to move it. Drag it up and release to remove it.
+- **Right-click an app:** window list, new window, pin or unpin, close.
+- **Right-click the dock:** when to hide (never, when a window touches it, always), icon size, magnification, the Windows taskbar, and turning the dock off.
+- In borderless full screen, the dock can become a mini dock at the top.
+- Turned the dock off and want it back? Right-click the **island** → "Dock". Without the dock, the Windows taskbar is never hidden.
+
+### Hiding the Windows taskbar
+
+With the dock on, the Windows taskbar is hidden and the dock takes the bottom of the screen. To bring it back, right-click the dock
+and turn that option off. No Windows files are changed and nothing is injected into Explorer:
+
+- The **guard** (`vitral-guard.exe`, about 1 MB) restores the taskbar if Vitral closes, freezes or fails.
+- **Emergency shortcut: `Ctrl+Alt+Shift+F12`** restores it at once, even if Vitral is frozen.
+- When you quit Vitral or shut down, the taskbar goes back to how it was, including its auto-hide setting.
+- If Explorer restarts, nothing is duplicated.
+- **Safe mode:** if Vitral fails twice in a row while opening, it starts without hiding the taskbar and with simple glass.
+
+## Top bar
+
+Icons in glass groups at the sides of the monitor, with the island in the middle. On narrow screens, **More** holds what did not fit.
+Maximized windows stop below the bar.
+
+- **Left:** the **house** goes to the desktop and back; the **magnifier** opens Vitral's Start menu (right-click: system menu); then the
+  app in use, virtual desktops when there is more than one, and an information group with AI usage, focus, weather and, optionally,
+  CPU and memory.
+- **Right:** **system tray** icons (click, right-click and tooltips work as usual), network, sound, battery, date and time.
+- **Network** opens connections: Wi-Fi, Bluetooth, projecting, airplane mode, hotspot and VPN.
+- **Sound** opens volume, mute, output device and volume per app. The mouse wheel over it changes the volume.
+- **Battery** opens battery, brightness (laptop screen, or external monitors with DDC/CI) and power.
+- **Clock** opens the month calendar.
+- **Local servers** (localhost), for people who code: off by default, in the bar's right-click menu.
+
+### How tray icons get here
+
+Programs send their icons to the first "Shell_TrayWnd" window they find. Vitral creates an invisible window with that name, keeps a
+copy of each icon and **passes everything on to Explorer**, which keeps working as before. If Vitral closes, programs go back to
+talking only to Explorer, which already has every icon. Vitral's code for this was written from scratch.
+
+## Settings
+
+Open with `Ctrl+Alt+Shift+S`, or right-click the island or the top bar. There are pages for appearance, island, dock, top bar, shortcuts,
+Vibe Coding (AI agents and usage), phone, desktop, glass and general options. The **Explore** page has buttons that demonstrate each
+feature right away.
+
+## Games and quick browser
+
+- `Ctrl+Alt+Shift+F` toggles the FPS, CPU and GPU strip. It sits at the top right of the monitor with the borderless full screen
+  window, and clicks pass through it.
+- `Ctrl+Alt+Shift+B` opens or closes the quick browser. `Ctrl+L` goes back to the address box and `Esc` closes it. WebView2 loads when
+  the window opens and ends when it closes.
+- If Windows restricts the FPS counter, the strip says so and still shows CPU and GPU when available. Games in exclusive full screen
+  can cover both windows; use the game's borderless window mode.
+
+## More features
+
+- **Dock on any edge** and a **bar style** that fills the whole edge: right-click the dock → position on screen.
+- **Drag to the dock:** drop shortcuts, programs, folders or files to pin them. Dropped on an app, files open with it; dropped on a
+  pinned folder, they are copied there, with Windows' own undo.
+- **App groups**, **folder stacks**, **three dock profiles** and **browser profiles** (Chrome, Edge, Brave, Vivaldi, Firefox).
+- **Custom icons** and **icon packs** in `%APPDATA%\Vitral\pacotes-de-icones`.
+- **One dock per monitor:** each dock's right-click menu changes only that monitor.
+- **Magnify in place:** the icon grows without pushing its neighbours.
+- **Windows flow into the dock** when minimized from it, and back out. Click midway to reverse. A window's own minimize button keeps
+  the Windows animation.
+- **Every window at once** with `Ctrl+Alt+J`.
+- **Island in five positions**, and **alerts above the dock** when the island is hidden.
+- **Installable themes:** `.ini` files in `%APPDATA%\Vitral\temas` for colour, opacity, corners, refraction, shine, grain, saturation and accent.
+- **Glass engine:** "with refraction" (default) or "light", where Windows blurs the background and Vitral does not read the screen.
+- **Snow or rain on the dock**, off by default. It can follow your city's weather.
+- **Shrink an image to a size** (200 KB, 500 KB, 1 MB or 2 MB) from the conversion wheel. Converting Office documents needs Word or LibreOffice.
+- **Notifications only in the island**, on by default: Windows' pop-ups leave the screen and everything stays in the notification center.
+
+## Package
+
+- Icon: `packaging\icone\gerar_icone.py` creates the `.ico` and package images.
+- MSIX: `powershell -ExecutionPolicy Bypass -File packaging\msix\montar.ps1` creates `target\msix\Vitral.msix`.
+- winget: files in `packaging\winget\manifesto`. Vitral is not on the Microsoft Store or winget yet.
+
+## Build
+
+You need stable Rust (`rustup`) and Visual Studio Build Tools with C++ and the Windows SDK.
+
+```powershell
+cargo build --release
+```
+
+```powershell
+.\target\release\vitral.exe
+```
+
+Demonstrations with made-up data, for screenshots: `vitral.exe --prints --demo musica-aberta`. Other names include `dock-lupa`,
+`barra-calendario`, `barra-controles`, `configuracoes` and `agentes`.
+
+## Glass test bench
+
+```powershell
+.\target\release\glass-lab.exe --hud
+```
+
+Opens a test dock near the bottom of the main monitor.
+
+| Shortcut (Ctrl+Alt+Shift + …) | What it does |
+|---|---|
+| 1 / 2 / 3 / 4 | Low / Medium / High / Economy quality |
+| B | Switch capture method (Desktop Duplication ↔ Graphics.Capture) |
+| H | Measurements panel |
+| P | Appear in screenshots (static glass) |
+| L | Change the lights |
+| M | Next monitor |
+| Q | Quit |
+
+Logs are in `%APPDATA%\Vitral\logs\`.
+
+## Measure
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\medir.ps1 -Processo vitral -Minutos 10
+```
+
+Results go to `medicoes\`. How to compare with similar apps: [COMPARAR.md](COMPARAR.md), in Portuguese.
