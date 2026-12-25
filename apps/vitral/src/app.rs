@@ -58,6 +58,7 @@ mod cmdapp;
 mod prefundo;
 mod flowapp;
 mod explorerapp;
+mod extrasapp;
 use flowapp::Payload;
 
 pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
@@ -183,6 +184,8 @@ const HK_CONVERT: i32 = 8;
 const HK_AI: i32 = 9;
 /// Assistente: o primeiro atalho livre de `assistant::KEYS`.
 const HK_ASSIST: i32 = 60;
+/// Demonstração do efeito gênio: hora de a janela voltar.
+const TIMER_GENIE_BACK: usize = 60;
 /// Alt+1 a Alt+9: abrem o 1º ao 9º app do dock.
 const HK_DOCK: i32 = 70;
 /// Prévia rápida do arquivo selecionado no Explorer (Ctrl+Alt+P).
@@ -191,6 +194,8 @@ const HK_QUICKLOOK: i32 = 31;
 const HK_MEDIA: i32 = 32;
 /// Central de controle da barra (Ctrl+Alt+Shift+C).
 const HK_CONTROL: i32 = 33;
+/// Ctrl+Alt+J: visão das janelas.
+const HK_OVERVIEW: i32 = 35;
 /// Timer para dormir (1 s; 200 ms enquanto abaixa o som).
 const TIMER_SLEEP: usize = 64;
 /// Quanto tempo a troca de capa leva.
@@ -293,6 +298,11 @@ pub fn schedule_trim() {
             let _ = SetTimer(Some(a.hwnd), TIMER_TRIM, 3000, None);
         }
     }
+}
+
+/// Janela principal (recebe os avisos das threads curtas).
+pub fn main_hwnd() -> HWND {
+    app().map(|a| a.hwnd).unwrap_or_default()
 }
 
 /// Placa de vídeo, captura e qualidade da ilha, para o menu em vidro. Lido de novo a
@@ -452,6 +462,19 @@ pub struct App {
     menu_open: bool,
     /// Dock (None = desligado).
     dock: Option<Dock>,
+    /// Um dock em cada um dos outros monitores (só com a opção ligada).
+    extra_docks: Vec<Dock>,
+    /// Quais docks extras precisam de quadro agora.
+    extra_due: Vec<bool>,
+    /// Fundo do vidro leve da ilha.
+    island_light: crate::lightglass::Slot,
+    /// Neve ou chuva no dock: o que cai agora, e se é hora de um quadro.
+    fall: Option<crate::dockweather::Fall>,
+    want_fall: bool,
+    /// "Mostrar" do efeito gênio: a janela que precisa voltar do dock.
+    genie_demo: Option<HWND>,
+    /// "Mostrar" da neve: até quando ela cai mesmo desligada.
+    fall_demo: Option<Instant>,
     /// Barra superior (None = desligada).
     topbar: Option<TopBar>,
     /// Busca rápida aberta (Alt+Espaço); fechada = None.
@@ -685,6 +708,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         crate::appearance::refresh(&settings);
         crate::appearance::refresh_look(&settings);
         crate::sounds::set_enabled(settings.get_bool("sons_vidro", false));
+        let ilha_escondida = settings.get_bool("ilha_escondida", false) && !tests;
         let app = Box::new(App {
             hwnd,
             hmon,
@@ -734,7 +758,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             art_drag: None,
             cursor: None,
             tracking: false,
-            user_hidden: false,
+            user_hidden: ilha_escondida,
             hidden_fullscreen: false,
             game_mode: false,
             game_overlay: Default::default(),
@@ -776,6 +800,13 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             timer_minutes: 0,
             menu_open: false,
             dock: None,
+            extra_docks: Vec::new(),
+            extra_due: Vec::new(),
+            island_light: Default::default(),
+            fall: None,
+            want_fall: false,
+            genie_demo: None,
+            fall_demo: None,
             topbar: None,
             launcher: None,
             launcher_busy: false,
@@ -1130,6 +1161,26 @@ fn main_loop() -> i32 {
                         app.dock_frame();
                         crate::health::note("Dock", t0.elapsed());
                     }
+                    if app.extra_due.contains(&true) {
+                        watchdog::busy(watchdog::Ui::DrawDock);
+                        let t0 = Instant::now();
+                        app.extra_dock_frames();
+                        crate::health::note("Docks extras", t0.elapsed());
+                    }
+                    if app.want_fall {
+                        app.fall_frame();
+                    }
+                    if crate::genie::busy() {
+                        let t0 = Instant::now();
+                        app.genie_frame();
+                        crate::health::note("Efeito gênio", t0.elapsed());
+                    }
+                    if crate::overview::dirty() {
+                        app.overview_frame();
+                    }
+                    if crate::dockcard::dirty() {
+                        app.card_frame();
+                    }
                     if app.want_bar {
                         watchdog::busy(watchdog::Ui::DrawBar);
                         if let Some(b) = &app.topbar {
@@ -1207,7 +1258,7 @@ impl App {
 
     /// O vidro pode usar a captura agora (sem contar se a ilha está visível)?
     fn glass_live(&self) -> bool {
-        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.flow_fx.eco && !self.hidden_fullscreen && !self.gfx_calm()
+        self.quality.uses_capture() && !crate::appearance::high_contrast() && !self.print_visible && !self.battery_saver && !self.flow_fx.eco && !self.hidden_fullscreen && !self.gfx_calm() && !crate::lightglass::on()
     }
 
     /// Alguém precisa da captura: a ilha visível ou o dock aparecendo.
@@ -1273,6 +1324,11 @@ impl App {
         crate::quicklook::close();
         crate::convwheel::close();
         crate::welcome::close();
+        crate::genie::clear();
+        crate::overview::close();
+        crate::dockweather::close();
+        crate::dockcard::drop_now();
+        self.island_light = Default::default();
         if self.launcher_busy {
             self.launcher_close_pending = true;
         } else if let Some(l) = self.launcher.take() {
@@ -1470,7 +1526,8 @@ impl App {
         let brush = unsafe { gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)? };
         let fonts = Fonts::new(&gpu.dwrite, self.scale)?;
         if let Some(d) = &mut self.dock {
-            if d.hmon != self.hmon {
+            // Com um dock em cada monitor, ninguém sai do lugar.
+            if d.hmon != self.hmon && self.extra_docks.is_empty() {
                 d.hmon = self.hmon;
                 d.place();
             }
@@ -1480,6 +1537,14 @@ impl App {
                 self.dock = None;
             }
         }
+        self.extra_docks.retain_mut(|d| match d.init_graphics(&gpu) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("dock do monitor {}: falha na parte gráfica ({e})", d.slot);
+                d.destroy();
+                false
+            }
+        });
         self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None, art_prev: None });
         if had_bar {
             if let Some(t) = &mut self.tray {
@@ -1532,7 +1597,13 @@ impl App {
     }
 
     fn next_action(&mut self, now: Instant) -> Action {
-        let island = if self.visible() && self.gfx.is_some() { self.island_action(now) } else { Action::Idle };
+        let island = if self.visible() && self.gfx.is_some() {
+            self.island_action(now)
+        } else if self.user_hidden && !self.hidden_fullscreen && self.gfx.is_some() {
+            self.hidden_island_action(now)
+        } else {
+            Action::Idle
+        };
         let min = Duration::from_millis(self.quality.min_capture_interval_ms());
         let live = self.capture.is_some();
         let dock_live = live && crate::appearance::live_glass(crate::appearance::Surface::Dock);
@@ -1544,6 +1615,9 @@ impl App {
             (Some(b), Some(_)) => b.next_wake(now, min, live, self.prod.as_ref()),
             _ => None,
         };
+        let extra = self.extra_wakes(now, min, dock_live);
+        let fall = self.fall_wake(now);
+        self.want_fall = self.fall.is_some() && fall.is_some_and(|t| t <= now);
         self.want_island = matches!(island, Action::Render);
         self.want_dock = dock.is_some_and(|t| t <= now);
         self.want_bar = bar.is_some_and(|t| t <= now);
@@ -1558,6 +1632,9 @@ impl App {
                 self.dirty = true;
                 self.want_island = true;
             }
+        }
+        if self.extra_due.contains(&true) || self.want_fall || crate::genie::busy() || crate::overview::dirty() || crate::dockcard::dirty() {
+            return Action::Render;
         }
         if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() || crate::explorer::dirty() {
             return Action::Render;
@@ -1575,14 +1652,15 @@ impl App {
             let d = t.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32;
             ms = Some(ms.map_or(d, |m| m.min(d)));
         }
-        for t in [dock, bar].into_iter().flatten() {
-            let d = (t - now).as_millis().clamp(1, u32::MAX as u128) as u32;
+        for t in [dock, bar, fall, crate::genie::wake()].into_iter().chain(extra).flatten() {
+            let d = t.saturating_duration_since(now).as_millis().clamp(1, u32::MAX as u128) as u32;
             ms = Some(ms.map_or(d, |m| m.min(d)));
         }
         ms.map(Action::WaitMs).unwrap_or(Action::Idle)
     }
 
-    fn island_action(&mut self, now: Instant) -> Action {
+    /// Pomodoro ou temporizador que acabou: avisa (com a ilha à mostra ou escondida).
+    fn finish_timers(&mut self, now: Instant) {
         if self.pomo_timer {
             if let Some(ended) = self.prod.as_mut().and_then(|p| p.pomo.check(now)) {
                 let p = &self.prod.as_ref().unwrap().pomo;
@@ -1606,6 +1684,10 @@ impl App {
             }
             self.raise();
         }
+    }
+
+    fn island_action(&mut self, now: Instant) -> Action {
+        self.finish_timers(now);
         if self.island.update(now) {
             self.dirty = true;
             self.on_kind_maybe_changed();
@@ -1908,6 +1990,11 @@ impl App {
         }
 
         let cursor = if self.island.kind == Kind::Expanded { self.cursor } else { None };
+        let mut params = crate::appearance::rendered(self.params);
+        let light = !live && crate::lightglass::on() && crate::appearance::live_glass(crate::appearance::Surface::Island);
+        if self.island_light.update(self.hwnd, light, &[shape], radius_px, 0.0) {
+            crate::lightglass::tint(&mut params);
+        }
         g.glass.composite(
             &g.gpu,
             g.surface.rtv(),
@@ -1916,7 +2003,7 @@ impl App {
             (self.win_rect.left, self.win_rect.top),
             shape,
             cursor,
-            &crate::appearance::rendered(self.params),
+            &params,
             live,
             self.scale,
         );
@@ -1934,7 +2021,7 @@ impl App {
                 brush: &g.brush,
                 fonts: &g.fonts,
                 scale: self.scale,
-                alpha: self.island.fade.value.clamp(0.0, 1.0),
+                alpha: self.island.content_alpha(),
             };
             let art_t = self.art_changed.map_or(1.0, |t| (t.elapsed().as_secs_f32() / ART_FADE.as_secs_f32()).min(1.0));
             let target = self.media_art.as_ref().map(|a| a.accent).unwrap_or([0.85, 0.85, 0.9]);
@@ -2075,7 +2162,7 @@ impl App {
         if let Some(b) = &self.topbar {
             b.raise();
         }
-        if let Some(d) = &self.dock {
+        for d in self.dock.iter().chain(&self.extra_docks) {
             d.raise();
         }
         if self.visible() && !self.menu_open {
@@ -2096,6 +2183,10 @@ impl App {
         crate::keyhook::set_paused(game);
         if let Some(d) = &mut self.dock {
             d.set_fullscreen(fs, game);
+        }
+        for d in &mut self.extra_docks {
+            // Cada dock extra cuida só da tela dele.
+            d.set_fullscreen(sys::foreground_fullscreen_on(d.home(), d.hwnd).is_some(), game);
         }
         if let Some(b) = &mut self.topbar {
             // Sempre igual à ilha (não faz nada se já estiver certo).
@@ -2654,7 +2745,7 @@ impl App {
             return;
         }
         let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
-        match Dock::create(hinst, self.hmon, &self.settings, self.opts.prints, self.taskbar_hidden) {
+        match Dock::create(hinst, self.hmon, 0, &self.settings, self.opts.prints, self.taskbar_hidden) {
             Ok(mut d) => {
                 if let Some(g) = &self.gfx {
                     if let Err(e) = d.init_graphics(&g.gpu) {
@@ -2670,6 +2761,7 @@ impl App {
                 }
                 self.update_capture();
                 self.sync_regions();
+                self.sync_extra_docks();
             }
             Err(e) => log::warn!("não deu para criar o dock: {e}"),
         }
@@ -2689,6 +2781,7 @@ impl App {
         if let Some(mut d) = self.dock.take() {
             log::info!("dock desligado");
             d.destroy();
+            self.sync_extra_docks();
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_DOCK);
             }
@@ -2713,7 +2806,7 @@ impl App {
     fn sync_regions(&mut self) {
         let mut r = vec![self.win_rect];
         let mut owner = vec![Owner::Island];
-        if let Some(d) = &self.dock {
+        for d in self.dock.iter().chain(&self.extra_docks) {
             r.push(d.body_screen());
             r.extend(d.preview_screen());
         }
@@ -2803,7 +2896,7 @@ impl App {
             log::info!("barra de tarefas do Windows devolvida");
         }
         self.taskbar_hidden = hide;
-        if let Some(d) = &mut self.dock {
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.taskbar_hidden = hide;
             d.place();
         }
@@ -2841,7 +2934,7 @@ impl App {
             self.unhook_tray();
             log::info!("a barra foi devolvida pelo vigia; fica à mostra até o Vitral abrir de novo");
             self.taskbar_hidden = false;
-            if let Some(d) = &mut self.dock {
+            for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
                 d.taskbar_hidden = false;
                 d.place();
             }
@@ -2898,6 +2991,13 @@ impl App {
             }
             dock::Request::AllApps => self.toggle_launcher(crate::launcher::Mode::Apps),
             dock::Request::Google => self.sync_google(),
+            dock::Request::Overview => self.toggle_overview(),
+            dock::Request::ToggleAll => self.toggle_all_docks(),
+            dock::Request::TurnOffHere(slot) => {
+                dock::set_slot_off(&mut self.settings, slot);
+                self.save_settings();
+                self.sync_extra_docks();
+            }
             dock::Request::TurnOff => {
                 self.settings.set_bool("dock", false);
                 self.save_settings();
@@ -3114,6 +3214,7 @@ impl App {
             if let Some(dk) = &mut self.dock {
                 dk.pin_launch(launch, &mut self.settings);
             }
+            self.sync_dock_pins();
         }
         if let crate::launcher::After::IgnoreApp(app) = &after {
             let app = app.clone();
@@ -3196,7 +3297,7 @@ impl App {
     fn apply_dock_keys(&mut self) {
         use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
         let want = self.dock.is_some() && self.settings.get_bool("dock_alt_numeros", true) && !self.safe_mode;
-        if let Some(d) = &mut self.dock {
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.alt_keys = want;
         }
         if want == self.dock_keys {
@@ -3225,9 +3326,11 @@ impl App {
         self.apply_dock_keys();
         self.sync_google();
         let h = self.hwnd;
-        if let Some(d) = &mut self.dock {
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.minimize_to_icon = self.settings.get_bool("minimizar_no_dock", true);
         }
+        crate::genie::set_enabled(self.settings.get_bool("efeito_genio", true) && !self.safe_mode);
+        self.apply_overview_key();
         if self.settings.get_bool("alt_tab_vitral", true) {
             crate::keyhook::start(h);
         } else {
@@ -3498,7 +3601,7 @@ impl App {
             Out::Edge(k) => {
                 self.settings.set("dock_borda", k);
                 self.settings.set("dock_estilo", "dock");
-                if let Some(dock) = &mut self.dock {
+                for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
                     dock.apply_preferences(&self.settings);
                 }
             }
@@ -3965,7 +4068,7 @@ impl App {
             self.hook_tray();
             std::thread::spawn(vitral_shell::taskbar::hide);
         }
-        if let Some(d) = &mut self.dock {
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             unsafe {
                 let _ = DeregisterShellHookWindow(d.hwnd);
                 let _ = RegisterShellHookWindow(d.hwnd);
@@ -4003,9 +4106,12 @@ impl App {
             self.hmon = sys::primary_monitor();
         }
         self.reposition();
-        if let Some(d) = &mut self.dock {
+        crate::overview::close();
+        crate::dockweather::close();
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.apply_display();
         }
+        self.sync_extra_docks();
         self.capture = None;
         self.capture_tries = 0;
         self.update_capture();
@@ -4055,6 +4161,7 @@ impl App {
             if let Some(d) = &mut self.dock {
                 d.set_home(h);
             }
+            self.sync_extra_docks();
         }
     }
 
@@ -4109,7 +4216,7 @@ impl App {
             .and(self.media_art.as_ref())
             .map(|a| a.accent);
         if crate::musictint::set(color) {
-            if let Some(d) = &mut self.dock {
+            for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
                 d.music_tint_changed();
             }
             if let Some(b) = &mut self.topbar {
@@ -4129,7 +4236,7 @@ impl App {
             }
             _ => None,
         };
-        if let Some(d) = &mut self.dock {
+        for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.set_pulse(level.zip(playing.as_deref()).map(|(l, id)| (id, l)));
         }
         unsafe {
@@ -5777,6 +5884,20 @@ impl App {
             (Action::Lyrics, state(self.lyrics_on)),
             (Action::Dock, state(self.dock.is_some())),
             (Action::Magnify, state(flag("dock_ampliacao", true))),
+            (Action::MagnifyStyle, if self.settings.get("dock_ampliacao_estilo") == Some("lugar") { "No lugar" } else { "Em onda" }),
+            (Action::DockAll, state(flag("dock_todos_monitores", false))),
+            (Action::DockFall, match crate::dockweather::Mode::from_key(self.settings.get(crate::dockweather::KEY)) { crate::dockweather::Mode::Off => "Nenhum", m => m.label() }),
+            (Action::Genie, state(flag("efeito_genio", true))),
+            (Action::Overview, state(flag("visao_janelas", true))),
+            (Action::IslandShow, state(!self.user_hidden)),
+            (Action::DockNotices, state(flag("avisos_no_dock", true))),
+            (Action::GlassEngine, if crate::lightglass::on() { "Leve" } else { "Com refração" }),
+            (Action::DemoGenie, "Mostrar"),
+            (Action::DemoOverview, "Mostrar"),
+            (Action::DemoNotice, "Mostrar"),
+            (Action::DemoSnow, "Mostrar"),
+            (Action::DemoSearch, "Mostrar"),
+            (Action::DemoControl, "Mostrar"),
             (Action::DockKeys, state(flag("dock_alt_numeros", true))),
             (Action::DockSize, dock_size),
             (Action::DockHide, match self.settings.get("dock_ocultar") { Some("nunca") => "Nunca", Some("sempre") => "Sempre", _ => "Quando encostar" }),
@@ -6052,7 +6173,7 @@ impl App {
     fn redraw_glass(&mut self) {
         self.bg_dirty = true;
         self.dirty = true;
-        if let Some(dock) = &mut self.dock {
+        for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
             dock.dirty = true;
         }
         if let Some(bar) = &mut self.topbar {
@@ -6145,7 +6266,7 @@ impl App {
         self.update_capture();
         self.bg_dirty = true;
         self.dirty = true;
-        if let Some(dock) = &mut self.dock {
+        for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
             dock.dirty = true;
         }
         if let Some(bar) = &mut self.topbar {
@@ -6286,6 +6407,9 @@ impl App {
             self.flow_action(action);
             return;
         }
+        if self.extras_preference(action) {
+            return;
+        }
         match action {
             Contrast | Motion => {
                 self.toggle_preference(if action == Contrast { "contraste_alto" } else { "movimento_reduzido" }, false);
@@ -6320,7 +6444,7 @@ impl App {
                     }
                     _ => unreachable!(),
                 }
-                if let Some(dock) = &mut self.dock {
+                for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
                     dock.apply_preferences(&self.settings);
                 }
                 self.apply_dock_keys();
@@ -6397,7 +6521,7 @@ impl App {
             }
             TintIcons | MusicPulse => {
                 self.toggle_preference(if action == TintIcons { "dock_icones_tingidos" } else { "dock_pulso_musica" }, false);
-                if let Some(dock) = &mut self.dock {
+                for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
                     dock.apply_preferences(&self.settings);
                 }
                 self.music_pulse_tick();
@@ -6686,7 +6810,7 @@ impl App {
                 self.update_capture();
                 self.bg_dirty = true;
                 self.dirty = true;
-                if let Some(dock) = &mut self.dock {
+                for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
                     dock.dirty = true;
                     dock.bg_dirty = true;
                 }
@@ -6978,7 +7102,13 @@ impl App {
     fn toggle_hidden(&mut self) {
         self.user_hidden = !self.user_hidden;
         log::info!("ilha {}", if self.user_hidden { "escondida" } else { "visível" });
+        self.settings.set_bool("ilha_escondida", self.user_hidden);
+        self.save_settings();
+        if !self.user_hidden {
+            crate::dockcard::close();
+        }
         self.set_visible_state();
+        self.sync_preferences();
     }
 
     fn finish(&mut self) -> i32 {
@@ -7020,6 +7150,9 @@ impl App {
             self.topbar.as_ref().map_or(0, |b| b.frames)
         );
         if let Some(mut d) = self.dock.take() {
+            d.destroy();
+        }
+        for mut d in self.extra_docks.drain(..) {
             d.destroy();
         }
         if let Some(mut b) = self.topbar.take() {
@@ -7228,7 +7361,7 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
         crate::reading::follow(unsafe { GetForegroundWindow() });
         watchdog::busy(watchdog::Ui::Foreground);
         a.raise();
-        if let Some(d) = &mut a.dock {
+        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
             d.check_overlap();
         }
         if let Some(b) = &mut a.topbar {
@@ -7277,8 +7410,10 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, _: HWND, id_object:
     if id_object != OBJID_WINDOW.0 {
         return;
     }
-    if let Some(d) = app().and_then(|a| a.dock.as_mut()) {
-        d.on_cloak_change();
+    if let Some(a) = app() {
+        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
+            d.on_cloak_change();
+        }
     }
 }
 
@@ -7286,7 +7421,7 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, _: HWND, id_object:
 unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.flow_windows_moved(Instant::now());
-        if let Some(d) = a.dock.as_mut() {
+        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
             d.check_overlap();
         }
     }
@@ -7311,7 +7446,7 @@ fn started_ok() {
 unsafe extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         let Some(a) = app() else { return DefWindowProcW(hwnd, msg, wp, lp) };
-        let Some(d) = a.dock.as_mut().filter(|d| d.hwnd == hwnd || d.is_edge(hwnd)) else { return DefWindowProcW(hwnd, msg, wp, lp) };
+        let Some(d) = a.dock.iter_mut().chain(&mut a.extra_docks).find(|d| d.hwnd == hwnd || d.is_edge(hwnd)) else { return DefWindowProcW(hwnd, msg, wp, lp) };
         if d.hwnd != hwnd {
             // Faixinha da borda de outro monitor.
             return d.handle_edge(hwnd, msg).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
@@ -7323,6 +7458,9 @@ unsafe extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         let (r, req) = d.handle(msg, wp, lp, &mut a.settings);
         a.on_dock_request(req);
+        if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | 0x0233 /* WM_DROPFILES */) || msg == crate::droptarget::WM_APP_DOCK_DROP {
+            a.sync_dock_pins();
+        }
         r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
 }
@@ -7346,7 +7484,18 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             crate::welcome::invalidate();
             crate::miniplayer::invalidate();
             crate::explorer::invalidate();
+            crate::overview::invalidate();
             return LRESULT(0);
+        }
+        if crate::overview::owns(hwnd) {
+            return crate::overview::handle(hwnd, msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+        }
+        if crate::dockcard::hwnd() == Some(hwnd) {
+            if crate::dockcard::clicked(msg) {
+                a.card_clicked();
+                return LRESULT(0);
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         if crate::preferences::hwnd() == Some(hwnd) {
             return crate::preferences::handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
@@ -7408,7 +7557,7 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        if let Some(d) = a.dock.as_mut() {
+        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
             if d.preview_hwnd() == Some(hwnd) {
                 return d.handle_preview(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
             }
@@ -7768,9 +7917,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     HK_QUICKLOOK => a.quick_look(),
                     explorerapp::HK_EXPLORER => a.open_explorer(None),
                     HK_CONTROL => {
-                        if let (Some(b), Some(g)) = (&mut a.topbar, &a.gfx) {
-                            b.toggle_control(&g.gpu);
-                        }
+                        a.toggle_control();
                     }
                     id if (HK_MEDIA..HK_MEDIA + 5).contains(&id) => a.media_key(id - HK_MEDIA),
                     HK_AI => {
@@ -7778,6 +7925,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.ai_text_begin(prev, usize::MAX);
                     }
                     HK_GAME_OVERLAY => a.toggle_game_overlay(),
+                    HK_OVERVIEW => a.toggle_overview(),
                     id if (HK_DOCK..HK_DOCK + 9).contains(&id) => {
                         if let Some(d) = &mut a.dock {
                             d.open_nth((id - HK_DOCK) as usize);
@@ -7797,9 +7945,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.check_fullscreen();
                         // Janela maximizada ou redimensionada sem arrastar (Win+seta, clique duplo no título):
                         // o modo inteligente do dock confere a cada 2 s.
-                        if let Some(d) = a.dock.as_mut() {
+                        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
                             d.check_overlap();
                         }
+                        crate::genie::prune();
                         a.sun_tick();
                         if a.settings.get("monitor") == Some("mouse") {
                             a.follow_mouse();
@@ -7905,9 +8054,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     TIMER_DOCK => {
-                        if let Some(d) = &mut a.dock {
+                        for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
                             d.check_overlap();
                         }
+                    }
+                    TIMER_GENIE_BACK => {
+                        let _ = KillTimer(Some(hwnd), TIMER_GENIE_BACK);
+                        a.genie_demo_back();
                     }
                     TIMER_BAR => {
                         watchdog::busy(watchdog::Ui::Bar);
@@ -8290,8 +8443,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if island {
                     a.bg_dirty = true;
                 }
-                if let (true, Some(d)) = (dock, &mut a.dock) {
-                    d.on_capture();
+                if dock {
+                    for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
+                        d.on_capture();
+                    }
                 }
                 if let (true, Some(b)) = (bar, &mut a.topbar) {
                     b.mark_bg_dirty();
@@ -8368,11 +8523,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             m if m == crate::apps::WM_APP_LAUNCH_FAILED => {
                 for (target, name, code) in crate::apps::take_failures() {
-                    if let Some(d) = &mut a.dock {
+                    for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
                         d.launch_failed(&target);
                     }
                     a.cmd_popup(crate::text::trf("Não abriu: {}", &name), vitral_core::i18n::tr(crate::apps::failure_reason(code)).into_owned());
                 }
+                LRESULT(0)
+            }
+            m if m == crate::genie::WM_APP_GENIE => {
+                crate::genie::on_shot(a.gfx.as_ref().map(|g| &g.gpu), wp, lp);
                 LRESULT(0)
             }
             m if m == crate::explorer::WM_APP_OPEN => {

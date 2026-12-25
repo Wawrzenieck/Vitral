@@ -912,6 +912,23 @@ impl Island {
         }
     }
 
+    /// Opacidade do conteúdo: a forma muda primeiro e o conteúdo entra quando ela está quase do
+    /// tamanho certo (abrindo ou fechando), em vez de aparecer espremido.
+    pub fn content_alpha(&self) -> f32 {
+        let off = |s: &Spring| (s.value - s.target).abs() / s.value.max(s.target).max(1.0);
+        let left = off(&self.w).max(off(&self.h));
+        let shape = 1.0 - ((left - 0.10) / 0.35).clamp(0.0, 1.0);
+        (self.fade.value.clamp(0.0, 1.0) * shape * shape).clamp(0.0, 1.0)
+    }
+
+    /// Chega logo ao tamanho certo (ilha escondida: ninguém vê a animação).
+    pub fn settle(&mut self) {
+        self.w.snap(self.w.target);
+        self.h.snap(self.h.target);
+        self.fade.snap(1.0);
+        self.tab_ind.snap(self.tab_ind.target);
+    }
+
     pub fn is_animating(&self) -> bool {
         !(self.w.is_settled() && self.h.is_settled() && self.fade.is_settled() && self.tab_ind.is_settled()) || self.appearing(Instant::now())
     }
@@ -974,6 +991,29 @@ mod tests {
         i.set_hovered(false, t0 + Duration::from_secs(1));
         i.update(t0 + Duration::from_secs(1) + LEAVE_GRACE);
         assert_eq!(i.kind, Kind::Idle);
+    }
+
+    #[test]
+    fn conteudo_espera_a_forma_ao_abrir_e_ao_fechar() {
+        let mut i = Island::new();
+        i.fade.snap(1.0);
+        i.w.snap(120.0);
+        i.h.snap(30.0);
+        assert_eq!(i.content_alpha(), 1.0);
+        i.w.target = 380.0;
+        i.h.target = 190.0;
+        assert_eq!(i.content_alpha(), 0.0, "ainda pequena");
+        while !(i.w.is_settled() && i.h.is_settled()) {
+            i.w.step(1.0 / 60.0);
+            i.h.step(1.0 / 60.0);
+        }
+        assert_eq!(i.content_alpha(), 1.0);
+        i.h.target = 30.0;
+        i.w.target = 120.0;
+        assert_eq!(i.content_alpha(), 0.0, "o conteúdo some antes de encolher");
+        i.settle();
+        assert_eq!(i.content_alpha(), 1.0);
+        assert!(!i.is_animating());
     }
 
     #[test]

@@ -124,6 +124,15 @@ pub fn go_to(target: usize) {
     });
 }
 
+/// Cria uma área nova e vai para ela (Ctrl+Win+D, o atalho do próprio Windows).
+pub fn create() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_D;
+    let seq = [key(VK_CONTROL, false), key(VK_LWIN, false), key(VK_D, false), key(VK_D, true), key(VK_LWIN, true), key(VK_CONTROL, true)];
+    unsafe {
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Abre a Visão de Tarefas (Win+Tab), onde as áreas são criadas e renomeadas.
 pub fn open_task_view() {
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;

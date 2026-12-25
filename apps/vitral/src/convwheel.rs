@@ -105,6 +105,8 @@ struct Wheel {
     shelf: bool,
     caps: Caps,
     items: Vec<Item>,
+    /// Já está na segunda volta ("Reduzir" → tamanhos).
+    sizes: bool,
     state: State,
     hover: Option<Hit>,
     press: Option<Hit>,
@@ -221,6 +223,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, files: Vec<PathBuf>, at: POINT
             }
         }
         w.items = items_for(&w.files, &w.caps, w.shelf);
+        w.sizes = false;
         w.batch_until = Some(Instant::now() + Duration::from_millis(600));
         w.hover = None;
         w.sel = None;
@@ -263,6 +266,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, files: Vec<PathBuf>, at: POINT
         shelf,
         caps,
         items,
+        sizes: false,
         state: State::Choose,
         hover: None,
         press: None,
@@ -475,7 +479,7 @@ fn item_icon(i: Item) -> &'static str {
         Item::Shelf => "\u{E718}",
         Item::Conv(a) => match a {
             Action::Image(_) | Action::PdfPages(_) => "\u{E8B9}",
-            Action::Shrink => "\u{E73F}",
+            Action::Shrink | Action::Fit(_) => "\u{E73F}",
             Action::ImagesToPdf | Action::TextToRtf | Action::ToText | Action::Office(_) => "\u{E8A5}",
             Action::Ocr => "\u{E8D2}",
             Action::Compress(_) | Action::Repack(_) => "\u{E7B8}",
@@ -593,6 +597,18 @@ impl Wheel {
         let Some(item) = self.items.get(i).copied() else { return (false, None) };
         match item {
             Item::Shelf => (true, Some(self.files.clone())),
+            // "Reduzir" abre os tamanhos na mesma roda: 1920 px ou até 200 KB, 500 KB, 1 MB, 2 MB.
+            Item::Conv(Action::Shrink) if !self.sizes => {
+                self.sizes = true;
+                self.items = vitral_convert::shrink_options().into_iter().map(Item::Conv).collect();
+                self.batch_until = None;
+                self.hover = None;
+                self.sel = None;
+                // As fatias novas entram com a mesma animação da abertura.
+                self.opened = Instant::now();
+                self.dirty = true;
+                (false, None)
+            }
             Item::Conv(action) => {
                 let job = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
                 let progress = Arc::new(AtomicU32::new(0));
@@ -946,7 +962,7 @@ impl Wheel {
                     if let Some(i) = focus {
                         let it = items[i];
                         let big = match it {
-                            Item::Conv(a) if !matches!(a, Action::Extract | Action::Ocr | Action::Shrink) => format!("→ {}", a.label()),
+                            Item::Conv(a) if !matches!(a, Action::Extract | Action::Ocr | Action::Shrink | Action::Fit(_)) => format!("→ {}", a.label()),
                             _ => vitral_core::i18n::tr(item_label(it)).to_string(),
                         };
                         c.white(1.0);

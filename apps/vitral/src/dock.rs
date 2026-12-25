@@ -48,6 +48,8 @@ const SEP_W: f32 = 14.0;
 /// Ampliação máxima e alcance (em ícones) da onda.
 const MAG: f32 = 1.6;
 const RANGE: f32 = 2.8;
+/// Ampliação "no lugar": só o ícone sob o mouse cresce e nenhum vizinho anda.
+const MAG_PLACE: f32 = 1.42;
 /// Quanto o mouse precisa andar com o botão apertado para virar arrastar (DIP).
 const DRAG_START: f32 = 6.0;
 /// Arrastar acima disto (DIP acima do corpo) e soltar = tirar do dock.
@@ -121,6 +123,65 @@ fn on_edge(monitor: RECT, cursor: POINT, edge: Edge) -> bool {
         Edge::Left => along_y && cursor.x == monitor.left,
         Edge::Right => along_y && cursor.x == monitor.right - 1,
     }
+}
+
+/// Monitores que têm o próprio dock extra (o principal não visita nem responde por eles).
+static EXTRA_MONITORS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_extra_monitors(list: &[HMONITOR]) {
+    if let Ok(mut m) = EXTRA_MONITORS.lock() {
+        *m = list.iter().map(|h| h.0 as isize).collect();
+    }
+}
+
+fn has_extra(mon: HMONITOR) -> bool {
+    EXTRA_MONITORS.lock().is_ok_and(|m| m.contains(&(mon.0 as isize)))
+}
+
+/// Opção de um dock: o do monitor `slot` (1, 2, …) tem a dele; sem ela, vale a de todos.
+/// `slot` 0 é o dock principal, que usa sempre a de todos.
+pub fn slot_pref<'a>(settings: &'a Settings, slot: usize, key: &str) -> Option<&'a str> {
+    if slot > 0 {
+        if let Some(v) = settings.get(&slot_key(slot, key)).filter(|v| !v.is_empty()) {
+            return Some(v);
+        }
+    }
+    settings.get(key)
+}
+
+fn slot_key(slot: usize, key: &str) -> String {
+    if slot > 0 { format!("{key}@m{slot}") } else { key.to_string() }
+}
+
+fn slot_bool(settings: &Settings, slot: usize, key: &str, default: bool) -> bool {
+    if slot > 0 && settings.get(&slot_key(slot, key)).is_some_and(|v| !v.is_empty()) {
+        return settings.get_bool(&slot_key(slot, key), default);
+    }
+    settings.get_bool(key, default)
+}
+
+/// Opções que cada monitor pode ter do seu jeito.
+pub const SLOT_KEYS: [&str; 6] = ["dock_tamanho", "dock_ocultar", "dock_borda", "dock_estilo", "dock_ampliacao", "dock_ampliacao_estilo"];
+
+/// Volta todos os docks extras a seguir o principal (e religa os desligados num monitor só).
+pub fn reset_slots(settings: &mut Settings) {
+    for slot in 1..=8 {
+        for key in SLOT_KEYS.iter().copied().chain(["dock_desligado"]) {
+            let k = slot_key(slot, key);
+            if settings.get(&k).is_some_and(|v| !v.is_empty()) {
+                settings.set(&k, "");
+            }
+        }
+    }
+}
+
+/// O dock deste monitor foi desligado só nele?
+pub fn slot_off(settings: &Settings, slot: usize) -> bool {
+    settings.get(&slot_key(slot, "dock_desligado")) == Some("sim")
+}
+
+pub fn set_slot_off(settings: &mut Settings, slot: usize) {
+    settings.set(&slot_key(slot, "dock_desligado"), "sim");
 }
 
 /// Dois pontos da tela a no máximo `d` pixels um do outro?
@@ -342,12 +403,24 @@ pub enum Request {
     Google,
     /// Desligar o dock.
     TurnOff,
+    /// Desligar só o dock extra deste monitor.
+    TurnOffHere(usize),
+    /// Liga ou desliga um dock em cada monitor.
+    ToggleAll,
+    /// Abrir a visão geral das janelas.
+    Overview,
     /// Abrir (ou fechar) a grade com todos os apps.
     AllApps,
 }
 
 pub struct Dock {
     pub hwnd: HWND,
+    /// 0 = dock principal; 1, 2, … = dock extra, preso ao monitor com esse número.
+    pub slot: usize,
+    /// Ampliação "no lugar" (senão, em onda).
+    in_place: bool,
+    /// Fundo do Windows atrás do vidro (vidro leve, ou dock extra sem captura do monitor dele).
+    light: crate::lightglass::Slot,
     pub hmon: HMONITOR,
     gfx: Option<Gfx>,
     params: GlassParams,
@@ -496,6 +569,12 @@ fn ease_wave(d: f32) -> f32 {
     if d.abs() >= RANGE { 0.0 } else { ((std::f32::consts::PI * d / RANGE).cos() + 1.0) * 0.5 }
 }
 
+/// Ampliação no lugar: cheia em cima do ícone e zero já no centro do vizinho.
+fn place_wave(d: f32) -> f32 {
+    let x = (1.0 - (d.abs() - 0.35).max(0.0) / 0.45).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 impl Dock {
     /// Nível do som do app que toca (o ícone dele pulsa de leve). `None`: ninguém pulsa.
     /// A cor da música mudou: redesenha o vidro.
@@ -529,15 +608,18 @@ impl Dock {
             self.tint_rgb = rgb;
             self.reload_icons();
         }
-        self.magnify = settings.get_bool("dock_ampliacao", true);
+        let slot = self.slot;
+        self.magnify = slot_bool(settings, slot, "dock_ampliacao", true);
+        self.in_place = slot_pref(settings, slot, "dock_ampliacao_estilo") == Some("lugar");
         self.mini_always = settings.get_bool("dock_mini_sempre", false);
-        let autohide = AutoHide::from_key(settings.get("dock_ocultar"));
-        let edge = Edge::from_key(settings.get("dock_borda"));
-        let full_bar = settings.get("dock_estilo") == Some("barra");
+        let autohide = AutoHide::from_key(slot_pref(settings, slot, "dock_ocultar"));
+        let edge = Edge::from_key(slot_pref(settings, slot, "dock_borda"));
+        let full_bar = slot_pref(settings, slot, "dock_estilo") == Some("barra");
         if edge != self.edge || full_bar != self.full_bar {
             self.set_edge(edge, full_bar);
         }
-        let icon = ICON_SIZES.iter().find(|item| Some(item.2) == settings.get("dock_tamanho")).map_or(44.0, |item| item.1);
+        let size = slot_pref(settings, slot, "dock_tamanho");
+        let icon = ICON_SIZES.iter().find(|item| Some(item.2) == size).map_or(44.0, |item| item.1);
         if icon != self.icon {
             self.icon = icon;
             let size = self.ic();
@@ -558,13 +640,18 @@ impl Dock {
         self.dirty = true;
     }
 
-    pub fn create(hinst: HINSTANCE, hmon: HMONITOR, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
+    /// `slot` 0: o dock principal. Outro número: dock extra preso ao monitor `hmon`.
+    pub fn create(hinst: HINSTANCE, hmon: HMONITOR, slot: usize, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
         // Monitor escolhido para o dock (1, 2, …); sem escolha, o mesmo da ilha.
-        let hmon = settings
-            .get("dock_monitor")
-            .and_then(|v| v.parse::<usize>().ok())
-            .and_then(|i| sys::monitors().get(i.wrapping_sub(1)).copied())
-            .unwrap_or(hmon);
+        let hmon = if slot > 0 {
+            hmon
+        } else {
+            settings
+                .get("dock_monitor")
+                .and_then(|v| v.parse::<usize>().ok())
+                .and_then(|i| sys::monitors().get(i.wrapping_sub(1)).copied())
+                .unwrap_or(hmon)
+        };
         unsafe {
             let m = sys::monitor_info(hmon).rcMonitor;
             let hwnd = CreateWindowExW(
@@ -591,7 +678,8 @@ impl Dock {
             let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
             let _ = RegisterShellHookWindow(hwnd);
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-            let icon = ICON_SIZES.iter().find(|s| Some(s.2) == settings.get("dock_tamanho")).map(|s| s.1).unwrap_or(44.0);
+            let size = slot_pref(settings, slot, "dock_tamanho");
+            let icon = ICON_SIZES.iter().find(|s| Some(s.2) == size).map(|s| s.1).unwrap_or(44.0);
             let mut params = GlassParams::default();
             params.corner_radius = 20.0;
             params.shadow_opacity = 0.0;
@@ -603,6 +691,9 @@ impl Dock {
             params.cursor_intensity = 0.06;
             let mut d = Self {
                 hwnd,
+                slot,
+                in_place: slot_pref(settings, slot, "dock_ampliacao_estilo") == Some("lugar"),
+                light: Default::default(),
                 hmon,
                 gfx: None,
                 params,
@@ -611,8 +702,8 @@ impl Dock {
                 own_pid: std::process::id(),
                 scale,
                 icon,
-                magnify: settings.get_bool("dock_ampliacao", true),
-                autohide: AutoHide::from_key(settings.get("dock_ocultar")),
+                magnify: slot_bool(settings, slot, "dock_ampliacao", true),
+                autohide: AutoHide::from_key(slot_pref(settings, slot, "dock_ocultar")),
                 hide: Spring::new(0.0, 0.22, 1.0),
                 win_rect: RECT::default(),
                 mouse: None,
@@ -665,8 +756,8 @@ impl Dock {
                 drag_over: false,
                 edges: Vec::new(),
                 placing: false,
-                edge: Edge::from_key(settings.get("dock_borda")),
-                full_bar: settings.get("dock_estilo") == Some("barra"),
+                edge: Edge::from_key(slot_pref(settings, slot, "dock_borda")),
+                full_bar: slot_pref(settings, slot, "dock_estilo") == Some("barra"),
                 reserved: 0,
                 custom_icons: parse_custom_icons(settings.get("dock_icones")),
                 icon_pack: settings.get("dock_pacote_icones").filter(|s| !s.is_empty()).map(String::from),
@@ -706,13 +797,15 @@ impl Dock {
             d.place();
             d.refresh_edges();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            log::info!("dock pronto: {} apps ({} fixados)", d.items.len(), d.items.iter().filter(|i| i.pinned).count());
+            let place = if slot > 0 { format!(" no monitor {slot}") } else { String::new() };
+            log::info!("dock pronto{place}: {} apps ({} fixados)", d.items.len(), d.items.iter().filter(|i| i.pinned).count());
             Ok(d)
         }
     }
 
     pub fn init_graphics(&mut self, gpu: &Gpu) -> windows_core::Result<()> {
         self.gfx = None;
+        self.light = Default::default();
         drop(self.preview.take());
         let (w, h) = self.win_px();
         let surface = Surface::new(gpu, self.hwnd, w as u32, h as u32)?;
@@ -904,6 +997,10 @@ impl Dock {
                 crate::droptarget::revoke(h);
                 let _ = DestroyWindow(h);
             }
+            // Dock extra: preso ao monitor dele, não precisa das faixinhas nos outros.
+            if self.slot > 0 {
+                return;
+            }
             let mons = sys::monitors();
             if !mons.contains(&self.home) {
                 // O monitor de casa saiu: o dock vai para o principal.
@@ -914,7 +1011,8 @@ impl Dock {
                 self.hmon = self.home;
                 self.visiting = false;
             }
-            for mon in mons {
+            // Monitor com dock próprio não chama o principal.
+            for mon in mons.into_iter().filter(|m| !has_extra(*m)) {
                 let m = sys::monitor_info(mon).rcMonitor;
                 let (ex, ey, ew, eh) = match self.edge {
                     Edge::Bottom => (m.left, m.bottom - 1, m.right - m.left, 1),
@@ -1067,6 +1165,9 @@ impl Dock {
 
     /// Mostra o dock pela borda, levando-o para aquele monitor se preciso.
     fn reveal(&mut self, mon: HMONITOR, p: POINT) {
+        if mon != self.hmon && (self.slot > 0 || has_extra(mon)) {
+            return;
+        }
         if mon != self.hmon {
             self.move_to(mon);
         }
@@ -1341,6 +1442,78 @@ impl Dock {
         self.dirty = true;
     }
 
+    /// Outro dock mudou os fixados: fica igual (sem mexer num arrastar em andamento).
+    pub fn sync_pins(&mut self, settings: &Settings) {
+        if self.dragging.is_some() || self.pressed.is_some() || self.menu_open {
+            return;
+        }
+        let Some(saved) = settings.get("dock_fixados") else { return };
+        let mine: Vec<&str> = self.items.iter().filter(|i| i.pinned && !i.removing()).map(|i| i.app.launch.as_str()).filter(|s| !s.is_empty()).collect();
+        if mine.join("|") == saved {
+            return;
+        }
+        let pins: Vec<String> = saved.split('|').filter(|p| !p.is_empty()).map(String::from).collect();
+        self.load_pins(&pins);
+        self.custom_icons = parse_custom_icons(settings.get("dock_icones"));
+        self.dirty = true;
+    }
+
+    /// Ícones trocados ou pacote mudado em outro dock.
+    pub fn sync_icons(&mut self, settings: &Settings) {
+        let custom = parse_custom_icons(settings.get("dock_icones"));
+        let pack = settings.get("dock_pacote_icones").filter(|s| !s.is_empty()).map(String::from);
+        if custom != self.custom_icons || pack != self.icon_pack {
+            self.custom_icons = custom;
+            self.icon_pack = pack;
+            self.reload_icons();
+        }
+    }
+
+    pub fn home(&self) -> HMONITOR {
+        self.home
+    }
+
+    /// Pode sincronizar agora (nada sendo arrastado, menu fechado)?
+    pub fn is_busy(&self) -> bool {
+        self.dragging.is_some() || self.pressed.is_some() || self.menu_open
+    }
+
+    /// Corpo do dock na tela, sem a folga da captura (para quem se apoia nele), e a borda dele.
+    /// `None`: escondido ou em outra forma (mini dock).
+    pub fn resting_place(&self) -> Option<(RECT, Edge)> {
+        if self.hide.value > 0.5 || self.mini_now() || self.game {
+            return None;
+        }
+        let b = self.body_shape();
+        let (l, t) = (self.win_rect.left + b.x as i32, self.win_rect.top + b.y as i32);
+        Some((RECT { left: l, top: t, right: l + b.w as i32, bottom: t + b.h as i32 }, self.edge))
+    }
+
+    fn set_pref(&self, settings: &mut Settings, key: &str, value: &str) {
+        settings.set(&slot_key(self.slot, key), value);
+    }
+
+    /// Lugar (na tela) do ícone para onde a janela voa e a borda onde o dock está.
+    fn fly_to(&self, h: HWND) -> Option<(RECT, Edge)> {
+        self.icon_rect_for(h).map(|r| (r, self.phys_edge()))
+    }
+
+    /// Minimiza com o efeito gênio (ou do jeito comum, se não der).
+    pub fn minimize(&self, h: HWND) {
+        let flew = self.minimize_to_icon && self.fly_to(h).is_some_and(|(r, e)| crate::genie::minimize(crate::app::main_hwnd(), h, r, e, self.prints));
+        if !flew {
+            apps::minimize(h);
+        }
+    }
+
+    /// Traz a janela: minimizada, sai do ícone com o efeito gênio.
+    pub fn bring(&self, h: HWND) {
+        let flew = self.minimize_to_icon && self.fly_to(h).is_some_and(|(r, e)| crate::genie::restore(crate::app::main_hwnd(), h, r, e, self.prints));
+        if !flew {
+            apps::activate(h);
+        }
+    }
+
     fn save_pins(&self, settings: &mut Settings) {
         let v: Vec<&str> = self.items.iter().filter(|i| i.pinned).map(|i| i.app.launch.as_str()).filter(|s| !s.is_empty()).collect();
         settings.set("dock_fixados", &v.join("|"));
@@ -1416,7 +1589,9 @@ impl Dock {
     fn layout(&self) -> (Vec<(f32, f32)>, f32, f32) {
         let (w, _) = self.win_dip();
         let sep = self.separator_after();
-        let sizes: Vec<f32> = self.items.iter().map(|i| i.size.value * i.appear.value).collect();
+        // "No lugar": o espaço de cada ícone não muda; só o desenho dele cresce.
+        let fixed = self.place_zoom().then(|| self.ic());
+        let sizes: Vec<f32> = self.items.iter().map(|i| fixed.unwrap_or(i.size.value) * i.appear.value).collect();
         let mut total = PAD * 2.0 - GAP;
         for (i, (s, it)) in sizes.iter().zip(&self.items).enumerate() {
             total += s + GAP * it.appear.value;
@@ -1431,7 +1606,7 @@ impl Dock {
         let (left, total) = if self.full_bar && !self.mini_now() { (0.0, w) } else { (left, total) };
         let mut out = Vec::with_capacity(sizes.len());
         for (i, (s, it)) in sizes.iter().zip(&self.items).enumerate() {
-            out.push((x + s * 0.5, *s));
+            out.push((x + s * 0.5, if fixed.is_some() { it.size.value * it.appear.value } else { *s }));
             x += s + GAP * it.appear.value;
             if sep == Some(i) {
                 x += SEP_W;
@@ -1480,13 +1655,25 @@ impl Dock {
         ShapeRect { x: x * s, y: y * s, w: w * s, h: h * s }
     }
 
+    fn place_zoom(&self) -> bool {
+        self.in_place && self.magnify && !self.mini_now()
+    }
+
+    /// Quanto o ícone sob o mouse cresce.
+    fn mag(&self) -> f32 {
+        if self.place_zoom() { MAG_PLACE } else { MAG }
+    }
+
     /// Ícone sob o mouse.
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (pos, _, _) = self.layout();
+        let slot = self.place_zoom().then(|| self.ic());
         let bottom = self.body_bottom();
         let pad = self.icon_pad();
         for (i, (cx, s)) in pos.iter().enumerate() {
             let top = bottom - pad - s - 6.0;
+            // Crescendo no lugar, o ícone passa por cima dos vizinhos, mas o espaço de clique não.
+            let s = &slot.unwrap_or(*s);
             if x >= cx - s * 0.5 - GAP * 0.5 && x <= cx + s * 0.5 + GAP * 0.5 && y >= top && y <= bottom {
                 return Some(i);
             }
@@ -1509,9 +1696,10 @@ impl Dock {
         let base = self.base_centers();
         let mx = if self.magnify && !crate::appearance::reduced_motion() && self.dragging.is_none() && !self.mini_now() { self.mouse.map(|m| m.0) } else { None };
         let icon = self.ic();
+        let place = self.place_zoom();
         for (it, c) in self.items.iter_mut().zip(base) {
-            let k = mx.map(|x| ease_wave((x - c) / (icon + GAP))).unwrap_or(0.0);
-            it.size.target = icon * (1.0 + (MAG - 1.0) * k * k.sqrt());
+            let k = mx.map(|x| if place { place_wave((x - c) / (icon + GAP)) } else { ease_wave((x - c) / (icon + GAP)) }).unwrap_or(0.0);
+            it.size.target = if place { icon * (1.0 + (MAG_PLACE - 1.0) * k) } else { icon * (1.0 + (MAG - 1.0) * k * k.sqrt()) };
         }
         // Esconder: em tela cheia sempre; senão conforme o modo.
         // Em outro monitor e no mini dock: só aparece pela borda.
@@ -1702,7 +1890,7 @@ impl Dock {
             // Com o mouse em cima: corpo + ícones ampliados + nome.
             let (bu, bv, bw, bh) = self.body_logical();
             let room = if self.map_edge().side() { SIDE_LABEL } else { 46.0 };
-            let (top, bottom) = if mini { (bv.max(0.0), bv + bh + 40.0) } else { ((bv - (self.ic() * (MAG - 1.0) + room)).max(0.0), bv + bh) };
+            let (top, bottom) = if mini { (bv.max(0.0), bv + bh + 40.0) } else { ((bv - (self.ic() * (self.mag() - 1.0) + room)).max(0.0), bv + bh) };
             if self.edge_reveal {
                 // Faixa inteira da borda (quando apareceu pela borda): dá para deslizar até o dock.
                 band = Some(if mini { (0.0, 0.0, lw, bv + bh + one) } else { (0.0, bv, lw, lh - bv) });
@@ -1838,8 +2026,8 @@ impl Dock {
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
                     // Acima do ícone ampliado e do nome dele.
-                    let lift = if self.magnify { self.ic() * (MAG - 1.0) + 34.0 } else { 10.0 };
-                    let lift = if self.map_edge().side() && self.magnify { self.ic() * (MAG - 1.0) + 12.0 } else { lift };
+                    let lift = if self.magnify { self.ic() * (self.mag() - 1.0) + 34.0 } else { 10.0 };
+                    let lift = if self.map_edge().side() && self.magnify { self.ic() * (self.mag() - 1.0) + 12.0 } else { lift };
                     let (ax, ay) = self.mapper().to_phys(pos.get(i).map_or(0.0, |p| p.0), self.body_bottom() - self.body_h() - lift);
                     let anchor = POINT { x: self.win_rect.left + (ax * s) as i32, y: self.win_rect.top + (ay * s) as i32 };
                     let side = match self.phys_edge() {
@@ -1891,7 +2079,7 @@ impl Dock {
         match action {
             preview::Action::None => {}
             preview::Action::Activate(h) => {
-                apps::activate(h);
+                self.bring(h);
                 self.suppress_item = self.hover_item.map(|(i, _)| i);
                 drop(self.preview.take());
             }
@@ -1931,9 +2119,7 @@ impl Dock {
                 };
                 unsafe {
                     match cmd {
-                        M_MIN => {
-                            let _ = ShowWindowAsync(h, SW_MINIMIZE);
-                        }
+                        M_MIN => self.minimize(h),
                         M_RESTORE => {
                             let _ = ShowWindowAsync(h, SW_RESTORE);
                         }
@@ -1983,8 +2169,11 @@ impl Dock {
         let fg = self.foreground;
         let body_h = self.body_h();
         // Fora do monitor de casa (sem captura de lá) e em tela cheia: vidro sem captura.
-        let live = env.live && self.hide.value < 0.99 && !self.visiting && !self.mini;
+        let covered = self.slot == 0 || env.capture.and_then(|c| c.mirror()).is_some_and(|(_, m)| m.monitor == sys::monitor_info(self.hmon).rcMonitor);
+        let live = env.live && covered && self.hide.value < 0.99 && !self.visiting && !self.mini;
         let mini = self.mini_now();
+        let zoom_in_place = self.place_zoom();
+        let slot = self.slot;
         let pad = self.icon_pad();
         let magnify = self.magnify && !crate::appearance::reduced_motion();
         let pressed = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
@@ -2077,6 +2266,13 @@ impl Dock {
         }
 
         let cursor = self.mouse.map(|(x, y)| map.pt_px(x, y));
+        let mut params = crate::appearance::rendered(self.params);
+        crate::musictint::apply(&mut params);
+        // Sem captura deste monitor: o fundo desfocado vem do próprio Windows, se ele deixar.
+        let light = !live && (crate::lightglass::on() || self.slot > 0) && crate::appearance::live_glass(crate::appearance::Surface::Dock);
+        if self.light.update(self.hwnd, light && self.hide.value < 0.99, &[shape], params.corner_radius * s, 0.0) {
+            crate::lightglass::tint(&mut params);
+        }
         g.glass.composite(
             env.gpu,
             g.surface.rtv(),
@@ -2085,11 +2281,7 @@ impl Dock {
             (self.win_rect.left, self.win_rect.top),
             shape,
             cursor,
-            &{
-                let mut p = crate::appearance::rendered(self.params);
-                crate::musictint::apply(&mut p);
-                p
-            },
+            &params,
             live,
             s,
         );
@@ -2108,7 +2300,13 @@ impl Dock {
                     ctx.fill_round(map.px(x - 0.5, body_bottom - body_h + inset, 1.0, body_h - inset * 2.0), 0.0);
                 }
             }
-            for (i, (it, (cx, size))) in self.items.iter().zip(&pos).enumerate() {
+            // Crescendo no lugar, o maior passa por cima dos vizinhos: é desenhado por último.
+            let mut order: Vec<usize> = (0..self.items.len().min(pos.len())).collect();
+            if zoom_in_place {
+                order.sort_by(|a, b| pos[*a].1.total_cmp(&pos[*b].1));
+            }
+            for i in order {
+                let (it, (cx, size)) = (&self.items[i], &pos[i]);
                 if *size < 1.0 {
                     continue;
                 }
@@ -2138,7 +2336,7 @@ impl Dock {
                 // Apertado: o ícone encolhe um pouquinho (resposta ao clique).
                 let _down = pressed == Some(i);
                 // Chave do realce deste ícone (pela posição na lista: o ícone anda com a ampliação).
-                let hkey = rect(i as f32 * 3.0, -7000.0, 1.0, 1.0);
+                let hkey = rect(i as f32 * 3.0, -7000.0 - slot as f32 * 4.0, 1.0, 1.0);
                 let hv = crate::hoverfx::level(&hkey, hover == Some(i) && !dragged);
                 // Sem ampliação: o ícone sob o mouse cresce um pouco, aos poucos.
                 let lift = if (!magnify || mini) && !crate::appearance::reduced_motion() { 1.0 + 0.07 * hv } else { 1.0 };
@@ -2554,13 +2752,18 @@ impl Dock {
         let fg = unsafe { GetForegroundWindow() };
         let fg = if unsafe { IsIconic(fg).as_bool() } { HWND::default() } else { fg };
         let wins = it.windows.clone();
+        // Janela no meio do efeito gênio: o clique inverte o sentido na hora.
+        if wins.iter().any(|h| crate::genie::reverse(*h)) {
+            self.dirty = true;
+            return;
+        }
         match wins.iter().position(|h| *h == fg) {
             // Na frente, mas fora da tela: minimizar não ajudaria ninguém.
             Some(_) if apps::is_offscreen(fg) => apps::activate(fg),
-            Some(_) if wins.len() == 1 => apps::minimize(fg),
+            Some(_) if wins.len() == 1 => self.minimize(fg),
             // Várias janelas e uma já está na frente: vai para a mais antiga (dá a volta em todas).
             Some(_) => apps::activate(*wins.last().unwrap()),
-            None => apps::activate(wins[0]),
+            None => self.bring(wins[0]),
         }
         if let Some(it) = self.items.get_mut(i) {
             it.attention = false;
@@ -2588,6 +2791,9 @@ impl Dock {
                 } else {
                     let p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
                     let mon = unsafe { windows::Win32::Graphics::Gdi::MonitorFromPoint(p, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+                    if mon != self.hmon && self.slot > 0 {
+                        return (Some(LRESULT(0)), Request::None);
+                    }
                     if mon != self.hmon || (!self.drag_over && self.hide.value > 0.02) {
                         log::info!("dock: arquivo arrastado até a borda; mostrando");
                         self.drag_over = true;
@@ -2794,7 +3000,18 @@ impl Dock {
                 let code = wp.0 as u32;
                 // "Para onde esta janela minimiza?" (HSHELL_GETMINRECT): o ícone dela no dock.
                 // Assim a própria animação do Windows voa até o dock e volta dele.
-                if code == 5 && lp.0 != 0 && self.minimize_to_icon {
+                // Cada janela voa para o dock do monitor dela.
+                let ours = |h: HWND| {
+                    let mon = unsafe {
+                        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow};
+                        match IsIconic(h).as_bool().then(|| crate::minfx::restored_rect(h)).flatten() {
+                            Some(r) => MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST),
+                            None => MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+                        }
+                    };
+                    if self.slot > 0 { mon == self.home } else { !has_extra(mon) }
+                };
+                if code == 5 && lp.0 != 0 && self.minimize_to_icon && unsafe { ours(*(lp.0 as *const HWND)) } {
                     #[repr(C)]
                     struct ShellHookInfo {
                         hwnd: HWND,
@@ -2809,7 +3026,7 @@ impl Dock {
                         // do lugar dela até o ícone); não minimizada = voltando (o próprio Windows anima a
                         // volta a partir do ícone, e o efeito não pode voar na direção contrária).
                         unsafe {
-                            if !crate::appearance::reduced_motion() && IsIconic(h).as_bool() && !crate::minfx::native_animation() {
+                            if !crate::appearance::reduced_motion() && IsIconic(h).as_bool() && !crate::minfx::native_animation() && !crate::genie::flying(h) {
                                 if let Some(from) = crate::minfx::restored_rect(h) {
                                     crate::minfx::play(h, from, rc);
                                 }
@@ -3079,6 +3296,11 @@ impl Dock {
         const C_RECENT: usize = 400;
         const C_SEP_ADD: usize = 8;
         const C_SEP_DEL: usize = 9;
+        const C_PLACE: usize = 15;
+        const C_ALL_MON: usize = 46;
+        const C_FOLLOW: usize = 47;
+        const C_OVERVIEW: usize = 33;
+        const C_WEATHER: usize = 34;
         let mut recent: Vec<(String, String)> = Vec::new();
         let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         let packs = apps::icon_packs();
@@ -3203,6 +3425,15 @@ impl Dock {
                 let mons = sys::monitors();
                 if mons.len() > 1 {
                     let _ = AppendMenuW(edge, MF_SEPARATOR, 0, PCWSTR::null());
+                    let all = settings.get_bool("dock_todos_monitores", false);
+                    let _ = AppendMenuW(edge, check(all), C_ALL_MON, &crate::text::tw("Um dock em cada monitor"));
+                    if self.slot > 0 && SLOT_KEYS.iter().any(|k| settings.get(&slot_key(self.slot, k)).is_some_and(|v| !v.is_empty())) {
+                        let _ = AppendMenuW(edge, MF_STRING, C_FOLLOW, &crate::text::tw("Usar aqui as mesmas opções do dock principal"));
+                    }
+                }
+                // O dock extra é preso ao monitor dele; só o principal muda de lugar.
+                if mons.len() > 1 && self.slot == 0 {
+                    let _ = AppendMenuW(edge, MF_SEPARATOR, 0, PCWSTR::null());
                     for (k, h) in mons.iter().enumerate().take(8) {
                         let m = sys::monitor_info(*h).rcMonitor;
                         let label = crate::text::trf("Monitor {}", &(k + 1).to_string()) + &format!(" ({}×{})", m.right - m.left, m.bottom - m.top);
@@ -3222,6 +3453,19 @@ impl Dock {
                 let _ = AppendMenuW(menu, MF_POPUP, pm.0 as usize, &crate::text::tw("Pacote de ícones"));
             }
             let _ = AppendMenuW(menu, check(self.magnify), C_MAG, &crate::text::tw("Ampliar ao passar o mouse"));
+            if self.magnify {
+                let _ = AppendMenuW(menu, check(self.in_place), C_PLACE, &crate::text::tw("Ampliar no lugar, sem mover os outros ícones"));
+            }
+            if let Ok(wm) = CreatePopupMenu() {
+                let now = crate::dockweather::Mode::from_key(settings.get(crate::dockweather::KEY));
+                for (k, m) in crate::dockweather::Mode::ALL.iter().enumerate() {
+                    let flag = if *m == now { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                    let _ = AppendMenuW(wm, flag, C_WEATHER + k, &crate::text::tw(m.label()));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, wm.0 as usize, &crate::text::tw("Neve ou chuva no dock"));
+            }
+            let _ = AppendMenuW(menu, MF_STRING, C_OVERVIEW, &crate::text::tw("Visão das janelas\tCtrl+Alt+J"));
+            crate::menu::set_icon(menu, C_OVERVIEW, '\u{E7C4}');
             let _ = AppendMenuW(menu, check(self.mini_always), C_MINI, &crate::text::tw("Em tela cheia: mini dock sempre à mostra no topo"));
             let _ = AppendMenuW(menu, check(self.taskbar_hidden), C_TASKBAR, &crate::text::tw("Esconder a barra de tarefas do Windows"));
             if crate::googlebar::installed() {
@@ -3230,7 +3474,7 @@ impl Dock {
             } else {
                 let _ = AppendMenuW(menu, MF_STRING, C_GOOGLE, &crate::text::tw("Instalar o app do Google…"));
             }
-            let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw("Desligar o dock"));
+            let _ = AppendMenuW(menu, MF_STRING, C_OFF, &crate::text::tw(if self.slot > 0 { "Desligar o dock neste monitor" } else { "Desligar o dock" }));
             crate::menu::set_icon(menu, C_OFF, '\u{E7E8}');
             self.popup(menu)
         };
@@ -3240,7 +3484,7 @@ impl Dock {
             0 => {}
             c if c >= C_WIN => {
                 if let Some(h) = it.and_then(|i| self.items[i].windows.get(c - C_WIN).copied()) {
-                    apps::activate(h);
+                    self.bring(h);
                 }
             }
             C_NEW => {
@@ -3431,13 +3675,13 @@ impl Dock {
             }
             c if (C_EDGE..C_EDGE + 4).contains(&c) => {
                 let e = Edge::ALL[c - C_EDGE];
-                settings.set("dock_borda", e.key());
+                self.set_pref(settings, "dock_borda", e.key());
                 let _ = settings.save();
                 self.set_edge(e, self.full_bar);
             }
             C_BAR => {
                 let bar = !self.full_bar;
-                settings.set("dock_estilo", if bar { "barra" } else { "dock" });
+                self.set_pref(settings, "dock_estilo", if bar { "barra" } else { "dock" });
                 let _ = settings.save();
                 self.set_edge(self.edge, bar);
             }
@@ -3454,7 +3698,7 @@ impl Dock {
                     C_HIDE_ALWAYS => AutoHide::Always,
                     _ => AutoHide::Smart,
                 };
-                settings.set("dock_ocultar", self.autohide.key());
+                self.set_pref(settings, "dock_ocultar", self.autohide.key());
                 let _ = settings.save();
                 self.overlap = false;
                 self.check_overlap();
@@ -3467,7 +3711,7 @@ impl Dock {
             }
             C_MAG => {
                 self.magnify = !self.magnify;
-                settings.set_bool("dock_ampliacao", self.magnify);
+                self.set_pref(settings, "dock_ampliacao", if self.magnify { "sim" } else { "nao" });
                 let _ = settings.save();
             }
             c if (C_SIZE..C_SIZE + ICON_SIZES.len()).contains(&c) => {
@@ -3478,7 +3722,7 @@ impl Dock {
                     it.icon = None;
                     it.icon_tried = false;
                 }
-                settings.set("dock_tamanho", key);
+                self.set_pref(settings, "dock_tamanho", key);
                 let _ = settings.save();
                 self.region = None;
                 self.update_appbar();
@@ -3493,7 +3737,26 @@ impl Dock {
                 }
                 crate::googlebar::open_download();
             }
+            C_OFF if self.slot > 0 => return Request::TurnOffHere(self.slot),
             C_OFF => return Request::TurnOff,
+            C_OVERVIEW => return Request::Overview,
+            C_ALL_MON => return Request::ToggleAll,
+            C_FOLLOW => {
+                for k in SLOT_KEYS {
+                    settings.set(&slot_key(self.slot, k), "");
+                }
+                let _ = settings.save();
+                self.apply_preferences(settings);
+            }
+            C_PLACE => {
+                self.in_place = !self.in_place;
+                self.set_pref(settings, "dock_ampliacao_estilo", if self.in_place { "lugar" } else { "onda" });
+                let _ = settings.save();
+            }
+            c if (C_WEATHER..C_WEATHER + crate::dockweather::Mode::ALL.len()).contains(&c) => {
+                settings.set(crate::dockweather::KEY, crate::dockweather::Mode::ALL[c - C_WEATHER].key());
+                let _ = settings.save();
+            }
             _ => {}
         }
         Request::None
@@ -3539,6 +3802,36 @@ mod tests {
         assert!(ease_wave(RANGE) == 0.0);
         assert!(ease_wave(RANGE * 0.5) > 0.4 && ease_wave(RANGE * 0.5) < 0.6);
         assert_eq!(ease_wave(-1.0), ease_wave(1.0));
+    }
+
+    #[test]
+    fn ampliacao_no_lugar_nao_mexe_no_vizinho() {
+        assert_eq!(place_wave(0.0), 1.0);
+        assert_eq!(place_wave(0.3), 1.0);
+        assert_eq!(place_wave(1.0), 0.0);
+        assert_eq!(place_wave(-0.6), place_wave(0.6));
+        assert!(place_wave(0.5) > place_wave(0.7));
+    }
+
+    #[test]
+    fn cada_monitor_tem_a_sua_opcao_e_segue_o_principal_sem_ela() {
+        let file = std::env::temp_dir().join(format!("vitral-slot-{}.ini", std::process::id()));
+        let mut s = Settings::load_from(file.clone());
+        s.set("dock_tamanho", "medio");
+        s.set("dock_tamanho@m2", "grande");
+        s.set_bool("dock_ampliacao", true);
+        s.set("dock_ampliacao@m2", "nao");
+        assert_eq!(slot_pref(&s, 0, "dock_tamanho"), Some("medio"));
+        assert_eq!(slot_pref(&s, 1, "dock_tamanho"), Some("medio"));
+        assert_eq!(slot_pref(&s, 2, "dock_tamanho"), Some("grande"));
+        assert!(slot_bool(&s, 1, "dock_ampliacao", true));
+        assert!(!slot_bool(&s, 2, "dock_ampliacao", true));
+        set_slot_off(&mut s, 3);
+        assert!(slot_off(&s, 3) && !slot_off(&s, 2));
+        reset_slots(&mut s);
+        assert_eq!(slot_pref(&s, 2, "dock_tamanho"), Some("medio"));
+        assert!(slot_bool(&s, 2, "dock_ampliacao", true) && !slot_off(&s, 3));
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

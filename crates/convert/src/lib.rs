@@ -33,6 +33,30 @@ pub fn save_png(out: &Path, w: u32, h: u32, bgra: Vec<u8>) -> Result<()> {
     image::save_png(out, w, h, bgra)
 }
 
+/// JPG em memória (BGRA de cima para baixo; qualidade de 0 a 1).
+pub fn encode_jpg(w: u32, h: u32, bgra: Vec<u8>, quality: f32) -> Result<Vec<u8>> {
+    image::jpg_bytes(&image::factory()?, &image::Pixels { w, h, bgra }, quality)
+}
+
+/// Abre uma imagem que está na memória: (largura, altura, BGRA).
+pub fn decode_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    let px = image::decode(&image::factory()?, bytes)?;
+    Ok((px.w, px.h, px.bgra))
+}
+
+/// Tamanhos de "comprimir até" (KB), do menor ao maior.
+pub const FIT_KB: [u32; 4] = [200, 500, 1000, 2000];
+
+/// "200 KB", "2 MB".
+pub fn size_label(kb: u32) -> &'static str {
+    match kb {
+        200 => "200 KB",
+        500 => "500 KB",
+        1000 => "1 MB",
+        _ => "2 MB",
+    }
+}
+
 /// Cópia em PNG ao lado da imagem original.
 pub fn to_png(src: &Path) -> Result<PathBuf> {
     image::convert(src, ImgFmt::Png)
@@ -110,6 +134,8 @@ pub enum Action {
     ImagesToPdf,
     /// Foto grande → foto menor (1920 px no lado maior), para mandar por mensagem.
     Shrink,
+    /// Imagem → JPG com no máximo tantos KB (limites de sites e formulários).
+    Fit(u32),
     /// PDF → uma imagem por página.
     PdfPages(ImgFmt),
     /// Imagem ou PDF → texto, com o leitor de texto do Windows.
@@ -185,7 +211,7 @@ impl Action {
         Some(match self {
             Action::Image(f) | Action::PdfPages(f) => f.ext(),
             Action::ImagesToPdf => "pdf",
-            Action::Shrink => "jpg",
+            Action::Shrink | Action::Fit(_) => "jpg",
             Action::Ocr | Action::ToText => "txt",
             Action::Compress(p) | Action::Repack(p) => p.ext(),
             Action::Extract => return None,
@@ -201,6 +227,7 @@ impl Action {
             Action::Extract => "Extrair",
             Action::Ocr => "Texto",
             Action::Shrink => "Reduzir",
+            Action::Fit(kb) => size_label(kb),
             a => match a.ext().unwrap_or("") {
                 "png" => "PNG",
                 "jpg" => "JPG",
@@ -239,6 +266,7 @@ impl Action {
             Action::Image(ImgFmt::Gif) => "Até 256 cores",
             Action::ImagesToPdf => "Junta tudo num PDF",
             Action::Shrink => "Menor, para mandar",
+            Action::Fit(_) => "Comprime até caber",
             Action::PdfPages(_) => "Uma imagem por página",
             Action::Ocr => "Lê o texto da imagem",
             Action::Compress(Pack::SevenZip) | Action::Repack(Pack::SevenZip) => "Compacta mais que o ZIP",
@@ -359,6 +387,11 @@ pub fn targets(paths: &[PathBuf], caps: &Caps) -> Vec<Action> {
     v
 }
 
+/// Segunda volta da roda, depois de "Reduzir": foto menor ou um limite de tamanho.
+pub fn shrink_options() -> Vec<Action> {
+    std::iter::once(Action::Shrink).chain(FIT_KB.into_iter().map(Action::Fit)).collect()
+}
+
 /// Caminho livre ao lado do original: "nome.ext", "nome (2).ext"…
 pub fn free_path(dir: &Path, stem: &str, ext: Option<&str>) -> PathBuf {
     let name = |n: u32| {
@@ -433,6 +466,7 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
                 let r = each(i, &|src, prog| match action {
                     Action::Image(f) => image::convert(src, f).map(|p| vec![p]),
                     Action::Shrink => image::shrink(src).map(|p| vec![p]),
+                    Action::Fit(kb) => image::fit(src, kb).map(|p| vec![p]),
                     Action::PdfPages(f) => pdf::pages(src, f, prog),
                     Action::Ocr => pdf::ocr(src, prog).map(|p| vec![p]),
                     Action::Extract => archive::extract(src).map(|p| vec![p]),

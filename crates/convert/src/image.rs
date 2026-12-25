@@ -94,6 +94,11 @@ fn bitmap(wic: &IWICImagingFactory, w: u32, h: u32, fmt: &GUID, stride: u32, dat
 
 /// Grava `src` no `stream` no formato do recipiente.
 fn encode(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, stream: &IStream, palette: Option<&IWICPalette>) -> Result<()> {
+    encode_quality(wic, container, src, stream, palette, None)
+}
+
+/// Igual a `encode`, com a qualidade do JPG (0 a 1; `None` = a padrão do Windows).
+fn encode_quality(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, stream: &IStream, palette: Option<&IWICPalette>, quality: Option<f32>) -> Result<()> {
     unsafe {
         let enc = wic.CreateEncoder(container, std::ptr::null())?;
         enc.Initialize(stream, WICBitmapEncoderNoCache)?;
@@ -101,6 +106,13 @@ fn encode(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, st
         let mut bag = None;
         enc.CreateNewFrame(&mut frame, &mut bag)?;
         let frame = frame.ok_or_else(|| Error::new("O Windows não conseguiu converter este arquivo.", "sem quadro"))?;
+        if let (Some(q), Some(bag)) = (quality, bag.as_ref()) {
+            use windows::Win32::System::Com::StructuredStorage::PROPBAG2;
+            use windows::Win32::System::Variant::VARIANT;
+            let mut name: Vec<u16> = "ImageQuality\0".encode_utf16().collect();
+            let opt = PROPBAG2 { pstrName: windows_core::PWSTR(name.as_mut_ptr()), ..Default::default() };
+            bag.Write(1, &opt, &VARIANT::from(q.clamp(0.0, 1.0)))?;
+        }
         frame.Initialize(bag.as_ref())?;
         let (mut w, mut h) = (0, 0);
         src.GetSize(&mut w, &mut h)?;
@@ -249,6 +261,95 @@ pub(crate) fn convert(src: &Path, fmt: ImgFmt) -> Result<PathBuf> {
     r.map(|_| out)
 }
 
+/// Muda o tamanho (com o filtro de alta qualidade do Windows).
+fn resize(wic: &IWICImagingFactory, px: &Pixels, w: u32, h: u32) -> Result<Pixels> {
+    let src = bitmap(wic, px.w, px.h, &GUID_WICPixelFormat32bppBGRA, px.w * 4, &px.bgra)?;
+    let mut out = vec![0u8; w as usize * h as usize * 4];
+    unsafe {
+        let sc = wic.CreateBitmapScaler()?;
+        sc.Initialize(&src, w, h, WICBitmapInterpolationModeHighQualityCubic)?;
+        sc.CopyPixels(std::ptr::null(), w * 4, &mut out)?;
+    }
+    Ok(Pixels { w, h, bgra: out })
+}
+
+fn mem_stream() -> Result<IStream> {
+    unsafe { SHCreateMemStream(None) }.ok_or_else(|| Error::new("O Windows não conseguiu converter este arquivo.", "sem memória"))
+}
+
+/// JPG em memória com a qualidade pedida (0 a 1). A transparência vira branco.
+pub(crate) fn jpg_bytes(wic: &IWICImagingFactory, px: &Pixels, quality: f32) -> Result<Vec<u8>> {
+    let (stride, rgb) = flatten(px);
+    let b = bitmap(wic, px.w, px.h, &GUID_WICPixelFormat24bppBGR, stride, &rgb)?;
+    let stream = mem_stream()?;
+    encode_quality(wic, &GUID_ContainerFormatJpeg, &b.cast()?, &stream, None, Some(quality))?;
+    stream_bytes(&stream)
+}
+
+/// Abre uma imagem que está na memória.
+pub(crate) fn decode(wic: &IWICImagingFactory, bytes: &[u8]) -> Result<Pixels> {
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes)).ok_or_else(|| Error::new("O Windows não conseguiu converter este arquivo.", "sem memória"))?;
+        let dec = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let conv = wic.CreateFormatConverter()?;
+        conv.Initialize(&dec.GetFrame(0)?, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let (mut w, mut h) = (0, 0);
+        conv.GetSize(&mut w, &mut h)?;
+        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
+        Ok(Pixels { w, h, bgra })
+    }
+}
+
+/// Melhor e pior qualidade aceitas antes de diminuir a imagem.
+const BEST: f32 = 0.92;
+const WORST: f32 = 0.50;
+
+/// JPG com no máximo `limit` bytes: primeiro baixa a qualidade; se não bastar, diminui a
+/// imagem aos poucos (nunca abaixo de 64 pixels no lado maior).
+pub(crate) fn jpg_within(wic: &IWICImagingFactory, px: Pixels, limit: usize) -> Result<Vec<u8>> {
+    let mut px = px;
+    for _ in 0..12 {
+        let best = jpg_bytes(wic, &px, BEST)?;
+        if best.len() <= limit {
+            return Ok(best);
+        }
+        let worst = jpg_bytes(wic, &px, WORST)?;
+        if worst.len() <= limit {
+            // Procura a maior qualidade que cabe.
+            let (mut lo, mut hi, mut out) = (WORST, BEST, worst);
+            for _ in 0..5 {
+                let q = (lo + hi) * 0.5;
+                let t = jpg_bytes(wic, &px, q)?;
+                if t.len() <= limit {
+                    lo = q;
+                    out = t;
+                } else {
+                    hi = q;
+                }
+            }
+            return Ok(out);
+        }
+        let k = ((limit as f32 / worst.len() as f32).sqrt() * 0.96).clamp(0.2, 0.92);
+        let (w, h) = (((px.w as f32 * k) as u32).max(1), ((px.h as f32 * k) as u32).max(1));
+        if w.max(h) < 64 {
+            break;
+        }
+        px = resize(wic, &px, w, h)?;
+    }
+    Err(Error::new("Não deu para chegar a esse tamanho.", format!("limite {limit}")))
+}
+
+/// Comprime a imagem até caber em `kb` (JPG ao lado do original: "foto 200 KB.jpg").
+pub(crate) fn fit(src: &Path, kb: u32) -> Result<PathBuf> {
+    let wic = factory()?;
+    let limit = kb as usize * 1000;
+    let bytes = jpg_within(&wic, load(&wic, src)?, limit)?;
+    let out = crate::free_path(&crate::parent(src), &format!("{} {}", crate::stem(src), crate::size_label(kb)), Some("jpg"));
+    std::fs::write(&out, bytes).map_err(|e| Error::new("Não deu para gravar o arquivo nesta pasta.", e))?;
+    Ok(out)
+}
+
 /// Lado maior da foto reduzida (bom para mandar por mensagem e e-mail).
 pub const SHRINK_SIDE: u32 = 1920;
 
@@ -258,18 +359,7 @@ pub(crate) fn shrink(src: &Path) -> Result<PathBuf> {
     let px = load(&wic, src)?;
     let k = (SHRINK_SIDE as f32 / px.w.max(px.h) as f32).min(1.0);
     let (w, h) = (((px.w as f32 * k).round() as u32).max(1), ((px.h as f32 * k).round() as u32).max(1));
-    let small = if k < 1.0 {
-        let b = bitmap(&wic, px.w, px.h, &GUID_WICPixelFormat32bppBGRA, px.w * 4, &px.bgra)?;
-        let mut out = vec![0u8; (w * h * 4) as usize];
-        unsafe {
-            let sc = wic.CreateBitmapScaler()?;
-            sc.Initialize(&b, w, h, WICBitmapInterpolationModeHighQualityCubic)?;
-            sc.CopyPixels(std::ptr::null(), w * 4, &mut out)?;
-        }
-        Pixels { w, h, bgra: out }
-    } else {
-        px
-    };
+    let small = if k < 1.0 { resize(&wic, &px, w, h)? } else { px };
     let alpha = small.bgra.chunks(4).any(|p| p[3] < 250);
     let fmt = if alpha { ImgFmt::Png } else { ImgFmt::Jpg };
     let out = crate::free_path(&crate::parent(src), &crate::stem(src), Some(fmt.ext()));
@@ -319,6 +409,26 @@ mod tests {
         let sp = load(&wic, &s).unwrap();
         assert_eq!((sp.w, sp.h), (1920, 480));
         assert_eq!(shrink(&png).unwrap().extension().unwrap(), "png");
+        // Comprimir até um tamanho: imagem com ruído (difícil de comprimir) cabe no limite.
+        let mut seed = 1u32;
+        let noise: Vec<u8> = (0..1200 * 800 * 4)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+            })
+            .collect();
+        let hard = dir.join("ruido.png");
+        std::fs::write(&hard, encode_bytes(&wic, &Pixels { w: 1200, h: 800, bgra: noise }, ImgFmt::Png).unwrap()).unwrap();
+        for kb in [200u32, 500] {
+            let f = fit(&hard, kb).unwrap();
+            let n = std::fs::metadata(&f).unwrap().len();
+            assert!(n <= kb as u64 * 1000 && n > kb as u64 * 400, "{kb} KB: {n} bytes");
+            let back = load(&wic, &f).unwrap();
+            assert!((back.w as f32 / back.h as f32 - 1.5).abs() < 0.02);
+        }
+        // Já cabe: sai na melhor qualidade, sem diminuir.
+        let easy = load(&wic, &fit(&png, 200).unwrap()).unwrap();
+        assert_eq!((easy.w, easy.h), (40, 20));
         // JPG sem transparência: o fundo vira branco.
         let jpg = load(&wic, &dir.join("a.jpg")).unwrap();
         assert!(jpg.bgra[(10 * 40 + 35) * 4] > 230);

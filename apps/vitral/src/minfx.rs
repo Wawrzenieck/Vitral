@@ -29,6 +29,14 @@ pub fn native_animation() -> bool {
     }
 }
 
+/// Liga ou desliga a animação do Windows só na memória: nada é gravado nas configurações dele.
+pub fn set_native_animation(on: bool) {
+    let mut ai = ANIMATIONINFO { cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32, iMinAnimate: on as i32 };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETANIMATION, ai.cbSize, Some(&mut ai as *mut _ as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+}
+
 /// Onde a janela (já minimizada) estava na tela: o lugar para onde ela volta ao restaurar.
 pub fn restored_rect(h: HWND) -> Option<RECT> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect};

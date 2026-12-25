@@ -57,6 +57,8 @@ pub enum Cmd {
     Ruler,
     /// Explorador de arquivos do Vitral.
     Explorer,
+    /// Todas as janelas e áreas de trabalho de uma vez.
+    Overview,
     /// Modo leitura: escurece em volta da janela da frente.
     Reading,
     /// Abre a lista de abreviações do expansor de texto.
@@ -415,6 +417,8 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Ruler, tr("Régua de pixels").into_owned(), "Arraste; R gira; setas movem 1 px; Esc fecha"));
     } else if starts(&["explorador", "explorer", "arquivos", "files", "file explorer", "archivos", "fichiers", "explorateur", "esplora file"]) {
         v.push(run(Cmd::Explorer, tr("Explorador de arquivos").into_owned(), "Suas pastas numa janela do Vitral (Ctrl+Alt+E)"));
+    } else if starts(&["visao das janelas", "janelas", "todas as janelas", "overview", "all windows", "ventanas", "fenetres", "finestre", "окна", "ウィンドウ", "窗口"]) {
+        v.push(run(Cmd::Overview, tr("Visão das janelas").into_owned(), "Ctrl+Alt+J mostra todas as janelas e áreas de trabalho de uma vez."));
     } else if starts(&["modo leitura", "leitura", "reading mode", "modo lectura", "mode lecture", "modalita lettura"]) {
         v.push(run(Cmd::Reading, tr("Modo leitura").into_owned(), "Escurece em volta da janela da frente (de novo desliga)"));
     } else if starts(&["expansoes", "abreviacoes", "expansor", "text expander", "abreviaturas", "abreviations"]) {
@@ -869,6 +873,7 @@ mod tests {
         assert_eq!(cmds("enviar ao celular Oi, tudo bem?"), vec![Cmd::PhoneSend("Oi, tudo bem?".into())]);
         assert_eq!(cmds("на телефон привет"), vec![Cmd::PhoneSend("привет".into())]);
         assert_eq!(cmds("发送到手机 你好"), vec![Cmd::PhoneSend("你好".into())]);
+        assert_eq!(cmds("janelas"), vec![Cmd::Overview]);
         assert_eq!(cmds("modo leitura"), vec![Cmd::Reading]);
         assert_eq!(cmds("converter webp"), vec![Cmd::Convert]);
         assert_eq!(cmds("monitor 2"), vec![Cmd::Monitor(2)]);

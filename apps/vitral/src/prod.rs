@@ -157,6 +157,11 @@ impl Prod {
         }
     }
 
+    /// Tempo de agora na cidade (código WMO), se já chegou.
+    pub fn weather_code(&self) -> Option<u32> {
+        self.shared.lock().ok()?.weather.as_ref().map(|w| w.code)
+    }
+
     pub fn refresh_weather(&mut self, settings: &Settings) {
         if self.busy_weather.swap(true, SeqCst) {
             return;

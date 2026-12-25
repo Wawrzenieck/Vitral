@@ -169,10 +169,24 @@ pub enum Action {
     WidgetMusic,
     WidgetPhoto,
     WidgetPhotoFolder,
+    MagnifyStyle,
+    DockAll,
+    DockFall,
+    Genie,
+    Overview,
+    IslandShow,
+    DockNotices,
+    GlassEngine,
+    DemoGenie,
+    DemoOverview,
+    DemoNotice,
+    DemoSnow,
+    DemoSearch,
+    DemoControl,
 }
 
 /// Página das automações (regras e editor vêm do app, não da lista fixa).
-pub const FLOW_PAGE: usize = 9;
+pub const FLOW_PAGE: usize = 10;
 /// `wparam` de `WM_APP_PREFERENCE` para o Flow: abrir a regra i, ligar/desligar a regra i,
 /// mexer no campo j do editor, e o texto do aviso (`lparam` = `Box<String>`).
 pub const FLOW_RULE: usize = 1000;
@@ -264,9 +278,13 @@ const ROW_DESK_MONITORS: Row = Row(Action::DeskMonitors, "Ícones no lugar ao re
 const ROW_WIN_MONITORS: Row = Row(Action::WinMonitors, "Janelas no lugar ao reconectar monitores", "Quando um monitor volta, cada janela volta para onde estava nele.");
 const ROW_MINI: Row = Row(Action::Mini, "Mini dock no topo", "Deixa os ícones pequenos visíveis em tela cheia compatível.");
 const ROW_WIDGETS: Row = Row(Action::Widgets, "Widgets na área de trabalho", "Liga os widgets atrás dos ícones. Escolha quais na página Widgets.");
+const ROW_DOCK_ALL: Row = Row(Action::DockAll, "Um dock em cada monitor", "Tamanho, posição e ocultar podem ser só daquele monitor: botão direito no dock dele.");
+const ROW_OVERVIEW: Row = Row(Action::Overview, "Visão das janelas", "Ctrl+Alt+J mostra todas as janelas e áreas de trabalho de uma vez.");
+const ROW_GLASS_ENGINE: Row = Row(Action::GlassEngine, "Motor do vidro", "Com refração: lê a tela e entorta o fundo nas bordas. Leve: o Windows desfoca o fundo, sem refração e sem ler a tela.");
+const ROW_PHONE_PAIR: Row = Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado.");
 const ROW_BATTERY: Row = Row(Action::WallpaperBattery, "Pausar na bateria", "Fora da tomada, o papel de parede animado fica parado para poupar bateria.");
 
-const PAGES: [Page; 21] = [
+const PAGES: [Page; 22] = [
     Page {
         name: "Visão geral",
         sub: "O essencial e quanto o Vitral está usando agora.",
@@ -274,6 +292,22 @@ const PAGES: [Page; 21] = [
         section: "",
         top: Top::Overview,
         rows: &[ROW_LANGUAGE, ROW_AUTOSTART, ROW_THEME, ROW_MODE, ROW_DOCK, ROW_BAR, ROW_USAGE],
+    },
+    Page {
+        name: "Conheça",
+        sub: "Veja cada recurso funcionando. Nada aqui muda as suas opções.",
+        icon: "\u{E82F}",
+        section: "",
+        top: Top::None,
+        rows: &[
+            Row(Action::DemoGenie, "Janela entrando no dock", "Minimiza a sua janela mais recente e a traz de volta."),
+            Row(Action::DemoOverview, "Todas as janelas de uma vez", "Clique numa janela para ir até ela. Esc fecha."),
+            Row(Action::DemoNotice, "Aviso de exemplo", "Aparece na ilha ou, com ela escondida, em cima do dock."),
+            Row(Action::DemoSnow, "Neve no dock", "Cai por 10 segundos."),
+            Row(Action::DemoSearch, "Busca rápida", "Apps, arquivos, contas e comandos no mesmo lugar."),
+            Row(Action::DemoControl, "Central de controle", "Rede, som e brilho num painel só."),
+            ROW_PHONE_PAIR,
+        ],
     },
     // ---------- Aparência ----------
     Page {
@@ -285,13 +319,17 @@ const PAGES: [Page; 21] = [
         rows: &[
             ROW_DOCK,
             Row(Action::Magnify, "Ampliar os ícones", "Amplia suavemente os apps perto do ponteiro."),
+            Row(Action::MagnifyStyle, "Jeito de ampliar", "Em onda, abrindo espaço entre os vizinhos, ou no lugar, sem mover os outros ícones."),
             Row(Action::DockSize, "Tamanho dos ícones", "Controla o quanto o dock ocupa na tela."),
             Row(Action::DockHide, "Ocultar o dock", "A última linha da tela revela o dock oculto."),
             Row(Action::DockEdge, "Posição do dock", "Embaixo, nas laterais ou em cima; como dock ou barra inteira."),
+            ROW_DOCK_ALL,
+            Row(Action::Genie, "Janelas entram no dock", "Ao minimizar pelo dock, a janela escorre até o ícone. Clicar no meio do caminho a traz de volta."),
             Row(Action::DockKeys, "Alt+1 a Alt+9 abrem os apps", "O número é a posição do app no dock. Apertar de novo alterna as janelas dele."),
             Row(Action::TintIcons, "Ícones tingidos", "Pinta os ícones do dock na cor de destaque, para tudo combinar."),
             Row(Action::MusicPulse, "Pulsar com a música", "O ícone do app que está tocando pulsa de leve no ritmo da música."),
             Row(Action::MusicColors, "Cores da música", "Enquanto toca, o dock e a Central de controle ganham um tom leve da capa."),
+            Row(Action::DockFall, "Neve ou chuva no dock", "Cai e se junta em cima do dock. Para em jogos, na economia de bateria e com o dock oculto."),
             Row(Action::ExplorerApps, "Botão direito do Explorer", "Põe qualquer programa, até os portáteis, nos apps do Vitral ou no dock."),
             ROW_MINI,
             Row(Action::Taskbar, "Esconder a barra do Windows", "Ctrl+Alt+Shift+F12 devolve a barra do Windows."),
@@ -304,6 +342,8 @@ const PAGES: [Page; 21] = [
         section: "Aparência",
         top: Top::Island,
         rows: &[
+            Row(Action::IslandShow, "Mostrar a ilha", "Escondida, ela não desenha nada; os avisos vão para cima do dock."),
+            Row(Action::DockNotices, "Avisos em cima do dock", "Só com a ilha escondida: volume, notificações e temporizadores num cartão acima do dock."),
             Row(Action::Size, "Tamanho", "Ajusta a escala da ilha em relação ao monitor."),
             Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
@@ -337,6 +377,7 @@ const PAGES: [Page; 21] = [
         top: Top::Glass,
         rows: &[
             ROW_QUALITY,
+            ROW_GLASS_ENGINE,
             ROW_GLASS_DOCK,
             ROW_GLASS_BAR,
             ROW_GLASS_ISLAND,
@@ -423,7 +464,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{E8F1}",
         section: "Produtividade",
         top: Top::None,
-        rows: &[ROW_TILE, ROW_ALT_TAB, ROW_WIN_MONITORS, ROW_DESK_MONITORS],
+        rows: &[ROW_OVERVIEW, ROW_TILE, ROW_ALT_TAB, ROW_WIN_MONITORS, ROW_DESK_MONITORS],
     },
     Page {
         name: "Automações",
@@ -491,7 +532,7 @@ const PAGES: [Page; 21] = [
         top: Top::None,
         rows: &[
             ROW_PHONE,
-            Row(Action::PhonePair, "QR Code para conectar", "Aponte a câmera do celular; tudo vai cifrado."),
+            ROW_PHONE_PAIR,
             Row(Action::PhoneKey, "Trocar a chave", "Desconecta os celulares pareados antes."),
         ],
     },
@@ -512,11 +553,11 @@ const PAGES: [Page; 21] = [
     // ---------- Sistema ----------
     Page {
         name: "Monitores",
-        sub: "O que acontece quando um monitor sai e volta.",
+        sub: "Um dock em cada tela e o que acontece quando um monitor sai e volta.",
         icon: "\u{E7F8}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_DESK_MONITORS, ROW_WIN_MONITORS, ROW_MINI],
+        rows: &[ROW_DOCK_ALL, ROW_DESK_MONITORS, ROW_WIN_MONITORS, ROW_MINI],
     },
     Page {
         name: "Atalhos",
@@ -524,7 +565,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{E765}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_SEARCH_KEY, ROW_ASSISTANT, ROW_ALT_TAB, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER, ROW_QUICKLOOK],
+        rows: &[ROW_SEARCH_KEY, ROW_ASSISTANT, ROW_ALT_TAB, ROW_OVERVIEW, ROW_TILE, ROW_GAME, ROW_BROWSER, ROW_CONVERTER, ROW_QUICKLOOK],
     },
     Page {
         name: "Desempenho",
@@ -532,7 +573,7 @@ const PAGES: [Page; 21] = [
         icon: "\u{EC4A}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_QUALITY, ROW_GLASS_DOCK, ROW_GLASS_BAR, ROW_GLASS_ISLAND, ROW_GLASS_PANELS, ROW_MOTION, ROW_BATTERY, ROW_RESTART],
+        rows: &[ROW_QUALITY, ROW_GLASS_ENGINE, ROW_GLASS_DOCK, ROW_GLASS_BAR, ROW_GLASS_ISLAND, ROW_GLASS_PANELS, ROW_MOTION, ROW_BATTERY, ROW_RESTART],
     },
     Page {
         name: "Privacidade",
@@ -567,9 +608,9 @@ fn impact(a: Action) -> u8 {
     use Action::*;
     match a {
         Wallpaper | WallpaperVideo | Browser => 3,
-        Dock | Bar | Quality | GlassDock | GlassBar | GlassIsland | GlassPanels | Google => 2,
+        Dock | Bar | Quality | GlassDock | GlassBar | GlassIsland | GlassPanels | Google | DockAll => 2,
         Magnify | Mini | Stats | Tray | IslandActivities | Lyrics | Notifications | AltTab | GameOverlay | AgentBoard | AiUsage | Phone | Widgets
-        | GlassWidgets | Flow | ClipImages | DeskRules | DeskVirtual | TextExpander | NetMonitor => 1,
+        | GlassWidgets | Flow | Genie | DockFall | ClipImages | DeskRules | DeskVirtual | TextExpander | NetMonitor => 1,
         _ => 0,
     }
 }
@@ -627,6 +668,11 @@ fn search_rows(query: &str) -> Vec<(usize, &'static Row)> {
 
 /// Palavras do dia a dia que levam ao nome usado nas configurações (já sem acentos).
 const SYNONYMS: &[(&str, &[&str])] = &[
+    ("genio", &["minimizar", "entram"]),
+    ("minimizar", &["entram", "minimiza"]),
+    ("expose", &["visao", "janelas"]),
+    ("zoom", &["ampliar"]),
+    ("exemplo", &["conheca"]),
     ("wifi", &["rede", "internet", "conexao"]),
     ("internet", &["rede", "wifi", "conexao"]),
     ("som", &["volume", "audio", "fone"]),
@@ -2132,7 +2178,7 @@ mod tests {
 
     #[test]
     fn every_action_is_on_some_page() {
-        for id in 0..=Action::UpdateCheck as usize {
+        for id in 0..=Action::DemoControl as usize {
             assert!(Action::from_id(id).is_some(), "a opção {id} não está em nenhuma página");
         }
     }
@@ -2176,6 +2222,8 @@ mod tests {
         let hits = search_rows("dock");
         assert!(hits.first().is_some_and(|(_, r)| crate::command::plain(r.1).contains("dock")));
         assert!(super::one_typo("celualr", "celular"));
+        assert!(search_rows("genio").iter().any(|(_, r)| r.0 == Action::Genie));
+        assert!(search_rows("neve").iter().any(|(_, r)| r.0 == Action::DockFall));
         assert!(!super::one_typo("clr", "celular"));
         assert!(super::one_typo("celuar", "celular"));
     }

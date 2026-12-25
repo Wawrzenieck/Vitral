@@ -398,6 +398,7 @@ fn vivid(r: f32, g: f32, b: f32) -> u32 {
 
 /// Lê tema, modo e destaque das configurações (chamar ao abrir e quando mudarem).
 pub fn refresh_look(settings: &Settings) {
+    crate::lightglass::refresh(settings);
     let tema = settings.get("tema");
     let preset = tema.and_then(|t| t.strip_prefix("pronto:")).and_then(|k| PRESETS.iter().find(|p| p.0 == k)).map(|p| CustomTheme::parse(p.1, p.2));
     let custom = preset.or_else(|| {

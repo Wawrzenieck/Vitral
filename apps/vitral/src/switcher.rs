@@ -357,7 +357,7 @@ impl Drop for Switcher {
 }
 
 /// Ícone da janela: o que ela mesma informa; apps da loja, pelo ID do app.
-fn window_icon(gpu: &Gpu, h: HWND, px: u32) -> Option<ID2D1Bitmap1> {
+pub fn window_icon(gpu: &Gpu, h: HWND, px: u32) -> Option<ID2D1Bitmap1> {
     let w = apps::describe(h);
     let store = w.exe.as_deref().is_some_and(|e| e.ends_with("applicationframehost.exe"));
     if !store {

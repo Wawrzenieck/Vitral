@@ -326,6 +326,7 @@ impl App {
             Cmd::Ruler => crate::ruler::toggle(),
             Cmd::WallLive => self.pick_wallpaper(),
             Cmd::Explorer => self.open_explorer(None),
+            Cmd::Overview => self.toggle_overview(),
             Cmd::Reading => {
                 if usable(prev) {
                     unsafe {

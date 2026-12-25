@@ -39,6 +39,12 @@ fn undoable(a: Action) -> bool {
             | ClipIgnored
             | TweakReset
             | WallpaperVideo
+            | DemoGenie
+            | DemoOverview
+            | DemoNotice
+            | DemoSnow
+            | DemoSearch
+            | DemoControl
     )
 }
 

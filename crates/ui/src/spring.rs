@@ -13,6 +13,11 @@ pub fn set_motion(speed: f32, damping: f32) {
     DAMPING.store(damping.clamp(0.3, 3.0).to_bits(), Relaxed);
 }
 
+/// Velocidade escolhida para as animações (para quem anima sem mola).
+pub fn speed() -> f32 {
+    f32::from_bits(SPEED.load(Relaxed))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub value: f32,

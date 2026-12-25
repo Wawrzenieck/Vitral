@@ -38,6 +38,10 @@ pub struct GlassWin {
     pub kind: crate::appearance::Surface,
     /// Fica por cima das outras janelas (painéis); as Configurações não.
     topmost: bool,
+    /// Fundo do Windows atrás do vidro (só com o "vidro leve" ligado).
+    light: crate::lightglass::Slot,
+    /// Sem tema nem vidro: só a cor dos parâmetros (fundo escurecido da visão das janelas).
+    pub plain: bool,
     /// Ganha o tom da capa enquanto a música toca (Central de controle).
     pub music_tint: bool,
 }
@@ -104,6 +108,8 @@ impl GlassWin {
                 region_many: None,
             kind: crate::appearance::Surface::Panels,
             topmost: true,
+            light: Default::default(),
+            plain: false,
             music_tint: false,
             })
         }
@@ -142,7 +148,31 @@ impl GlassWin {
         }
         let secs = 0.15;
         self.surface.animate_out(ox, oy, 0.94, secs).ok()?;
+        self.light.fade_out(secs * 0.8);
         Some(std::time::Duration::from_secs_f32(secs + 0.02))
+    }
+
+    /// Só esmaece ao aparecer (sem crescer). Chame antes de `show`.
+    pub fn fade_in(&self, secs: f32) {
+        if !crate::appearance::reduced_motion() {
+            let _ = self.surface.animate_in(0.5, 0.5, 1.0, 0.0, secs / 0.7);
+        }
+    }
+
+    /// Parâmetros do vidro deste quadro, já com o tema, a música e o vidro leve.
+    fn look(&mut self, shapes: &[ShapeRect], live: bool) -> GlassParams {
+        if self.plain {
+            return self.params;
+        }
+        let mut params = crate::appearance::rendered(self.params);
+        if self.music_tint {
+            crate::musictint::apply(&mut params);
+        }
+        let want = !live && crate::lightglass::on() && crate::appearance::live_glass(self.kind);
+        if self.light.update(self.hwnd, want, shapes, params.corner_radius * self.scale, 0.2) {
+            crate::lightglass::tint(&mut params);
+        }
+        params
     }
 
     pub fn size_px(&self) -> (f32, f32) {
@@ -238,10 +268,7 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        let mut params = crate::appearance::rendered(self.params);
-        if self.music_tint {
-            crate::musictint::apply(&mut params);
-        }
+        let params = self.look(shapes, live);
         self.glass.composite_many(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shapes, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {
@@ -318,10 +345,7 @@ impl GlassWin {
             }
         }
         let (w, h) = (self.surface.width, self.surface.height);
-        let mut params = crate::appearance::rendered(self.params);
-        if self.music_tint {
-            crate::musictint::apply(&mut params);
-        }
+        let params = self.look(&[shape], live);
         self.glass.composite(gpu, self.surface.rtv(), w, h, (self.rect.left, self.rect.top), shape, cursor, &params, live, self.scale);
         let d2d = &gpu.d2d;
         unsafe {

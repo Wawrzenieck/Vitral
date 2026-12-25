@@ -1217,8 +1217,13 @@ fn in_front(h: HWND) -> bool {
     }
 }
 
-pub fn minimize(h: HWND) {
+/// Um "trazer para a frente" que ainda estava insistindo desiste.
+pub fn cancel_activation() {
     ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn minimize(h: HWND) {
+    cancel_activation();
     unsafe {
         let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
