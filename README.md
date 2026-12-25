@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> Vitral is a test version (0.0.1), still being tried and polished before launch.
+> **Current version: 0.0.1.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 

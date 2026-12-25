@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> O Vitral é uma versão de teste (0.0.1), ainda em ajustes antes do lançamento.
+> **Versão atual: 0.0.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
