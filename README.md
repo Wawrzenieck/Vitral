@@ -9,8 +9,8 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 
 **English** · [Português](README.pt-BR.md)
 
-[**Download**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.0.1) ·
-[**Watch the video**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-en.mp4) ·
+[**Download**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) ·
+[**Watch the video**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-en.mp4) ·
 [**Full guide**](docs/GUIDE.md)
 
 <img src="docs/imagens/en/capa.jpg" width="880" alt="Vitral, for Windows 10 and 11">
@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> **Current version: 0.0.1.** Vitral is constantly updated, with new features and improvements.
+> **Current version: 0.9.0.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 
@@ -83,7 +83,7 @@ Chinese. Vitral starts in the language of your Windows.
 
 ## Install
 
-1. Download `Instalar-Vitral.exe` from the [release page](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.0.1) and open it.
+1. Download `Instalar-Vitral.exe` from the [release page](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) and open it.
 2. Windows may show "Windows protected your PC", because the program is not digitally signed yet. Choose **More info**, then **Run anyway**.
 
 It installs for your user only and does not need administrator rights. To remove it: Windows Settings › Apps › Vitral.
@@ -150,8 +150,8 @@ cargo test --release
 
 | | English | Portuguese |
 |---|---|---|
-| Landscape | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-en.mp4) | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-pt.mp4) |
-| Vertical | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-vertical-en.mp4) | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-vertical-pt.mp4) |
+| Landscape | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-en.mp4) | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-pt.mp4) |
+| Vertical | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-vertical-en.mp4) | [Watch](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-vertical-pt.mp4) |
 
 ## License
 

@@ -9,8 +9,8 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 
 [English](README.md) · **Português**
 
-[**Baixar**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.0.1) ·
-[**Ver o vídeo**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-pt.mp4) ·
+[**Baixar**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) ·
+[**Ver o vídeo**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-pt.mp4) ·
 [**Guia completo**](docs/GUIA.pt-BR.md)
 
 <img src="docs/imagens/pt/capa.jpg" width="880" alt="Vitral, para Windows 10 e 11">
@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.0.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.9.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -83,7 +83,7 @@ O Vitral abre no idioma do seu Windows.
 
 ## Instalar
 
-1. Baixe `Instalar-Vitral.exe` na [página da versão](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.0.1) e abra.
+1. Baixe `Instalar-Vitral.exe` na [página da versão](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) e abra.
 2. O Windows pode mostrar "O Windows protegeu o computador", porque o programa ainda não tem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 
 Ele instala só para o seu usuário e não pede administrador. Para remover: Configurações do Windows › Aplicativos › Vitral.
@@ -150,8 +150,8 @@ cargo test --release
 
 | | Português | Inglês |
 |---|---|---|
-| Horizontal | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-pt.mp4) | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-en.mp4) |
-| Vertical | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-vertical-pt.mp4) | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.0.1/Vitral-video-vertical-en.mp4) |
+| Horizontal | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-pt.mp4) | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-en.mp4) |
+| Vertical | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-vertical-pt.mp4) | [Assistir](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-vertical-en.mp4) |
 
 ## Licença
 

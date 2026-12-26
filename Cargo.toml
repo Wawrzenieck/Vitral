@@ -5,7 +5,7 @@ members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/
 default-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", "crates/media", "crates/system", "crates/lyrics", "crates/productivity", "crates/shell", "crates/desktop", "crates/convert", "apps/glass-lab", "apps/vitral", "apps/vitral-guard"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.9.0"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 publish = false
