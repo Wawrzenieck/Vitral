@@ -3,7 +3,7 @@ PackageVersion: 0.10.0
 PackageLocale: pt-BR
 Publisher: Thiago Oliveira
 PackageName: Vitral
-License: Proprietária
+License: GPL-3.0-only
 ShortDescription: Dock, barra superior e ilha dinâmica com Vidro Líquido, gastando pouca memória.
 Description: |-
   O Vitral junta um dock, uma barra superior com bandeja e uma ilha dinâmica para o Windows 10 e 11,

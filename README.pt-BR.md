@@ -155,4 +155,7 @@ cargo test --release
 
 ## Licença
 
-Ainda não foi escolhida uma licença, então todos os direitos estão reservados.
+Copyright © 2026 Thiago Oliveira.
+
+O Vitral é um programa livre, sob a [Licença Pública Geral GNU (GPL), versão 3](LICENSE). Você pode usar, estudar, mudar e compartilhar.
+Se distribuir uma versão sua, o código dela precisa estar disponível com a mesma licença. O Vitral não tem garantia.

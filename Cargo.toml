@@ -7,7 +7,7 @@ default-members = ["crates/core", "crates/render", "crates/glass", "crates/ui", 
 [workspace.package]
 version = "0.10.0"
 edition = "2024"
-license = "LicenseRef-Proprietary"
+license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
