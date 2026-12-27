@@ -57,6 +57,10 @@ enum Hit {
     Panel,
     /// Engrenagem: Configurações do Vitral.
     Settings,
+    /// Energia: desligar, reiniciar, suspender e bloquear.
+    PowerMenu,
+    /// Nome do programa em uso (só para arrastar e esconder).
+    App,
     Lang,
     Desk(usize),
     Tray(usize),
@@ -73,6 +77,197 @@ enum Hit {
     Control,
     More,
 }
+
+/// Como a barra divide a tela com as janelas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarMode {
+    /// As janelas maximizadas param embaixo dela.
+    Reserve,
+    /// Fica por cima das janelas.
+    Over,
+    /// Some sozinha; encostar o mouse no topo mostra.
+    Hide,
+}
+
+impl BarMode {
+    pub const ALL: [BarMode; 3] = [BarMode::Reserve, BarMode::Over, BarMode::Hide];
+    pub const KEY: &'static str = "barra_modo";
+
+    pub fn from_setting(v: Option<&str>) -> Self {
+        Self::ALL.into_iter().find(|m| Some(m.key()) == v).unwrap_or(BarMode::Reserve)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            BarMode::Reserve => "reservar",
+            BarMode::Over => "sobrepor",
+            BarMode::Hide => "ocultar",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BarMode::Reserve => "Reservar espaço",
+            BarMode::Over => "Por cima das janelas",
+            BarMode::Hide => "Ocultar sozinha",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
+/// Um item da barra que dá para esconder (e, quase todos, arrastar para outro lugar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Desktop,
+    Settings,
+    Panel,
+    Trash,
+    Search,
+    Assistant,
+    Power,
+    App,
+    Desks,
+    Focus,
+    Net,
+    Control,
+    Volume,
+    Battery,
+    Lang,
+}
+
+/// Ordem de fábrica, da esquerda para a direita.
+const LEFT_ITEMS: [Item; 9] = [Item::Desktop, Item::Settings, Item::Panel, Item::Trash, Item::Search, Item::Assistant, Item::Power, Item::App, Item::Desks];
+const RIGHT_ITEMS: [Item; 5] = [Item::Net, Item::Control, Item::Volume, Item::Battery, Item::Lang];
+
+impl Item {
+    /// Os que têm uma chave própria de mostrar/esconder (o assistente tem a opção dele).
+    pub const TOGGLES: [Item; 14] = [
+        Item::Desktop, Item::Settings, Item::Panel, Item::Trash, Item::Search, Item::Power, Item::App, Item::Desks, Item::Focus, Item::Net, Item::Control, Item::Volume, Item::Battery, Item::Lang,
+    ];
+    pub const HIDDEN: &'static str = "barra_ocultos";
+    pub const ORDER: &'static str = "barra_ordem";
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Item::Desktop => "area",
+            Item::Settings => "config",
+            Item::Panel => "painel",
+            Item::Trash => "lixeira",
+            Item::Search => "busca",
+            Item::Assistant => "assistente",
+            Item::Power => "energia",
+            Item::App => "app",
+            Item::Desks => "areas",
+            Item::Focus => "foco",
+            Item::Net => "rede",
+            Item::Control => "central",
+            Item::Volume => "som",
+            Item::Battery => "bateria",
+            Item::Lang => "teclado",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Item::Desktop => "Área de trabalho",
+            Item::Settings => "Configurações do Vitral",
+            Item::Panel => "Painel de Controle do Windows",
+            Item::Trash => "Lixeira",
+            Item::Search => "Busca rápida",
+            Item::Assistant => "Assistente",
+            Item::Power => "Botão de energia",
+            Item::App => "Nome do programa em uso",
+            Item::Desks => "Números das áreas de trabalho",
+            Item::Focus => "Foco e produtividade",
+            Item::Net => "Rede",
+            Item::Control => "Central de controle",
+            Item::Volume => "Volume",
+            Item::Battery => "Bateria",
+            Item::Lang => "Idioma do teclado",
+        }
+    }
+
+    /// Os itens escondidos pela pessoa.
+    pub fn hidden(settings: &Settings) -> Vec<Item> {
+        let v = list_setting(settings, Item::HIDDEN);
+        Item::TOGGLES.into_iter().filter(|i| v.iter().any(|k| k == i.key())).collect()
+    }
+
+    /// Mostra ou esconde um item (grava depois quem chamou).
+    pub fn toggle(self, settings: &mut Settings) {
+        let mut v = Item::hidden(settings);
+        match v.iter().position(|i| *i == self) {
+            Some(i) => drop(v.remove(i)),
+            None => v.push(self),
+        }
+        settings.set(Item::HIDDEN, &v.iter().map(|i| i.key()).collect::<Vec<_>>().join(","));
+    }
+
+    /// Um lado da barra na ordem escolhida; o que não estiver na lista (item novo) vai para o fim.
+    fn ordered(saved: &[String], side: &[Item]) -> Vec<Item> {
+        let mut out: Vec<Item> = Vec::new();
+        for i in saved.iter().filter_map(|k| side.iter().copied().find(|i| i.key() == k)).chain(side.iter().copied()) {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out
+    }
+}
+
+/// Põe `item` antes de `before` (ou depois do último visível, se não houver).
+fn move_item(list: &mut Vec<Item>, item: Item, before: Option<Item>, last: Option<Item>) {
+    let Some(from) = list.iter().position(|i| *i == item) else { return };
+    list.remove(from);
+    let at = match before {
+        Some(b) => list.iter().position(|i| *i == b),
+        None => last.and_then(|l| list.iter().position(|i| *i == l)).map(|i| i + 1),
+    };
+    list.insert(at.unwrap_or(from).min(list.len()), item);
+}
+
+impl Hit {
+    fn has_tip(self) -> bool {
+        matches!(self, Hit::Tray(_) | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::Control | Hit::PowerMenu | Hit::Start | Hit::Assistant)
+    }
+
+    fn item(self) -> Option<Item> {
+        Some(match self {
+            Hit::Desktop => Item::Desktop,
+            Hit::Settings => Item::Settings,
+            Hit::Panel => Item::Panel,
+            Hit::Trash => Item::Trash,
+            Hit::Start => Item::Search,
+            Hit::Assistant => Item::Assistant,
+            Hit::PowerMenu => Item::Power,
+            Hit::App => Item::App,
+            Hit::Desk(_) => Item::Desks,
+            Hit::Focus => Item::Focus,
+            Hit::Net => Item::Net,
+            Hit::Control => Item::Control,
+            Hit::Volume => Item::Volume,
+            Hit::Battery => Item::Battery,
+            Hit::Lang => Item::Lang,
+            _ => return None,
+        })
+    }
+}
+
+/// Item sendo arrastado pela barra.
+#[derive(Clone, Copy)]
+struct Drag {
+    item: Item,
+    hit: Hit,
+    from: f32,
+    moved: bool,
+}
+
+/// Quanto a barra espera, sem o mouse, antes de sumir; e quanto o mouse espera no topo.
+const HIDE_AFTER: Duration = Duration::from_millis(800);
+const EDGE_DWELL: Duration = Duration::from_millis(140);
 
 /// O que a barra pediu para a ilha fazer.
 pub enum Request {
@@ -103,6 +298,8 @@ pub enum Request {
     Preferences,
     /// Abrir (ou trazer para a frente) o assistente.
     Assistant,
+    /// O microfone foi mudo/ligado pelo painel.
+    MicMuted(bool),
     TrayOverflow(HWND, u32, Option<windows_core::GUID>, tray::Button, POINT),
 }
 
@@ -134,6 +331,13 @@ struct PanelData {
     open_bt_settings: bool,
     /// Brilho do monitor externo (DDC/CI), se ele aceitar.
     ext_brightness: Option<u32>,
+    /// Redes por perto e aparelhos pareados (lidos só ao abrir a lista).
+    wifi: Option<vitral_system::wlan::Listing>,
+    devices: Option<Vec<vitral_system::btdevices::BtDevice>>,
+    /// Rede ou aparelho conectando agora.
+    busy: Option<String>,
+    /// Resultado da última conexão, se algo deu errado.
+    note: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -210,7 +414,29 @@ pub(crate) enum PHit {
     AiUnhide,
     /// Abre as Configurações do Windows (central de controle).
     WinSettings,
+    /// Volume e mudo do microfone.
+    MicVol,
+    MicMute,
+    /// Listas dentro do painel: aparelhos Bluetooth, voltar e procurar de novo.
+    Devices,
+    ListBack,
+    ListRefresh,
+    /// Uma rede da lista, e conectar/desconectar a escolhida.
+    NetRow(u8),
+    NetGo,
+    /// Conectar/desconectar um aparelho da lista.
+    DeviceGo(u8),
+    /// Lista de redes do próprio Windows.
+    WinNetworks,
+    /// Permissão de Localização do Windows (Wi-Fi no Windows 11).
+    Location,
 }
+
+/// Abas do painel de rede e da central: a lista de redes e a de aparelhos.
+const TAB_NETWORKS: u8 = 1;
+const TAB_DEVICES: u8 = 2;
+/// Linhas visíveis nessas listas (a rodinha mostra o resto).
+const LIST_ROWS: usize = 7;
 
 struct Panel {
     /// Item escolhido pelo teclado (setas/Tab andam, Enter/Espaço apertam).
@@ -244,11 +470,15 @@ struct Panel {
     audio: AudioView,
     /// Limites das IAs na ordem mostrada (para Fixar/Ocultar).
     ai_keys: Vec<String>,
+    /// Rede escolhida na lista (o nome em bytes).
+    pick: Option<Vec<u8>>,
 }
 
 /// O que o painel de controle mostra do som: saídas e programas.
 #[derive(Default)]
 struct AudioView {
+    /// Volume e mudo do microfone padrão.
+    mic: Option<(f32, bool)>,
     outputs: Vec<vitral_system::audio::Output>,
     inputs: Vec<vitral_system::audio::Output>,
     apps: Vec<(vitral_system::audio::AppVolume, String)>,
@@ -258,6 +488,8 @@ struct AudioView {
     loaded: Option<Instant>,
 }
 
+/// Altura do cartão do microfone.
+const MIC_H: f32 = 44.0;
 /// Máximo de programas mostrados no volume por app.
 const MAX_APPS: usize = 6;
 
@@ -279,7 +511,7 @@ impl AudioView {
                 (a, name)
             })
             .collect();
-        Self { outputs, inputs: vitral_system::audio::inputs(), apps, profiles: crate::audioprof::load(), before: None, loaded: Some(Instant::now()) }
+        Self { mic: vitral_system::mic::level(), outputs, inputs: vitral_system::audio::inputs(), apps, profiles: crate::audioprof::load(), before: None, loaded: Some(Instant::now()) }
     }
 
     /// Guarda como o som está, uma vez, antes de mexer.
@@ -295,7 +527,8 @@ impl AudioView {
         let a = if self.apps.is_empty() { 0.0 } else { 18.0 + 30.0 * self.apps.len() as f32 + 4.0 };
         let i = if self.inputs.is_empty() { 0.0 } else { 18.0 + 28.0 * self.inputs.len() as f32 + 6.0 };
         // Perfis (18 + 30 + 8); os atalhos (40) cabem na sobra que o painel já tinha.
-        o + a + i + 56.0 + 4.0
+        let m = if self.mic.is_some() { MIC_H + 10.0 } else { 0.0 };
+        o + a + i + m + 56.0 + 4.0
     }
 }
 
@@ -319,6 +552,22 @@ pub struct TopBar {
     pub hmon: HMONITOR,
     win: GlassWin,
     pub scale: f32,
+    mode: BarMode,
+    /// Escondida (modo "ocultar sozinha"), esperando o mouse no topo.
+    tucked: bool,
+    /// Fim da animação de sumir: aí a janela vira só a primeira linha da tela.
+    tuck_done: Option<Instant>,
+    idle_since: Option<Instant>,
+    edge_since: Option<Instant>,
+    /// Itens escondidos e a ordem de cada lado.
+    hidden: Vec<Item>,
+    left: Vec<Item>,
+    right: Vec<Item>,
+    drag: Option<Drag>,
+    /// A dica deste item já foi pedida (um item sem texto não fica redesenhando a barra).
+    tip_tried: bool,
+    /// Versão nova publicada (a engrenagem ganha um pontinho e o menu, um atalho).
+    pub new_version: Option<String>,
     appbar: bool,
     in_appbar: bool,
     last_reserve_fix: Option<Instant>,
@@ -449,6 +698,8 @@ impl TopBar {
             self.win.params.corner_radius = if floating { PILL_RADIUS } else { 0.0 };
             self.pills.clear();
         }
+        self.set_mode(BarMode::from_setting(settings.get(BarMode::KEY)));
+        self.read_items(settings);
         self.stats_on = settings.get_bool("barra_cpu_memoria", false);
         self.assistant_on = crate::assistant::Mode::from_setting(settings.get(crate::assistant::KEY)) != crate::assistant::Mode::Off;
         let ai = settings.get_bool("uso_ias", true);
@@ -461,6 +712,100 @@ impl TopBar {
         }
         self.mark_bg_dirty();
         self.dirty = true;
+    }
+
+    /// O microfone foi mudo/ligado por fora do painel (tecla ou ilha).
+    pub fn mic_changed(&mut self, muted: bool) {
+        if let Some(p) = &mut self.panel
+            && let Some(m) = &mut p.audio.mic
+        {
+            m.1 = muted;
+            p.dirty = true;
+        }
+    }
+
+    fn read_items(&mut self, settings: &Settings) {
+        let order = list_setting(settings, Item::ORDER);
+        self.hidden = Item::hidden(settings);
+        self.left = Item::ordered(&order, &LEFT_ITEMS);
+        self.right = Item::ordered(&order, &RIGHT_ITEMS);
+        self.dirty = true;
+    }
+
+    fn save_order(&self, settings: &mut Settings) {
+        let v: Vec<String> = self.left.iter().chain(&self.right).map(|i| i.key().to_string()).collect();
+        save_list(settings, Item::ORDER, &v);
+    }
+
+    fn set_mode(&mut self, mode: BarMode) {
+        if self.mode == mode {
+            return;
+        }
+        log::info!("barra superior: {}", mode.key());
+        self.mode = mode;
+        self.untuck();
+        // Escondendo sozinha, a barra inteira segura o mouse (senão sumiria entre os grupos).
+        self.win.set_whole(mode == BarMode::Hide);
+        self.reserve_fails = 0;
+        self.last_reserve_fix = None;
+        self.update_appbar();
+    }
+
+    /// Some (o compositor anima) e fica só com a primeira linha da tela, à espera do mouse.
+    fn tuck(&mut self, now: Instant) {
+        self.tucked = true;
+        self.tip = None;
+        self.idle_since = None;
+        self.edge_since = None;
+        self.hover_since = None;
+        self.tuck_done = Some(now + self.win.vanish());
+    }
+
+    fn untuck(&mut self) {
+        self.idle_since = None;
+        self.edge_since = None;
+        self.tuck_done = None;
+        if std::mem::take(&mut self.tucked) {
+            self.win.reappear();
+            self.dirty = true;
+        }
+    }
+
+    /// Demonstração: some agora e, 3 s depois, age como se o mouse encostasse no topo.
+    pub fn demo_edge(&mut self) {
+        self.set_mode(BarMode::Hide);
+        self.tuck(Instant::now());
+        self.edge_since = Some(Instant::now() + Duration::from_secs(3));
+    }
+
+    /// Esconder sozinha: decide se some ou volta. Devolve quando conferir de novo e se a barra
+    /// está à vista.
+    fn auto_hide(&mut self, now: Instant) -> (Option<Instant>, bool) {
+        if self.mode != BarMode::Hide {
+            return (None, true);
+        }
+        if self.tucked {
+            if self.panel.is_some() || self.edge_since.is_some_and(|t| now >= t + EDGE_DWELL) {
+                self.untuck();
+                return (None, true);
+            }
+            if self.tuck_done.is_some_and(|t| now >= t) {
+                self.tuck_done = None;
+                self.win.keep_strip(1);
+            }
+            let wake = [self.tuck_done, self.edge_since.map(|t| t + EDGE_DWELL)].into_iter().flatten().min();
+            return (wake, false);
+        }
+        if self.mouse.is_some() || self.panel.is_some() || self.drag.is_some() {
+            self.idle_since = None;
+            return (None, true);
+        }
+        let hide_at = *self.idle_since.get_or_insert(now) + HIDE_AFTER;
+        if now >= hide_at {
+            self.tuck(now);
+            return (self.tuck_done, false);
+        }
+        (Some(hide_at), true)
     }
 
     pub fn create(gpu: &Gpu, hmon: HMONITOR, settings: &Settings, prints: bool, notify: HWND) -> windows_core::Result<Self> {
@@ -481,6 +826,17 @@ impl TopBar {
             hmon,
             win,
             scale,
+            mode: BarMode::from_setting(settings.get(BarMode::KEY)),
+            tucked: false,
+            tuck_done: None,
+            idle_since: None,
+            edge_since: None,
+            hidden: Vec::new(),
+            left: Vec::new(),
+            right: Vec::new(),
+            drag: None,
+            tip_tried: false,
+            new_version: None,
             appbar: false,
             in_appbar: false,
             last_reserve_fix: None,
@@ -549,6 +905,8 @@ impl TopBar {
             dwrite: gpu.dwrite.clone(),
             pomo_shown: None,
         };
+        b.read_items(settings);
+        b.win.set_whole(b.mode == BarMode::Hide);
         b.update_appbar();
         b.win.show(false);
         b.on_foreground();
@@ -583,7 +941,8 @@ impl TopBar {
     fn update_appbar_now(&mut self) {
         // Em tela cheia a barra só se esconde e continua com o espaço reservado (como a
         // barra do Windows): soltar e pedir de novo deixava, às vezes, o topo sem reserva.
-        let want = true;
+        // Nos outros dois modos ela não reserva nada.
+        let want = self.mode == BarMode::Reserve;
         {
             let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
             if want && !self.appbar {
@@ -612,7 +971,7 @@ impl TopBar {
     /// (senão as janelas maximizadas ficam por baixo da barra). Devolve `true` quando pedir de
     /// novo já falhou 3 vezes: aí só uma barra nova (outra janela) resolve.
     pub fn check_reserved(&mut self) -> bool {
-        if self.fullscreen || self.in_appbar {
+        if self.fullscreen || self.in_appbar || self.mode != BarMode::Reserve {
             return false;
         }
         let wait = if self.reserve_fails > 3 { 60 } else { 10 };
@@ -663,13 +1022,16 @@ impl TopBar {
         self.scale = scale;
         let h = (BAR_H * scale).round() as i32;
         let _ = self.win.move_to(gpu, RECT { left: m.left, top: m.top, right: m.right, bottom: m.top + h });
+        if self.tucked && self.tuck_done.is_none() {
+            self.win.keep_strip(1);
+        }
         self.update_appbar();
         self.dirty = true;
     }
 
     /// Retângulos de tela que a captura precisa vigiar (barra e painel).
     pub fn regions(&self, out: &mut Vec<RECT>) {
-        if !self.fullscreen {
+        if !self.fullscreen && !self.tucked {
             out.push(self.win.rect);
         }
         if let Some(p) = &self.panel {
@@ -967,6 +1329,10 @@ impl TopBar {
         if self.fullscreen {
             return None;
         }
+        let (hide_wake, visible) = self.auto_hide(now);
+        if !visible {
+            return hide_wake;
+        }
         let t = now_local();
         if t.wMinute != self.minute {
             self.dirty = true;
@@ -986,7 +1352,8 @@ impl TopBar {
             }
         }
         if let Some((h, since)) = self.hover_since {
-            if matches!(h, Hit::Tray(_)) && self.tip.is_none() && now.duration_since(since) >= TIP_DELAY {
+            if h.has_tip() && !self.tip_tried && now.duration_since(since) >= TIP_DELAY {
+                self.tip_tried = true;
                 self.dirty = true;
             }
         }
@@ -1012,8 +1379,11 @@ impl TopBar {
         // Próximo minuto.
         let secs = 60 - t.wSecond as u64;
         let mut wake = now + Duration::from_millis(secs * 1000 - t.wMilliseconds as u64 + 5);
-        if let Some((Hit::Tray(_), since)) = self.hover_since {
-            if self.tip.is_none() {
+        if let Some(t) = hide_wake {
+            wake = wake.min(t);
+        }
+        if let Some((h, since)) = self.hover_since {
+            if h.has_tip() && !self.tip_tried {
                 wake = wake.min(since + TIP_DELAY);
             }
         }
@@ -1062,6 +1432,10 @@ impl TopBar {
         if std::mem::take(&mut self.reopen_cal) {
             let _ = self.open_panel(gpu, PanelKind::Calendar, self.cal_anchor);
         }
+        if self.tucked {
+            // Escondida: nada a desenhar até o mouse voltar.
+            return Ok(());
+        }
         let now = Instant::now();
         if self.ai_on {
             self.ensure_ai_icons(gpu);
@@ -1084,7 +1458,8 @@ impl TopBar {
         };
         let cursor = self.mouse.map(|(x, y)| (x * s, y * s));
         let hover = self.mouse.and_then(|(x, y)| self.hits.iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| *h));
-        let pressed = self.pressed.filter(|p| hover == Some(*p));
+        let dragging = self.drag.filter(|d| d.moved).map(|d| d.hit);
+        let pressed = dragging.or(self.pressed.filter(|p| hover == Some(*p)));
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         let dw = self.dwrite.clone();
         // Largura real de um texto (DIP), para os grupos não sobrarem vazios.
@@ -1101,7 +1476,13 @@ impl TopBar {
         };
         let width = w / s;
         let (left_edge, right_edge) = bar_edges(width);
-        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - 148.0).max(0.0));
+        let shown = |i: &Item| !self.hidden.contains(i) && (*i != Item::Assistant || self.assistant_on);
+        let left: Vec<Item> = self.left.iter().copied().filter(shown).collect();
+        let right_side: Vec<Item> = self.right.iter().copied().filter(shown).collect();
+        let focus_on = shown(&Item::Focus);
+        let has_update = self.new_version.is_some();
+        let icons_w = 32.0 * left.iter().filter(|i| !matches!(i, Item::App | Item::Desks)).count() as f32;
+        let name_w = (measure(&self.win.fonts.title, &self.app_name) + 8.0).min(220.0).min((left_edge - icons_w - 20.0).max(0.0));
         let clock = if width >= 1050.0 {
             format!("{}  {:02}:{:02}", vitral_core::i18n::short_date(t.wDayOfWeek as usize, t.wDay as u32, t.wMonth as u32), t.wHour, t.wMinute)
         } else {
@@ -1203,7 +1584,6 @@ impl TopBar {
         };
         let (trash_anim, net_anim, bat_anim, vol_anim) = (anim_p(ANIM_TRASH), anim_p(ANIM_NET), anim_p(ANIM_BATTERY), anim_p(ANIM_VOL));
         let trash_full = crate::shellitems::trash_full(self.hwnd);
-        let assistant_on = self.assistant_on;
         let volume = self.volume;
         let stats = self.stats_on.then_some((self.cpu_pct, self.mem_pct, self.net_speed.clone()));
         let weather = if self.weather_on {
@@ -1245,7 +1625,9 @@ impl TopBar {
             if stats_txt.is_some() {
                 info.push(Info::Stats);
             }
-            info.push(Info::Focus);
+            if focus_on {
+                info.push(Info::Focus);
+            }
             if dev_n > 0 {
                 info.push(Info::Dev);
             }
@@ -1257,7 +1639,9 @@ impl TopBar {
             if dev_n > 0 {
                 info.push(Info::Dev);
             }
-            info.push(Info::Focus);
+            if focus_on {
+                info.push(Info::Focus);
+            }
         }
         let info_w = |it: &Info| -> f32 {
             match it {
@@ -1379,114 +1763,149 @@ impl TopBar {
             };
             // --- esquerda ---
             let mut x = 8.0;
-            // Lupa: o menu Iniciar do Vitral (busca, apps mais usados e energia).
-            // Botão direito: menu do sistema.
-            // Casinha (primeiro): vai direto para a área de trabalho (clique de novo para voltar às janelas).
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Desktop);
-            pop(c, r, Hit::Desktop, 0.0, &|| icon(c, &c.fonts.icon, "\u{E80F}", rect(x, 0.0, 30.0, bh), 0.92));
-            hits.push((Hit::Desktop, r));
-            x += 32.0;
-            // Engrenagem: as Configurações do Vitral.
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Settings);
-            // A engrenagem gira um pouquinho com o mouse em cima.
-            {
-                let hv = crate::hoverfx::peek(&r);
-                let pr = crate::hoverfx::level(&rect(r.left, r.top + 4000.0, r.right - r.left, r.bottom - r.top), pressed == Some(Hit::Settings));
-                let k = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 + 0.06 * hv - 0.12 * pr };
-                let rot = if crate::appearance::reduced_motion() { 0.0 } else { 60.0 * hv };
-                draw::with_spin(c, sr(c, r), k, rot, || icon(c, &c.fonts.icon, "\u{E713}", rect(x, 0.0, 30.0, bh), 0.92));
-            }
-            hits.push((Hit::Settings, r));
-            x += 32.0;
-            // Painel de Controle.
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Panel);
-            pop(c, r, Hit::Panel, 0.0, &|| icon(c, &c.fonts.icon, "\u{E9E9}", rect(x, 0.0, 30.0, bh), 0.92));
-            hits.push((Hit::Panel, r));
-            x += 32.0;
-            // Lixeira: com um pontinho quando tem algo dentro.
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Trash);
-            // Recebeu algo: um papelzinho cai dentro e a lixeira dá um pulinho.
-            // Esvaziou: ela chacoalha.
-            let (mut dx, mut dy) = (0.0f32, 0.0f32);
-            match trash_anim {
-                Some((p, TRASH_IN)) => {
-                    if p < 0.55 {
-                        let q = ease_out(p / 0.55);
-                        c.color(0.36, 0.72, 1.0, 1.0 - q * 0.6);
-                        c.fill_round(sr(c, rect(x + 12.0, 1.0 + q * (cy - 5.0), 6.0, 6.0)), c.s(1.5));
-                    } else {
-                        let q = (p - 0.55) / 0.45;
-                        dy = -(q * std::f32::consts::PI).sin() * 2.5;
+            for item in &left {
+                match item {
+                    // Casinha: vai direto para a área de trabalho (clique de novo para voltar às janelas).
+                    Item::Desktop => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Desktop);
+                        pop(c, r, Hit::Desktop, 0.0, &|| icon(c, &c.fonts.icon, "\u{E80F}", rect(x, 0.0, 30.0, bh), 0.92));
+                        hits.push((Hit::Desktop, r));
+                        x += 32.0;
                     }
+                    // Engrenagem: as Configurações do Vitral.
+                    Item::Settings => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Settings);
+                        // A engrenagem gira um pouquinho com o mouse em cima.
+                        {
+                            let hv = crate::hoverfx::peek(&r);
+                            let pr = crate::hoverfx::level(&rect(r.left, r.top + 4000.0, r.right - r.left, r.bottom - r.top), pressed == Some(Hit::Settings));
+                            let k = if crate::appearance::reduced_motion() { 1.0 } else { 1.0 + 0.06 * hv - 0.12 * pr };
+                            let rot = if crate::appearance::reduced_motion() { 0.0 } else { 60.0 * hv };
+                            draw::with_spin(c, sr(c, r), k, rot, || icon(c, &c.fonts.icon, "\u{E713}", rect(x, 0.0, 30.0, bh), 0.92));
+                        }
+                        if has_update {
+                            // Há uma versão nova publicada.
+                            c.color(0.36, 0.72, 1.0, 1.0);
+                            c.fill_round(sr(c, rect(x + 20.0, bh * 0.5 - 9.0, 6.0, 6.0)), c.s(3.0));
+                        }
+                        hits.push((Hit::Settings, r));
+                        x += 32.0;
+                    }
+                    // Chave inglesa: o Painel de Controle do Windows.
+                    Item::Panel => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Panel);
+                        pop(c, r, Hit::Panel, 0.0, &|| icon(c, &c.fonts.icon, "\u{E90F}", rect(x, 0.0, 30.0, bh), 0.92));
+                        hits.push((Hit::Panel, r));
+                        x += 32.0;
+                    }
+                    // Lixeira: com um pontinho quando tem algo dentro.
+                    Item::Trash => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Trash);
+                        // Recebeu algo: um papelzinho cai dentro e a lixeira dá um pulinho.
+                        // Esvaziou: ela chacoalha.
+                        let (mut dx, mut dy) = (0.0f32, 0.0f32);
+                        match trash_anim {
+                            Some((p, TRASH_IN)) => {
+                                if p < 0.55 {
+                                    let q = ease_out(p / 0.55);
+                                    c.color(0.36, 0.72, 1.0, 1.0 - q * 0.6);
+                                    c.fill_round(sr(c, rect(x + 12.0, 1.0 + q * (cy - 5.0), 6.0, 6.0)), c.s(1.5));
+                                } else {
+                                    let q = (p - 0.55) / 0.45;
+                                    dy = -(q * std::f32::consts::PI).sin() * 2.5;
+                                }
+                            }
+                            Some((p, _)) => dx = (p * std::f32::consts::PI * 6.0).sin() * 2.5 * (1.0 - p),
+                            None => {}
+                        }
+                        pop(c, r, Hit::Trash, 0.0, &|| icon(c, &c.fonts.icon, "\u{E74D}", rect(x + dx, dy, 30.0, bh), 0.92));
+                        if trash_full {
+                            c.color(0.36, 0.72, 1.0, 1.0);
+                            c.fill_round(sr(c, rect(x + 19.0 + dx, bh * 0.5 - 8.0 + dy, 5.0, 5.0)), c.s(2.5));
+                        }
+                        hits.push((Hit::Trash, r));
+                        x += 32.0;
+                    }
+                    // Lupa: o menu Iniciar do Vitral (busca, apps e energia). Botão direito: menu do sistema.
+                    Item::Search => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Start);
+                        pop(c, r, Hit::Start, 0.0, &|| icon(c, &c.fonts.icon, "\u{E721}", rect(x, 0.0, 30.0, bh), 0.92));
+                        hits.push((Hit::Start, r));
+                        x += 32.0;
+                    }
+                    // Energia: desligar, reiniciar, suspender e bloquear.
+                    Item::Power => {
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::PowerMenu);
+                        pop(c, r, Hit::PowerMenu, 0.0, &|| icon(c, &c.fonts.icon, "\u{E7E8}", rect(x, 0.0, 30.0, bh), 0.92));
+                        hits.push((Hit::PowerMenu, r));
+                        x += 32.0;
+                    }
+                    // Nome do programa em uso.
+                    Item::App => {
+                        if name_w >= 24.0 {
+                            c.white(0.95);
+                            x += 4.0;
+                            name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
+                            text::draw(c.d2d, &c.fonts.title, c.brush, &app_name, sr(c, rect(x + 4.0, 0.0, name_w, bh)));
+                            hits.push((Hit::App, name_rect));
+                            x += name_w + 8.0;
+                        }
+                    }
+                    // Áreas de trabalho.
+                    Item::Desks => {
+                        if let Some((_, cur)) = desks {
+                            for (i, (label, dw)) in desk_w.iter().enumerate() {
+                                let id = Hit::Desk(i);
+                                if x + dw + 5.0 > left_edge {
+                                    overflow.push(id);
+                                    continue;
+                                }
+                                let r = rect(x, 6.0, *dw, bh - 12.0);
+                                if i == cur {
+                                    c.white(0.85);
+                                    c.fill_round(sr(c, r), c.s(5.0));
+                                    // Texto no tom oposto ao da pílula (que segue o tema).
+                                    if crate::appearance::light() {
+                                        c.color(1.0, 1.0, 1.0, 1.0);
+                                    } else {
+                                        c.color(0.05, 0.05, 0.07, 1.0);
+                                    }
+                                } else {
+                                    hl(c, r, id);
+                                    c.white(0.7);
+                                }
+                                text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
+                                hits.push((id, r));
+                                x += dw + 4.0;
+                            }
+                        }
+                    }
+                    Item::Assistant => {
+                        // Assistente: uma bolinha colorida, a mesma da janela dele.
+                        let r = rect(x, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Assistant);
+                        let (cx, cy) = (x + 15.0, bh * 0.5);
+                        c.color(0.62, 0.36, 1.0, 0.9);
+                        c.fill_round(sr(c, rect(cx - 6.0, cy - 7.0, 12.0, 12.0)), c.s(6.0));
+                        c.accent(0.95);
+                        c.fill_round(sr(c, rect(cx - 7.0, cy - 5.0, 12.0, 12.0)), c.s(6.0));
+                        c.color(0.2, 0.85, 0.95, 0.7);
+                        c.fill_round(sr(c, rect(cx - 2.0, cy - 1.0, 8.0, 8.0)), c.s(4.0));
+                        c.color(1.0, 1.0, 1.0, 0.6);
+                        c.fill_round(sr(c, rect(cx - 4.5, cy - 4.0, 4.0, 2.6)), c.s(1.3));
+                        hits.push((Hit::Assistant, r));
+                        x += 32.0;
+                    }
+                    _ => {}
                 }
-                Some((p, _)) => dx = (p * std::f32::consts::PI * 6.0).sin() * 2.5 * (1.0 - p),
-                None => {}
-            }
-            pop(c, r, Hit::Trash, 0.0, &|| icon(c, &c.fonts.icon, "\u{E74D}", rect(x + dx, dy, 30.0, bh), 0.92));
-            if trash_full {
-                c.color(0.36, 0.72, 1.0, 1.0);
-                c.fill_round(sr(c, rect(x + 19.0 + dx, bh * 0.5 - 8.0 + dy, 5.0, 5.0)), c.s(2.5));
-            }
-            hits.push((Hit::Trash, r));
-            x += 32.0;
-            let r = rect(x, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Start);
-            pop(c, r, Hit::Start, 0.0, &|| icon(c, &c.fonts.icon, "\u{E721}", rect(x, 0.0, 30.0, bh), 0.92));
-            hits.push((Hit::Start, r));
-            x += 32.0;
-            if assistant_on {
-                // Assistente: uma bolinha colorida, a mesma da janela dele.
-                let r = rect(x, 3.0, 30.0, bh - 6.0);
-                hl(c, r, Hit::Assistant);
-                let (cx, cy) = (x + 15.0, bh * 0.5);
-                c.color(0.62, 0.36, 1.0, 0.9);
-                c.fill_round(sr(c, rect(cx - 6.0, cy - 7.0, 12.0, 12.0)), c.s(6.0));
-                c.accent(0.95);
-                c.fill_round(sr(c, rect(cx - 7.0, cy - 5.0, 12.0, 12.0)), c.s(6.0));
-                c.color(0.2, 0.85, 0.95, 0.7);
-                c.fill_round(sr(c, rect(cx - 2.0, cy - 1.0, 8.0, 8.0)), c.s(4.0));
-                c.color(1.0, 1.0, 1.0, 0.6);
-                c.fill_round(sr(c, rect(cx - 4.5, cy - 4.0, 4.0, 2.6)), c.s(1.3));
-                hits.push((Hit::Assistant, r));
-                x += 32.0;
             }
             x += 4.0;
-            c.white(0.95);
-            if name_w >= 24.0 {
-                name_rect = rect(x, 3.0, name_w + 4.0, bh - 6.0);
-                text::draw(c.d2d, &c.fonts.title, c.brush, &app_name, sr(c, rect(x + 4.0, 0.0, name_w, bh)));
-                x += name_w + 10.0;
-            }
-            if let Some((_, cur)) = desks {
-                for (i, (label, dw)) in desk_w.iter().enumerate() {
-                    let id = Hit::Desk(i);
-                    if x + dw + 5.0 > left_edge {
-                        overflow.push(id);
-                        continue;
-                    }
-                    let r = rect(x, 6.0, *dw, bh - 12.0);
-                    if i == cur {
-                        c.white(0.85);
-                        c.fill_round(sr(c, r), c.s(5.0));
-                        // Texto no tom oposto ao da pílula (que segue o tema).
-                        if crate::appearance::light() {
-                            c.color(1.0, 1.0, 1.0, 1.0);
-                        } else {
-                            c.color(0.05, 0.05, 0.07, 1.0);
-                        }
-                    } else {
-                        hl(c, r, id);
-                        c.white(0.7);
-                    }
-                    text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
-                    hits.push((id, r));
-                    x += dw + 4.0;
-                }
-            }
             // Informações à esquerda (IAs, foco, clima, CPU e memória), num grupo próprio.
             if info_left && !info.is_empty() {
                 let mut lx = if floating {
@@ -1555,106 +1974,120 @@ impl TopBar {
             let mut x = wx - 2.0 - gap;
             // A faixa lateral deixa espaço para o menu, mesmo com todos os controles ligados.
             let floor = right_edge + 49.0;
-            if let Some((label, _)) = &lang {
-                let lw = if label.len() > 3 { 62.0 } else { 44.0 };
-                if x - lw < floor {
-                    overflow.push(Hit::Lang);
-                } else {
-                    let r = rect(x - lw, 3.0, lw, bh - 6.0);
-                    hl(c, r, Hit::Lang);
-                    c.white(0.9);
-                    text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
-                    hits.push((Hit::Lang, r));
-                    x -= lw + 2.0;
-                }
-            }
-            if let Some((charging, pct)) = battery {
-                let bw = 78.0;
-                if x - bw < floor {
-                    overflow.push(Hit::Battery);
-                } else {
-                let r = rect(x - bw, 3.0, bw, bh - 6.0);
-                hl(c, r, Hit::Battery);
-                let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
-
-                // Começou a carregar: a carga enche de baixo até o nível atual.
-                let frac = match bat_anim {
-                    Some((p, _)) => pct as f32 / 100.0 * ease_out(p).max(0.08),
-                    None => pct as f32 / 100.0,
-                };
-                pop(c, r, Hit::Battery, 0.0, &|| {
-                    c.white(0.9);
-                    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{pct}%"), sr(c, rect(r.left, 0.0, 38.0, bh)));
-                    draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), frac, col, charging);
-                });
-                hits.push((Hit::Battery, r));
-                x -= bw + 2.0;
-                }
-            }
-            // Som.
-            if x - 30.0 < floor { overflow.push(Hit::Volume); } else {
-            let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Volume);
-            let g = match volume {
-                Some((_, true)) => glyph::MUTE,
-                Some((v, _)) if v < 0.01 => glyph::VOL0,
-                Some((v, _)) if v < 0.34 => glyph::VOL1,
-                Some((v, _)) if v < 0.67 => glyph::VOL2,
-                _ => glyph::VOL3,
-            };
-            // Volume mudou: pulinho rápido (sobe e assenta).
-            let bump = vol_anim.map_or(0.0, |(p, _)| 0.16 * (p * std::f32::consts::PI).sin() * (1.0 - p * 0.5));
-            pop(c, r, Hit::Volume, bump, &|| icon(c, &c.fonts.icon, g, r, 0.92));
-            hits.push((Hit::Volume, r));
-            x -= 32.0;
-            }
-            // Central de controle: duas chavinhas desenhadas (uma ligada, outra desligada).
-            if x - 30.0 < floor { overflow.push(Hit::Control); } else {
-            let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Control);
-            pop(c, r, Hit::Control, 0.0, &|| {
-                let (mx, my) = (r.left + 15.0, cy);
-                for (k, on) in [(0.0f32, true), (1.0, false)] {
-                    let ty = my - 5.5 + k * 7.0;
-                    c.white(if on { 0.92 } else { 0.5 });
-                    c.fill_round(sr(c, rect(mx - 8.0, ty, 16.0, 6.0)), c.s(3.0));
-                    let kx = if on { mx + 2.5 } else { mx - 7.5 };
-                    if on {
-                        if crate::appearance::light() { c.color(1.0, 1.0, 1.0, 1.0) } else { c.color(0.1, 0.1, 0.12, 1.0) }
-                    } else {
-                        c.white(0.95);
+            for item in right_side.iter().rev() {
+                match item {
+                    Item::Lang => {
+                        if let Some((label, _)) = &lang {
+                            let lw = if label.len() > 3 { 62.0 } else { 44.0 };
+                            if x - lw < floor {
+                                overflow.push(Hit::Lang);
+                            } else {
+                                let r = rect(x - lw, 3.0, lw, bh - 6.0);
+                                hl(c, r, Hit::Lang);
+                                c.white(0.9);
+                                text::draw(c.d2d, &c.fonts.button, c.brush, label, sr(c, r));
+                                hits.push((Hit::Lang, r));
+                                x -= lw + 2.0;
+                            }
+                        }
                     }
-                    c.fill_round(sr(c, rect(kx + 0.5, ty + 0.75, 4.5, 4.5)), c.s(2.25));
+                    Item::Battery => {
+                        if let Some((charging, pct)) = battery {
+                            let bw = 78.0;
+                            if x - bw < floor {
+                                overflow.push(Hit::Battery);
+                            } else {
+                            let r = rect(x - bw, 3.0, bw, bh - 6.0);
+                            hl(c, r, Hit::Battery);
+                            let col = if pct <= 20 && !charging { (1.0, 0.36, 0.32) } else if charging { (0.35, 0.85, 0.45) } else { (1.0, 1.0, 1.0) };
+
+                            // Começou a carregar: a carga enche de baixo até o nível atual.
+                            let frac = match bat_anim {
+                                Some((p, _)) => pct as f32 / 100.0 * ease_out(p).max(0.08),
+                                None => pct as f32 / 100.0,
+                            };
+                            pop(c, r, Hit::Battery, 0.0, &|| {
+                                c.white(0.9);
+                                text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{pct}%"), sr(c, rect(r.left, 0.0, 38.0, bh)));
+                                draw::battery_icon(c, c.s(r.left + 44.0), c.s(cy), frac, col, charging);
+                            });
+                            hits.push((Hit::Battery, r));
+                            x -= bw + 2.0;
+                            }
+                        }
+                    }
+                    Item::Volume => {
+                        if x - 30.0 < floor { overflow.push(Hit::Volume); } else {
+                        let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Volume);
+                        let g = match volume {
+                            Some((_, true)) => glyph::MUTE,
+                            Some((v, _)) if v < 0.01 => glyph::VOL0,
+                            Some((v, _)) if v < 0.34 => glyph::VOL1,
+                            Some((v, _)) if v < 0.67 => glyph::VOL2,
+                            _ => glyph::VOL3,
+                        };
+                        // Volume mudou: pulinho rápido (sobe e assenta).
+                        let bump = vol_anim.map_or(0.0, |(p, _)| 0.16 * (p * std::f32::consts::PI).sin() * (1.0 - p * 0.5));
+                        pop(c, r, Hit::Volume, bump, &|| icon(c, &c.fonts.icon, g, r, 0.92));
+                        hits.push((Hit::Volume, r));
+                        x -= 32.0;
+                        }
+                    }
+                    Item::Control => {
+                        // Central de controle: duas chavinhas desenhadas (uma ligada, outra desligada).
+                        if x - 30.0 < floor { overflow.push(Hit::Control); } else {
+                        let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Control);
+                        pop(c, r, Hit::Control, 0.0, &|| {
+                            let (mx, my) = (r.left + 15.0, cy);
+                            for (k, on) in [(0.0f32, true), (1.0, false)] {
+                                let ty = my - 5.5 + k * 7.0;
+                                c.white(if on { 0.92 } else { 0.5 });
+                                c.fill_round(sr(c, rect(mx - 8.0, ty, 16.0, 6.0)), c.s(3.0));
+                                let kx = if on { mx + 2.5 } else { mx - 7.5 };
+                                if on {
+                                    if crate::appearance::light() { c.color(1.0, 1.0, 1.0, 1.0) } else { c.color(0.1, 0.1, 0.12, 1.0) }
+                                } else {
+                                    c.white(0.95);
+                                }
+                                c.fill_round(sr(c, rect(kx + 0.5, ty + 0.75, 4.5, 4.5)), c.s(2.25));
+                            }
+                        });
+                        hits.push((Hit::Control, r));
+                        x -= 32.0;
+                        }
+                    }
+                    Item::Net => {
+                        if x - 30.0 < floor { overflow.push(Hit::Net); } else {
+                        let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
+                        hl(c, r, Hit::Net);
+                        let (g, a) = match net.kind {
+                            // Acabou de conectar: as ondas acendem uma a uma.
+                            NetKind::Wifi if net_anim.is_some() => {
+                                let p = net_anim.map_or(1.0, |(p, _)| p);
+                                let g = match (p * 4.0) as u32 { 0 => "\u{E872}", 1 => "\u{E873}", 2 => "\u{E874}", _ => glyph::WIFI };
+                                (g, 0.6 + 0.32 * ease_out(p))
+                            }
+                            NetKind::Wifi => (glyph::WIFI, if net.internet { 0.92 } else { 0.5 }),
+                            NetKind::Ethernet => (glyph::ETHERNET, if net.internet { 0.92 } else { 0.5 }),
+                            NetKind::Cellular => (glyph::CELL, 0.92),
+                            NetKind::None => (glyph::WIFI, 0.3),
+                        };
+                        pop(c, r, Hit::Net, 0.0, &|| icon(c, &c.fonts.icon, g, r, a));
+                        if net.kind == NetKind::Wifi && net.bars < 3 {
+                            // Sinal fraco: risquinho laranja.
+                            c.color(1.0, 0.62, 0.25, 0.95);
+                            c.fill_round(sr(c, rect(r.right - 9.0, cy + 4.0, 4.0, 4.0)), c.s(2.0));
+                        }
+                        hits.push((Hit::Net, r));
+                        x -= 32.0;
+                        }
+                    }
+                    _ => {}
                 }
-            });
-            hits.push((Hit::Control, r));
-            x -= 32.0;
             }
-            // Rede.
-            if x - 30.0 < floor { overflow.push(Hit::Net); } else {
-            let r = rect(x - 30.0, 3.0, 30.0, bh - 6.0);
-            hl(c, r, Hit::Net);
-            let (g, a) = match net.kind {
-                // Acabou de conectar: as ondas acendem uma a uma.
-                NetKind::Wifi if net_anim.is_some() => {
-                    let p = net_anim.map_or(1.0, |(p, _)| p);
-                    let g = match (p * 4.0) as u32 { 0 => "\u{E872}", 1 => "\u{E873}", 2 => "\u{E874}", _ => glyph::WIFI };
-                    (g, 0.6 + 0.32 * ease_out(p))
-                }
-                NetKind::Wifi => (glyph::WIFI, if net.internet { 0.92 } else { 0.5 }),
-                NetKind::Ethernet => (glyph::ETHERNET, if net.internet { 0.92 } else { 0.5 }),
-                NetKind::Cellular => (glyph::CELL, 0.92),
-                NetKind::None => (glyph::WIFI, 0.3),
-            };
-            pop(c, r, Hit::Net, 0.0, &|| icon(c, &c.fonts.icon, g, r, a));
-            if net.kind == NetKind::Wifi && net.bars < 3 {
-                // Sinal fraco: risquinho laranja.
-                c.color(1.0, 0.62, 0.25, 0.95);
-                c.fill_round(sr(c, rect(r.right - 9.0, cy + 4.0, 4.0, 4.0)), c.s(2.0));
-            }
-            hits.push((Hit::Net, r));
-            x -= 34.0;
-            }
+            x -= 2.0;
             // Informações (se não estiverem à esquerda), da direita para a esquerda.
             if !info_left {
                 for it in info.iter().rev() {
@@ -1771,7 +2204,7 @@ impl TopBar {
             }
             (Some((h @ (Hit::Trash | Hit::Panel), since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
                 let r = self.hits.iter().find(|(x, _)| *x == h).map(|(_, r)| *r);
-                let t = if h == Hit::Trash { crate::shellitems::trash_tip() } else { vitral_core::i18n::tr("Painel de Controle (botão direito: atalhos)").into_owned() };
+                let t = if h == Hit::Trash { crate::shellitems::trash_tip() } else { vitral_core::i18n::tr("Painel de Controle do Windows (botão direito: atalhos)").into_owned() };
                 r.map(|r| (t, r))
             }
             (Some((Hit::Assistant, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
@@ -1781,9 +2214,16 @@ impl TopBar {
                     (if k.is_empty() { vitral_core::i18n::tr("Assistente").into_owned() } else { crate::text::trf("Assistente ({})", k) }, r)
                 })
             }
-            (Some((Hit::Settings, since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
-                let r = self.hits.iter().find(|(h, _)| *h == Hit::Settings).map(|(_, r)| *r);
-                r.map(|r| (vitral_core::i18n::tr("Configurações do Vitral").into_owned(), r))
+            (Some((h @ (Hit::Settings | Hit::Control | Hit::PowerMenu | Hit::Start), since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {
+                let r = self.hits.iter().find(|(x, _)| *x == h).map(|(_, r)| *r);
+                let t = match (h, &self.new_version) {
+                    (Hit::Settings, Some(v)) => crate::text::trf("Configurações do Vitral · versão {} disponível", v),
+                    (Hit::Settings, None) => vitral_core::i18n::tr("Configurações do Vitral").into_owned(),
+                    (Hit::Control, _) => vitral_core::i18n::tr("Central de controle: rede, som, brilho e microfone").into_owned(),
+                    (Hit::PowerMenu, _) => vitral_core::i18n::tr("Desligar, reiniciar, suspender ou bloquear").into_owned(),
+                    _ => vitral_core::i18n::tr("Busca rápida").into_owned(),
+                };
+                r.map(|r| (t, r))
             }
             _ => None,
         };
@@ -1836,6 +2276,7 @@ impl TopBar {
         if same {
             return Ok(());
         }
+        self.untuck();
         self.tip = None;
         let s = self.scale;
         let audio = if matches!(kind, PanelKind::Sound | PanelKind::Control) { AudioView::load() } else { AudioView::default() };
@@ -1888,7 +2329,8 @@ impl TopBar {
                 TextEdit::new("Lembrar de… (ex.: ligar 15:30)", false),
             ],
             PanelKind::Calendar | PanelKind::Weather => vec![TextEdit::new("https://…/basic.ics", false), TextEdit::new("Ex.: Curitiba", false)],
-            PanelKind::Net | PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev | PanelKind::Control => Vec::new(),
+            PanelKind::Net | PanelKind::Control => vec![TextEdit::password("Senha da rede")],
+            PanelKind::Sound | PanelKind::Power | PanelKind::Ai | PanelKind::Dev => Vec::new(),
         };
         self.panel = Some(Panel {
             kind,
@@ -1914,6 +2356,7 @@ impl TopBar {
             shown_secs: None,
             audio,
             ai_keys: Vec::new(),
+            pick: None,
         });
         Ok(())
     }
@@ -1927,6 +2370,24 @@ impl TopBar {
             // Calendário com a configuração da agenda aberta (demonstração).
             if kind == PanelKind::Calendar && tab == 1 {
                 p.setup = true;
+            }
+            // Listas inventadas: nada do PC de quem grava a demonstração.
+            if matches!(kind, PanelKind::Net | PanelKind::Control) && tab > 0 {
+                use vitral_system::{btdevices::BtDevice, wlan::{Listing, Network, Security}};
+                let mut d = p.data.lock().unwrap();
+                d.wifi = Some(Listing::Networks(vec![
+                    Network::sample("Casa 5G", 92, Security::Wpa2, true, true),
+                    Network::sample("Escritório", 74, Security::Wpa3, false, false),
+                    Network::sample("Café da praça", 58, Security::Open, false, false),
+                    Network::sample("Vizinho", 31, Security::Wpa2, false, false),
+                ]));
+                d.devices = Some(vec![
+                    BtDevice::sample("Fone sem fio", true, Some(80), true),
+                    BtDevice::sample("Caixa de som", false, None, true),
+                    BtDevice::sample("Mouse", true, Some(55), false),
+                    BtDevice::sample("Teclado", false, None, false),
+                ]);
+                p.pick = Some("Escritório".as_bytes().to_vec());
             }
         }
     }
@@ -1979,7 +2440,7 @@ impl TopBar {
             p.audio.before = before;
         }
         let kfocus = p.kfocus;
-        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, .. } = p;
+        let Panel { win, mouse, hits: phits, data, kind, month, tab, edits, focus_edit, note_open, hint, scroll, content_h, day, setup, dirty, shown_secs, audio, ai_keys, pick, .. } = p;
         let (w, h) = win.size_px();
         let s = win.scale;
         let shape = ShapeRect { x: 0.0, y: 0.0, w, h };
@@ -1988,6 +2449,7 @@ impl TopBar {
         let mut hits: Vec<(PHit, D2D_RECT_F)> = Vec::new();
         let d = data.lock().unwrap();
         let (radios, ext, bt_denied) = (d.radios, d.ext_brightness, d.bt_denied);
+        let list = (*tab > 0 && matches!(*kind, PanelKind::Net | PanelKind::Control)).then(|| (d.wifi.clone(), d.devices.clone(), d.busy.clone(), d.note));
         drop(d);
         let bright = bright_self.or(ext);
         let (pw, ph) = (w / s, h / s);
@@ -1999,6 +2461,16 @@ impl TopBar {
         let mut ch = 0.0;
         let today = prod::now_min().div_euclid(1440);
         win.draw(gpu, capture, quality, shape, cursor, |c| { match kind {
+            PanelKind::Net | PanelKind::Control if list.is_some() => {
+                if let Some((wifi, devices, busy, note)) = &list {
+                    let v = ListView { busy: busy.as_deref(), note: *note, first: scroll.max(0.0) as usize };
+                    ch = if *tab == TAB_DEVICES {
+                        draw_devices(c, pw, &mut hits, hover, devices.as_deref(), &v)
+                    } else {
+                        draw_networks(c, &dw, pw, &mut hits, hover, wifi.as_ref(), &v, pick.as_deref(), &mut edits[0], focus_edit.is_some())
+                    };
+                }
+            }
             PanelKind::Net => ch = draw_net(c, pw, &mut hits, hover, radios, &net, bt_denied),
             PanelKind::Sound => ch = draw_sound(c, pw, &mut hits, hover, vol, audio),
             PanelKind::Power => ch = draw_power(c, pw, &mut hits, hover, bat, bright),
@@ -2090,9 +2562,19 @@ impl TopBar {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
                     self.tracking = unsafe { TrackMouseEvent(&mut tme).is_ok() };
                 }
+                if self.tucked {
+                    // Encostou no topo: a barra volta depois de um instante.
+                    self.edge_since.get_or_insert(Instant::now());
+                    return (Some(LRESULT(0)), req);
+                }
+                if self.drag_to(x) {
+                    self.dirty = true;
+                    return (Some(LRESULT(0)), req);
+                }
                 let h = self.hit(x, y).map(|(h, _)| h);
                 if h != self.hover_since.map(|(h, _)| h) {
                     self.hover_since = h.map(|h| (h, Instant::now()));
+                    self.tip_tried = false;
                     self.tip = None;
                     if let (Some(Hit::Tray(i)), Some(tr)) = (h, tray) {
                         tr.click(i, tray::Button::Hover, self.cursor_screen());
@@ -2104,10 +2586,25 @@ impl TopBar {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = pt();
                 self.pressed = self.hit(x, y).map(|(h, _)| h);
+                self.drag = None;
+                if msg == WM_LBUTTONDOWN && !self.tucked {
+                    if let Some((hit, item)) = self.pressed.and_then(|h| h.item().map(|i| (h, i))).filter(|(_, i)| *i != Item::Focus) {
+                        self.drag = Some(Drag { item, hit, from: x, moved: false });
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                    }
+                }
                 self.dirty = true;
                 Some(LRESULT(0))
             }
+            WM_CAPTURECHANGED => {
+                // Outra janela tomou o mouse no meio do arrasto.
+                self.drag = None;
+                None
+            }
             0x02A3 /* WM_MOUSELEAVE */ => {
+                self.edge_since = None;
                 self.pressed = None;
                 self.tracking = false;
                 self.mouse = None;
@@ -2121,6 +2618,19 @@ impl TopBar {
                 self.pressed = None;
                 self.hover_since = None;
                 self.tip = None;
+                if let Some(d) = self.drag.take() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if d.moved {
+                        self.save_order(settings);
+                        self.dirty = true;
+                        return (Some(LRESULT(0)), req);
+                    }
+                }
+                if self.tucked {
+                    return (Some(LRESULT(0)), req);
+                }
                 match self.hit(x, y) {
                     Some((Hit::Tray(i), _)) => {
                         if let Some(tr) = tray {
@@ -2144,7 +2654,7 @@ impl TopBar {
                         }
                     }
                     Some((h, r)) if msg == WM_LBUTTONUP => req = self.activate_hit(h, r, gpu),
-                    _ if msg == WM_RBUTTONUP => req = self.menu(settings),
+                    h if msg == WM_RBUTTONUP => req = self.menu(settings, h.and_then(|(h, _)| h.item())),
                     _ => {}
                 }
                 self.dirty = true;
@@ -2181,6 +2691,33 @@ impl TopBar {
         (r, req)
     }
 
+    /// Arrastando um item: troca de lugar com os vizinhos do mesmo lado. `false` = não há arrasto.
+    fn drag_to(&mut self, x: f32) -> bool {
+        let Some(d) = &mut self.drag else { return false };
+        if !d.moved && (x - d.from).abs() < 10.0 {
+            return false;
+        }
+        if !std::mem::replace(&mut d.moved, true) {
+            self.tip = None;
+            self.hover_since = None;
+        }
+        let item = d.item;
+        let list = if self.left.contains(&item) { &mut self.left } else { &mut self.right };
+        // Onde cada vizinho está agora (as áreas de trabalho contam como um item só).
+        let mut boxes: Vec<(Item, f32, f32)> = Vec::new();
+        for (h, r) in &self.hits {
+            let Some(i) = h.item().filter(|i| *i != item && list.contains(i)) else { continue };
+            match boxes.iter_mut().find(|b| b.0 == i) {
+                Some(b) => (b.1, b.2) = (b.1.min(r.left), b.2.max(r.right)),
+                None => boxes.push((i, r.left, r.right)),
+            }
+        }
+        boxes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let before = boxes.iter().find(|b| (b.1 + b.2) * 0.5 > x).map(|b| b.0);
+        move_item(list, item, before, boxes.last().map(|b| b.0));
+        true
+    }
+
     fn activate_hit(&mut self, h: Hit, r: D2D_RECT_F, gpu: Option<&Gpu>) -> Request {
         match h {
         Hit::Start => return Request::Start,
@@ -2189,6 +2726,8 @@ impl TopBar {
         Hit::Trash => crate::shellitems::open_trash(),
         Hit::Panel => crate::shellitems::open_control_panel(),
         Hit::Settings => return Request::Preferences,
+        Hit::PowerMenu => self.power_menu(r),
+        Hit::App => {}
         Hit::Desk(i) => {
             if let Some((_, cur)) = self.desks {
                 vitral_shell::vdesk::switch(i as i32 - cur as i32);
@@ -2398,48 +2937,51 @@ impl TopBar {
                     crate::menu::set_icon(menu, i + 1, *icon);
                 }
             }
-            let x = self.win.rect.left + (r.left as i32);
-            let y = self.win.rect.top + (r.bottom as i32) + (4.0 * self.scale) as i32;
+            let x = self.win.rect.left + (r.left * self.scale) as i32;
+            let y = self.win.rect.top + (r.bottom * self.scale) as i32 + (4.0 * self.scale) as i32;
             let _ = SetForegroundWindow(self.hwnd);
             let c = crate::menu::track(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, self.hwnd);
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             c
         };
-        let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) else { return };
-        log::info!("menu do sistema: {what}");
-        let run = |file: &str, args: &str| unsafe {
-            let a = HSTRING::from(args);
-            ShellExecuteW(None, w!("open"), &HSTRING::from(file), if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) }, PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32
-        };
-        match *what {
-            "bloquear" => unsafe {
-                let _ = windows::Win32::System::Shutdown::LockWorkStation();
-            },
-            "sair" => {
-                run("shutdown.exe", "/l");
-            }
-            "suspender" => unsafe {
-                let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
-            },
-            "reiniciar" => {
-                run("shutdown.exe", "/r /t 0");
-            }
-            "desligar" => {
-                run("shutdown.exe", "/s /t 0");
-            }
-            "terminal" => {
-                if !run("wt.exe", "") {
-                    run("powershell.exe", "");
-                }
-            }
-            other => {
-                run(other, "");
-            }
+        if let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) {
+            run_system(what);
         }
     }
 
-    fn menu(&mut self, settings: &mut Settings) -> Request {
+    /// Menu do botão de energia.
+    fn power_menu(&mut self, r: D2D_RECT_F) {
+        const ITEMS: [(&str, &str, char); 5] = [
+            ("Desligar", "desligar", '\u{E7E8}'),
+            ("Reiniciar", "reiniciar", '\u{E777}'),
+            ("Suspender", "suspender", '\u{E708}'),
+            ("Bloquear", "bloquear", '\u{E72E}'),
+            ("Sair da conta", "sair", '\u{F3B1}'),
+        ];
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (label, _, icon)) in ITEMS.iter().enumerate() {
+                if i == 3 {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, &crate::text::tw(label));
+                crate::menu::set_icon(menu, i + 1, *icon);
+            }
+            let x = self.win.rect.left + (r.left * self.scale) as i32;
+            let y = self.win.rect.top + (r.bottom * self.scale) as i32 + (4.0 * self.scale) as i32;
+            let _ = SetForegroundWindow(self.hwnd);
+            let c = crate::menu::track(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, self.hwnd);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            c
+        };
+        if let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) {
+            run_system(what);
+        }
+    }
+
+    fn menu(&mut self, settings: &mut Settings, over: Option<Item>) -> Request {
         const C_PREFS: usize = 58;
         const C_STATS: usize = 1;
         const C_DATE: usize = 2;
@@ -2470,16 +3012,46 @@ impl TopBar {
         const C_PHONE: usize = 68;
         const C_DEV: usize = 70;
         const C_INFO_LEFT: usize = 71;
+        const C_ITEM: usize = 80; // 80 + posição em Item::TOGGLES
+        const C_MODE: usize = 100; // 100..=102
+        const C_HIDE: usize = 110;
+        const C_ITEMS_RESET: usize = 111;
+        const C_UPDATE: usize = 112;
         // Janela da frente (antes do menu roubar o foco), para a regra de posição.
         let fg = unsafe { GetForegroundWindow() };
         let fg_app = (!fg.is_invalid() && crate::apps::is_app_window(fg, std::process::id())).then(|| crate::rules::app_key(fg)).flatten();
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Request::None };
+            if let Some(v) = &self.new_version {
+                let _ = AppendMenuW(menu, MF_STRING, C_UPDATE, &HSTRING::from(crate::text::trf("Baixar a versão {}", v)));
+                crate::menu::set_icon(menu, C_UPDATE, '\u{E896}');
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
             let _ = AppendMenuW(menu, MF_STRING, C_PREFS, &crate::text::tw("Configurações do Vitral\tCtrl+Alt+Shift+S"));
             crate::menu::set_icon(menu, C_PREFS, '\u{E713}');
             let _ = AppendMenuW(menu, MF_STRING, C_PHONE, &crate::text::tw("Conectar o celular (QR Code)…"));
             crate::menu::set_icon(menu, C_PHONE, '\u{E8EA}');
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if let Some(i) = over.filter(|i| Item::TOGGLES.contains(i)) {
+                let _ = AppendMenuW(menu, MF_STRING, C_HIDE, &HSTRING::from(crate::text::trf("Esconder: {}", &vitral_core::i18n::tr(i.label()))));
+                crate::menu::set_icon(menu, C_HIDE, '\u{ED1A}');
+            }
+            if let Ok(sub) = CreatePopupMenu() {
+                for (k, i) in Item::TOGGLES.iter().enumerate() {
+                    let f = if self.hidden.contains(i) { MF_STRING } else { MF_STRING | MF_CHECKED };
+                    let _ = AppendMenuW(sub, f, C_ITEM + k, &crate::text::tw(i.label()));
+                }
+                let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(sub, MF_STRING, C_ITEMS_RESET, &crate::text::tw("Voltar aos itens e à ordem de fábrica"));
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Itens da barra (arraste para mudar a ordem)"));
+            }
+            if let Ok(sub) = CreatePopupMenu() {
+                for (k, m) in BarMode::ALL.iter().enumerate() {
+                    let f = if *m == self.mode { MF_STRING | MF_CHECKED | MENU_ITEM_FLAGS(MFT_RADIOCHECK.0) } else { MF_STRING };
+                    let _ = AppendMenuW(sub, f, C_MODE + k, &crate::text::tw(m.label()));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &crate::text::tw("Espaço na tela"));
+            }
             let _ = AppendMenuW(menu, if self.stats_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_STATS, &crate::text::tw("Mostrar uso de CPU, memória e rede"));
             let _ = AppendMenuW(menu, if self.dev_on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_DEV, &crate::text::tw("Mostrar servidores locais (localhost)"));
             let _ = AppendMenuW(menu, if self.floating { MF_STRING | MF_CHECKED } else { MF_STRING }, C_FLOAT, &crate::text::tw("Ícones soltos (sem faixa inteira)"));
@@ -2576,6 +3148,31 @@ impl TopBar {
             c
         };
         match cmd {
+            C_UPDATE => open_uri(crate::updates::PAGE),
+            C_HIDE => {
+                if let Some(i) = over {
+                    i.toggle(settings);
+                    let _ = settings.save();
+                    self.read_items(settings);
+                }
+            }
+            C_ITEMS_RESET => {
+                settings.set(Item::HIDDEN, "");
+                settings.set(Item::ORDER, "");
+                let _ = settings.save();
+                self.read_items(settings);
+            }
+            n if (C_ITEM..C_ITEM + Item::TOGGLES.len()).contains(&n) => {
+                Item::TOGGLES[n - C_ITEM].toggle(settings);
+                let _ = settings.save();
+                self.read_items(settings);
+            }
+            n if (C_MODE..C_MODE + BarMode::ALL.len()).contains(&n) => {
+                let m = BarMode::ALL[n - C_MODE];
+                settings.set(BarMode::KEY, m.key());
+                let _ = settings.save();
+                self.set_mode(m);
+            }
             C_PREFS => return Request::Preferences,
             C_PHONE => return Request::Phone,
             C_STATS => {
@@ -2773,6 +3370,8 @@ impl TopBar {
                         if let Some(pr) = prod.as_deref_mut() {
                             close_note(p, pr);
                         }
+                    } else if p.in_list() {
+                        p.leave_list();
                     } else {
                         fade_panel(self.panel.take());
         crate::app::schedule_trim();
@@ -2810,6 +3409,7 @@ impl TopBar {
                             Some(h @ PHit::Volume) => volume.and_then(|v| v.get()).map(|(l, _)| (h, l)),
                             Some(h @ PHit::Brightness) => self.brightness.map(|b| (h, b as f32 / 100.0)),
                             Some(h @ PHit::AppVol(i)) => p.audio.apps.get(i as usize).map(|(a, _)| (h, a.volume)),
+                            Some(h @ PHit::MicVol) => p.audio.mic.map(|(v, _)| (h, v)),
                             _ => None,
                         };
                         if let Some((h, level)) = cur {
@@ -2821,6 +3421,11 @@ impl TopBar {
                     }
                 }
                 let Some(i) = p.focus_edit else { return (None, req) };
+                if vk == 0x0D && p.in_list() {
+                    connect_picked(p, self.notify);
+                    p.dirty = true;
+                    return (done, req);
+                }
                 match p.edits[i].key(vk, p.win.hwnd) {
                     KeyResult::Enter => req = submit(p, i, prod.as_deref_mut(), settings, &mut self.weather_on),
                     KeyResult::Changed => sync_note(p, prod.as_deref_mut()),
@@ -2863,8 +3468,8 @@ impl TopBar {
                 (done, req)
             }
             WM_LBUTTONDOWN => {
-                if let Some((h @ (PHit::Volume | PHit::Brightness | PHit::AppVol(_)), r)) = hit(p, pt.0, pt.1) {
-                    if h != PHit::Brightness {
+                if let Some((h @ (PHit::Volume | PHit::Brightness | PHit::AppVol(_) | PHit::MicVol), r)) = hit(p, pt.0, pt.1) {
+                    if !matches!(h, PHit::Brightness | PHit::MicVol) {
                         p.audio.remember(volume);
                     }
                     p.drag = Some(h);
@@ -3070,8 +3675,43 @@ impl TopBar {
                         close = true;
                     }
                     Some(PHit::Networks) => {
+                        p.enter_list(TAB_NETWORKS);
+                        load_list(p, self.notify, true);
+                    }
+                    Some(PHit::Devices) => {
+                        p.enter_list(TAB_DEVICES);
+                        load_list(p, self.notify, true);
+                    }
+                    Some(PHit::ListRefresh) => load_list(p, self.notify, true),
+                    Some(PHit::ListBack) => p.leave_list(),
+                    Some(PHit::NetRow(i)) => {
+                        let raw = p.network(i as usize).map(|n| (n.raw.clone(), n.profile.is_none() && n.takes_password() && !n.connected));
+                        if let Some((raw, ask)) = raw {
+                            let same = p.pick.as_ref() == Some(&raw);
+                            p.pick = (!same).then_some(raw);
+                            p.edits[0].take();
+                            p.focus_edit = (!same && ask).then_some(0);
+                            p.data.lock().unwrap().note = None;
+                        }
+                    }
+                    Some(PHit::NetGo) => connect_picked(p, self.notify),
+                    Some(PHit::DeviceGo(i)) => connect_device(p, i as usize, self.notify),
+                    Some(PHit::WinNetworks) => {
                         open_uri("ms-availablenetworks:");
                         close = true;
+                    }
+                    Some(PHit::Location) => {
+                        open_uri("ms-settings:privacy-location");
+                        close = true;
+                    }
+                    Some(PHit::MicMute) => {
+                        if let Some((muted, name)) = vitral_system::mic::toggle() {
+                            log::info!("microfone {}: {name}", if muted { "mudo" } else { "ligado" });
+                            if let Some(m) = &mut p.audio.mic {
+                                m.1 = muted;
+                            }
+                            req = Request::MicMuted(muted);
+                        }
                     }
                     Some(PHit::Cast) => {
                         vitral_shell::vdesk::open_cast();
@@ -3206,7 +3846,11 @@ impl TopBar {
             WM_MOUSEWHEEL => {
                 let d = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                 match p.kind {
-                    PanelKind::Sound => {
+                    PanelKind::Net | PanelKind::Control if p.in_list() => {
+                        p.scroll = (p.scroll - d).clamp(0.0, p.list_len().saturating_sub(LIST_ROWS) as f32);
+                        p.dirty = true;
+                    }
+                    PanelKind::Sound | PanelKind::Control => {
                         // Rodinha sobre um volume: sobe ou desce 2% por clique.
                         let mut c = windows::Win32::Foundation::POINT::default();
                         unsafe {
@@ -3217,6 +3861,7 @@ impl TopBar {
                         let cur = match hit(p, x, y) {
                             Some((h @ PHit::AppVol(i), _)) => p.audio.apps.get(i as usize).map(|(a, _)| (h, a.volume)),
                             Some((h @ PHit::Volume, _)) => volume.and_then(|v| v.get()).map(|(l, _)| (h, l)),
+                            Some((h @ PHit::MicVol, _)) => p.audio.mic.map(|(v, _)| (h, v)),
                             _ => None,
                         };
                         if let Some((h, level)) = cur {
@@ -3258,6 +3903,40 @@ impl TopBar {
             if let Some(p) = &mut self.panel {
                 p.dirty = true;
             }
+        }
+    }
+}
+
+/// Faz o que um item do menu do sistema ou de energia pede.
+fn run_system(what: &str) {
+    log::info!("menu do sistema: {what}");
+    let run = |file: &str, args: &str| unsafe {
+        let a = HSTRING::from(args);
+        ShellExecuteW(None, w!("open"), &HSTRING::from(file), if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) }, PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32
+    };
+    match what {
+        "bloquear" => unsafe {
+            let _ = windows::Win32::System::Shutdown::LockWorkStation();
+        },
+        "sair" => {
+            run("shutdown.exe", "/l");
+        }
+        "suspender" => unsafe {
+            let _ = windows::Win32::System::Power::SetSuspendState(0, 0, 0);
+        },
+        "reiniciar" => {
+            run("shutdown.exe", "/r /t 0");
+        }
+        "desligar" => {
+            run("shutdown.exe", "/s /t 0");
+        }
+        "terminal" => {
+            if !run("wt.exe", "") {
+                run("powershell.exe", "");
+            }
+        }
+        other => {
+            run(other, "");
         }
     }
 }
@@ -3327,7 +4006,7 @@ fn bar_edges(width: f32) -> (f32, f32) {
 
 fn group_pills(hits: &[(Hit, D2D_RECT_F)], name: D2D_RECT_F, bh: f32) -> Vec<D2D_RECT_F> {
     let group = |h: &Hit| match h {
-        Hit::Start | Hit::Assistant | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::Desk(_) => 0,
+        Hit::Start | Hit::Assistant | Hit::Desktop | Hit::Trash | Hit::Panel | Hit::Settings | Hit::PowerMenu | Hit::App | Hit::Desk(_) => 0,
         Hit::Tray(_) | Hit::More => 1,
         Hit::Clock | Hit::Weather => 3,
         Hit::Focus | Hit::Dev | Hit::Ai | Hit::Stats => 4,
@@ -3563,6 +4242,15 @@ fn apply_slider(h: PHit, v: f32, volume: Option<&vitral_system::volume::VolumeWa
                     a.muted = false;
                 }
                 vitral_system::audio::set_app(&a.key, Some(v), None);
+            }
+        }
+        PHit::MicVol => {
+            if let Some((cur, _)) = &mut p.audio.mic {
+                // Só quando o número muda (arrastar manda muitos avisos iguais). O mudo fica como está.
+                if (*cur * 100.0).round() != (v * 100.0).round() {
+                    *cur = v;
+                    vitral_system::mic::set_level(v);
+                }
             }
         }
         PHit::Volume => {
@@ -3986,7 +4674,7 @@ fn key_nav(p: &mut Panel, vk: u16) -> Option<Option<(f32, f32)>> {
         0x0D | 0x20 => {
             let r = cur.map(|i| p.hits[i].1)?;
             // As barras não são "apertadas": ficam com +/-.
-            if matches!(p.kfocus, Some(PHit::Volume | PHit::Brightness | PHit::AppVol(_))) {
+            if matches!(p.kfocus, Some(PHit::Volume | PHit::Brightness | PHit::AppVol(_) | PHit::MicVol)) {
                 return Some(None);
             }
             return Some(Some(center(&r)));
@@ -4214,12 +4902,378 @@ fn draw_net(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<
     }
     y += 52.0 + 5.0 + 15.0 + 14.0;
     let lw = (pw - pad * 2.0 - 16.0) / 3.0;
-    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::BtSettings, "Dispositivos"), (PHit::Settings, "Configurações")].into_iter().enumerate() {
+    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::Devices, "Dispositivos"), (PHit::Settings, "Configurações")].into_iter().enumerate() {
         let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
         pill_link(c, r, hover == Some(id), label);
         hits.push((id, r));
     }
     y + 30.0 + pad
+}
+
+/// Microfone: mudo à esquerda, a barra do volume e o número.
+fn draw_mic(c: &Ctx, r: D2D_RECT_F, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, (v, muted): (f32, bool)) {
+    let h = r.bottom - r.top;
+    c.white(0.09);
+    c.fill_round(sr(c, r), c.s(h * 0.5));
+    let b = rect(r.left + 5.0, r.top + 5.0, h - 10.0, h - 10.0);
+    // Aceso = mudo, como o botão de mudo do som.
+    round_toggle(c, b, Some(muted), hover == Some(PHit::MicMute), if muted { glyph::MIC_OFF } else { glyph::MIC });
+    hits.push((PHit::MicMute, b));
+    let s = rect(b.right + 16.0, r.top + 4.0, r.right - b.right - 16.0 - 58.0, h - 8.0);
+    slider(c, s, v);
+    hits.push((PHit::MicVol, s));
+    c.white(if muted { 0.5 } else { 0.85 });
+    text::draw(c.d2d, &c.fonts.body_right, c.brush, &format!("{:.0}%", v * 100.0), sr(c, rect(r.right - 56.0, r.top, 42.0, h)));
+}
+
+/// O que as duas listas têm em comum.
+struct ListView<'a> {
+    busy: Option<&'a str>,
+    note: Option<&'static str>,
+    first: usize,
+}
+
+/// Título com a seta de voltar e o botão de procurar de novo. Devolve onde a lista começa.
+fn list_head(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, title: &str) -> f32 {
+    let pad = 14.0;
+    for (id, g, x) in [(PHit::ListBack, glyph::LEFT, pad - 4.0), (PHit::ListRefresh, "\u{E72C}", pw - pad - 28.0)] {
+        let r = rect(x, pad - 2.0, 32.0, 32.0);
+        let a = crate::hoverfx::mix(&r, hover == Some(id), 0.0, 0.15);
+        if a > 0.002 {
+            c.white(a);
+            c.fill_round(sr(c, r), c.s(16.0));
+        }
+        c.white(0.9);
+        text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, r));
+        hits.push((id, r));
+    }
+    c.white(0.95);
+    text::draw(c.d2d, &c.fonts.title, c.brush, title, sr(c, rect(pad + 36.0, pad + 4.0, pw - pad * 2.0 - 76.0, 20.0)));
+    pad + 42.0
+}
+
+/// Frase no lugar da lista (vazia, procurando, sem permissão). Devolve onde ela termina.
+fn list_note(c: &Ctx, pw: f32, y: f32, t: &str) -> f32 {
+    let full = vitral_core::i18n::tr(t);
+    // Quebra em linhas curtas: a caixa de texto do painel é de uma linha só.
+    let per = ((pw - 36.0) / 6.4) as usize;
+    let mut lines: Vec<String> = vec![String::new()];
+    let wide = |s: &str| s.chars().map(|c| if c as u32 > 0x2E80 { 2 } else { 1 }).sum::<usize>();
+    // Japonês e chinês não separam palavras com espaço: quebra em qualquer letra.
+    let parts: Vec<String> = if full.contains(' ') { full.split(' ').map(|w| format!("{w} ")).collect() } else { full.chars().map(String::from).collect() };
+    for w in parts {
+        if wide(lines.last().unwrap()) + wide(w.trim_end()) > per {
+            lines.push(String::new());
+        }
+        lines.last_mut().unwrap().push_str(&w);
+    }
+    c.white(0.65);
+    for (i, l) in lines.iter().enumerate() {
+        text::draw(c.d2d, &c.fonts.small, c.brush, l.trim_end(), sr(c, rect(18.0, y + 4.0 + i as f32 * 17.0, pw - 32.0, 16.0)));
+    }
+    y + 14.0 + lines.len() as f32 * 17.0
+}
+
+/// Fundo de uma linha da lista.
+fn list_row(c: &Ctx, r: D2D_RECT_F, on: bool, hover: bool) {
+    let a = crate::hoverfx::mix(&r, hover, if on { 0.13 } else { 0.05 }, if on { 0.17 } else { 0.11 });
+    c.white(a);
+    c.fill_round(sr(c, r), c.s(14.0));
+}
+
+/// Redes Wi-Fi por perto: escolher uma abre o botão de conectar (e a senha, se for nova).
+#[allow(clippy::too_many_arguments)]
+fn draw_networks(
+    c: &Ctx,
+    dw: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    pw: f32,
+    hits: &mut Vec<(PHit, D2D_RECT_F)>,
+    hover: Option<PHit>,
+    list: Option<&vitral_system::wlan::Listing>,
+    v: &ListView,
+    pick: Option<&[u8]>,
+    edit: &mut TextEdit,
+    focused: bool,
+) -> f32 {
+    use vitral_system::wlan::{Listing, Security};
+    let pad = 14.0;
+    let w = pw - pad * 2.0;
+    let mut y = list_head(c, pw, hits, hover, "Redes Wi-Fi");
+    let mut foot = vec![(PHit::WinNetworks, "Abrir no Windows")];
+    match list {
+        None => y = list_note(c, pw, y, "Procurando redes…"),
+        Some(Listing::NoAdapter) => y = list_note(c, pw, y, "Este PC não tem Wi-Fi, ou ele está desligado."),
+        Some(Listing::NeedsLocation) => {
+            y = list_note(c, pw, y, "O Windows só mostra as redes por perto aos programas com a Localização ligada. Ligue-a para escolher a rede por aqui, ou abra a lista do Windows.");
+            foot.insert(0, (PHit::Location, "Ligar a Localização"));
+        }
+        Some(Listing::Networks(n)) if n.is_empty() => y = list_note(c, pw, y, "Nenhuma rede por perto. O Wi-Fi está ligado?"),
+        Some(Listing::Networks(nets)) => {
+            let first = v.first.min(nets.len().saturating_sub(LIST_ROWS));
+            for (i, n) in nets.iter().enumerate().skip(first).take(LIST_ROWS) {
+                let open = pick == Some(n.raw.as_slice());
+                let known = n.profile.is_some();
+                let ask = open && !n.connected && !known && n.takes_password();
+                let r = rect(pad, y, w, 44.0);
+                let id = PHit::NetRow(i as u8);
+                list_row(c, rect(pad, y, w, if ask { 124.0 } else if open { 84.0 } else { 44.0 }), n.connected || open, hover == Some(id));
+                let g = match n.signal { 0..=25 => "\u{E872}", 26..=50 => "\u{E873}", 51..=75 => "\u{E874}", _ => glyph::WIFI };
+                if n.connected { c.accent(1.0) } else { c.white(0.9) }
+                text::draw(c.d2d, &c.fonts.icon, c.brush, g, sr(c, rect(pad + 8.0, y, 28.0, 44.0)));
+                c.white(0.95);
+                text::draw(c.d2d, &c.fonts.body, c.brush, &n.ssid, sr(c, rect(pad + 44.0, y + 4.0, w - 80.0, 20.0)));
+                let busy = v.busy == Some(n.ssid.as_str());
+                let sub = match n.security {
+                    _ if busy => "Conectando…",
+                    _ if n.connected => "Conectada",
+                    _ if known => "Salva",
+                    Security::Open | Security::Owe => "Aberta, sem senha",
+                    Security::Other => "Protegida (conecte pelo Windows)",
+                    _ => "Protegida",
+                };
+                c.white(0.55);
+                text::draw(c.d2d, &c.fonts.small, c.brush, sub, sr(c, rect(pad + 44.0, y + 23.0, w - 80.0, 16.0)));
+                if !matches!(n.security, Security::Open | Security::Owe) {
+                    c.white(0.5);
+                    text::draw(c.d2d, &c.fonts.small_icon, c.brush, "\u{E72E}", sr(c, rect(pad + w - 28.0, y, 16.0, 44.0)));
+                }
+                hits.push((id, r));
+                y += 44.0;
+                if ask {
+                    let e = rect(pad + 10.0, y, w - 20.0, 32.0);
+                    edit.draw(c, dw, &c.fonts.body, e, focused, hover == Some(PHit::Field(0)));
+                    hits.push((PHit::Field(0), e));
+                    y += 40.0;
+                }
+                if open {
+                    let b = rect(pad + 10.0, y, w - 20.0, 30.0);
+                    let label = if busy { "Conectando…" } else if n.connected { "Desconectar" } else if !known && n.security == Security::Other { "Abrir no Windows" } else { "Conectar" };
+                    pill_link(c, b, hover == Some(PHit::NetGo) && !busy, label);
+                    if !busy {
+                        hits.push((PHit::NetGo, b));
+                    }
+                    y += 40.0;
+                }
+                y += 6.0;
+            }
+            y = list_more(c, pw, y, first, nets.len());
+        }
+    }
+    if let Some(t) = v.note {
+        y = list_note(c, pw, y, t);
+    }
+    list_foot(c, pw, y, hits, hover, &foot)
+}
+
+/// "+3" quando a lista tem mais linhas do que cabem.
+fn list_more(c: &Ctx, pw: f32, y: f32, first: usize, n: usize) -> f32 {
+    if n <= LIST_ROWS {
+        return y;
+    }
+    c.white(0.5);
+    text::draw(c.d2d, &c.fonts.small_center, c.brush, &format!("{}–{} / {n}", first + 1, (first + LIST_ROWS).min(n)), sr(c, rect(14.0, y, pw - 28.0, 16.0)));
+    y + 20.0
+}
+
+fn list_foot(c: &Ctx, pw: f32, y: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, links: &[(PHit, &str)]) -> f32 {
+    let pad = 14.0;
+    let n = links.len() as f32;
+    let lw = (pw - pad * 2.0 - 8.0 * (n - 1.0)) / n;
+    for (k, (id, label)) in links.iter().enumerate() {
+        let r = rect(pad + k as f32 * (lw + 8.0), y + 4.0, lw, 32.0);
+        pill_link(c, r, hover == Some(*id), label);
+        hits.push((*id, r));
+    }
+    y + 36.0 + pad
+}
+
+/// Aparelhos Bluetooth pareados; os de som têm o botão de conectar.
+fn draw_devices(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>, list: Option<&[vitral_system::btdevices::BtDevice]>, v: &ListView) -> f32 {
+    let pad = 14.0;
+    let w = pw - pad * 2.0;
+    let mut y = list_head(c, pw, hits, hover, "Aparelhos Bluetooth");
+    match list {
+        None => y = list_note(c, pw, y, "Procurando aparelhos…"),
+        Some([]) => y = list_note(c, pw, y, "Nenhum aparelho pareado com este PC."),
+        Some(all) => {
+            let first = v.first.min(all.len().saturating_sub(LIST_ROWS));
+            for (i, d) in all.iter().enumerate().skip(first).take(LIST_ROWS) {
+                let id = PHit::DeviceGo(i as u8);
+                list_row(c, rect(pad, y, w, 44.0), d.connected, false);
+                if d.connected { c.accent(1.0) } else { c.white(0.75) }
+                text::draw(c.d2d, &c.fonts.icon, c.brush, if d.audio { glyph::HEADPHONE } else { glyph::BLUETOOTH }, sr(c, rect(pad + 8.0, y, 28.0, 44.0)));
+                let bw = if d.audio { 104.0 } else { 0.0 };
+                c.white(0.95);
+                text::draw(c.d2d, &c.fonts.body, c.brush, &d.name, sr(c, rect(pad + 44.0, y + 4.0, w - 56.0 - bw, 20.0)));
+                let busy = v.busy == Some(d.name.as_str());
+                let state = vitral_core::i18n::tr(if busy { "Aguarde…" } else if d.connected { "Conectado" } else { "Pareado" });
+                let sub = d.battery.map_or_else(|| state.to_string(), |b| format!("{state} · {b}%"));
+                c.white(0.55);
+                text::draw(c.d2d, &c.fonts.small, c.brush, &sub, sr(c, rect(pad + 44.0, y + 23.0, w - 56.0 - bw, 16.0)));
+                if d.audio && !busy {
+                    let b = rect(pad + w - bw - 2.0, y + 8.0, bw - 6.0, 28.0);
+                    pill_link(c, b, hover == Some(id), if d.connected { "Desconectar" } else { "Conectar" });
+                    hits.push((id, b));
+                }
+                y += 50.0;
+            }
+            y = list_more(c, pw, y, first, all.len());
+        }
+    }
+    if let Some(t) = v.note {
+        y = list_note(c, pw, y, t);
+    }
+    list_foot(c, pw, y, hits, hover, &[(PHit::BtSettings, "Parear aparelho novo")])
+}
+
+impl Panel {
+    fn in_list(&self) -> bool {
+        self.tab > 0 && matches!(self.kind, PanelKind::Net | PanelKind::Control)
+    }
+
+    fn enter_list(&mut self, tab: u8) {
+        self.tab = tab;
+        self.scroll = 0.0;
+        self.pick = None;
+        self.focus_edit = None;
+        self.kfocus = None;
+        self.data.lock().unwrap().note = None;
+    }
+
+    fn leave_list(&mut self) {
+        self.enter_list(0);
+        self.edits[0].take();
+    }
+
+    fn network(&self, i: usize) -> Option<vitral_system::wlan::Network> {
+        match &self.data.lock().unwrap().wifi {
+            Some(vitral_system::wlan::Listing::Networks(v)) => v.get(i).cloned(),
+            _ => None,
+        }
+    }
+
+    fn list_len(&self) -> usize {
+        let d = self.data.lock().unwrap();
+        match (self.tab, &d.wifi) {
+            (TAB_NETWORKS, Some(vitral_system::wlan::Listing::Networks(v))) => v.len(),
+            (TAB_DEVICES, _) => d.devices.as_ref().map_or(0, |v| v.len()),
+            _ => 0,
+        }
+    }
+}
+
+/// Roda `f` fora da interface e avisa o painel no fim. O painel fechou: o resultado se perde.
+fn in_background(p: &Panel, notify: HWND, f: impl FnOnce(&Mutex<PanelData>, &dyn Fn()) + Send + 'static) {
+    let data = p.data.clone();
+    let notify = notify.0 as isize;
+    let _ = std::thread::Builder::new().name("redes".into()).stack_size(256 * 1024).spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let post = || unsafe {
+            let _ = PostMessageW(Some(HWND(notify as *mut _)), WM_APP_PANEL_DATA, WPARAM(0), LPARAM(0));
+        };
+        f(&data, &post);
+        post();
+    });
+}
+
+/// Lê a lista aberta (redes ou aparelhos). `scan`: pede uma busca nova de redes, que leva uns segundos.
+fn load_list(p: &Panel, notify: HWND, scan: bool) {
+    if p.tab == TAB_DEVICES {
+        in_background(p, notify, |data, _| {
+            let v = vitral_system::btdevices::list();
+            data.lock().unwrap().devices = Some(v);
+        });
+        return;
+    }
+    in_background(p, notify, move |data, post| {
+        let v = vitral_system::wlan::list(scan);
+        let more = scan && matches!(v, vitral_system::wlan::Listing::Networks(_));
+        data.lock().unwrap().wifi = Some(v);
+        if more {
+            post();
+            std::thread::sleep(Duration::from_secs(4));
+            let v = vitral_system::wlan::list(false);
+            data.lock().unwrap().wifi = Some(v);
+        }
+    });
+}
+
+/// Conecta à rede escolhida (ou desconecta, se for a atual).
+fn connect_picked(p: &mut Panel, notify: HWND) {
+    use vitral_system::wlan::{self, Failure, Security};
+    let pick = p.pick.clone();
+    let net = match &p.data.lock().unwrap().wifi {
+        Some(wlan::Listing::Networks(v)) => v.iter().find(|n| Some(&n.raw) == pick.as_ref()).cloned(),
+        _ => None,
+    };
+    let Some(net) = net else { return };
+    if net.security == Security::Other && net.profile.is_none() && !net.connected {
+        // Rede de empresa: quem sabe pedir o login é o Windows.
+        open_uri("ms-availablenetworks:");
+        return;
+    }
+    let ask = net.profile.is_none() && net.takes_password() && !net.connected;
+    if ask && !wlan::valid_password(&p.edits[0].text) {
+        p.data.lock().unwrap().note = Some("A senha do Wi-Fi tem pelo menos 8 letras ou números.");
+        p.focus_edit = Some(0);
+        return;
+    }
+    {
+        let mut d = p.data.lock().unwrap();
+        if d.busy.is_some() {
+            return;
+        }
+        d.busy = Some(net.ssid.clone());
+        d.note = None;
+    }
+    let password = p.edits[0].take();
+    p.focus_edit = None;
+    in_background(p, notify, move |data, _| {
+        let note = if net.connected {
+            (!wlan::disconnect(&net)).then_some("O Windows não deixou desconectar.")
+        } else {
+            match wlan::connect(&net, &password) {
+                Ok(()) => None,
+                Err(Failure::NotConnected) if ask => Some("Não conectou. Confira a senha e tente de novo."),
+                Err(Failure::NotConnected) => Some("Não conectou. A rede pode estar longe ou com a senha trocada."),
+                Err(Failure::Refused(e)) => {
+                    log::warn!("wi-fi: o Windows recusou a conexão (erro {e})");
+                    Some("O Windows não aceitou o pedido. Tente pela lista do Windows.")
+                }
+            }
+        };
+        log::info!("wi-fi: {} {}", if net.connected { "desconectar" } else { "conectar" }, if note.is_none() { "ok" } else { "falhou" });
+        let v = wlan::list(false);
+        let mut d = data.lock().unwrap();
+        d.wifi = Some(v);
+        d.busy = None;
+        d.note = note;
+    });
+}
+
+/// Conecta ou desconecta um fone ou caixa de som.
+fn connect_device(p: &mut Panel, i: usize, notify: HWND) {
+    let dev = {
+        let mut d = p.data.lock().unwrap();
+        let Some(dev) = d.devices.as_ref().and_then(|v| v.get(i)).cloned() else { return };
+        if d.busy.is_some() {
+            return;
+        }
+        d.busy = Some(dev.name.clone());
+        d.note = None;
+        dev
+    };
+    in_background(p, notify, move |data, _| {
+        let ok = vitral_system::btdevices::set_connected(&dev, !dev.connected);
+        log::info!("bluetooth: {} {}", if dev.connected { "desconectar" } else { "conectar" }, if ok { "ok" } else { "falhou" });
+        let v = vitral_system::btdevices::list();
+        let mut d = data.lock().unwrap();
+        d.devices = Some(v);
+        d.busy = None;
+        d.note = (!ok).then_some("Não deu certo. O aparelho está ligado e por perto?");
+    });
 }
 
 /// O que a central de controle mostra.
@@ -4286,6 +5340,11 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         }
     }
     y += top_h + gap;
+    // Microfone, logo abaixo do volume.
+    if let Some(m) = v.audio.mic {
+        draw_mic(c, rect(pad, y, pw - pad * 2.0, MIC_H), hits, hover, m);
+        y += MIC_H + gap;
+    }
     // Bateria e saída de som em blocos largos.
     let (bt_title, bt_sub) = match v.bat {
         Some((charging, pct)) => (format!("{pct}%"), vitral_core::i18n::tr(if charging { "Carregando" } else { "Na bateria" }).into_owned()),
@@ -4319,13 +5378,13 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         hits.push((*id, r));
     }
     y += 50.0 + 5.0 + 15.0 + 14.0;
-    let lw = (pw - pad * 2.0 - 16.0) / 3.0;
-    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::Mixer, "Som"), (PHit::WinSettings, "Configurações")].into_iter().enumerate() {
-        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 32.0);
+    let lw = (pw - pad * 2.0 - 8.0) / 2.0;
+    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::Devices, "Aparelhos Bluetooth"), (PHit::Mixer, "Som"), (PHit::WinSettings, "Configurações")].into_iter().enumerate() {
+        let r = rect(pad + (k % 2) as f32 * (lw + 8.0), y + (k / 2) as f32 * 40.0, lw, 32.0);
         pill_link(c, r, hover == Some(id), label);
         hits.push((id, r));
     }
-    y + 32.0 + pad
+    y + 72.0 + pad
 }
 
 /// Fundo claro dos itens ligados (como um interruptor aceso).
@@ -4451,7 +5510,11 @@ fn draw_sound(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Optio
     hits.push((PHit::Mute, mr));
     c.white(0.9);
     text::draw(c.d2d, &c.fonts.title_right, c.brush, &if muted { vitral_core::i18n::tr("Mudo").into_owned() } else { format!("{:.0}%", v * 100.0) }, sr(c, rect(card.right - 90.0, card.bottom - 42.0, 76.0, 28.0)));
-    let y = y + top_h + 14.0;
+    let mut y = y + top_h + 14.0;
+    if let Some(m) = audio.mic {
+        draw_mic(c, rect(pad, y - 4.0, pw - pad * 2.0, MIC_H), hits, hover, m);
+        y += MIC_H + 6.0;
+    }
     draw_audio(c, pw, pad, y, hits, hover, audio) - 10.0 + pad
 }
 
@@ -4586,6 +5649,45 @@ fn draw_calendar(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn itens_da_barra_guardam_a_ordem_e_aceitam_itens_novos() {
+        let saved: Vec<String> = ["lixeira", "energia", "nao-existe", "lixeira"].iter().map(|s| s.to_string()).collect();
+        let v = Item::ordered(&saved, &LEFT_ITEMS);
+        assert_eq!(&v[..3], [Item::Trash, Item::Power, Item::Desktop]);
+        assert_eq!(v.len(), LEFT_ITEMS.len());
+        // Um item de um lado não aparece no outro.
+        assert_eq!(Item::ordered(&saved, &RIGHT_ITEMS), RIGHT_ITEMS);
+    }
+
+    #[test]
+    fn arrastar_troca_o_item_de_lugar() {
+        let mut v = RIGHT_ITEMS.to_vec();
+        move_item(&mut v, Item::Battery, Some(Item::Net), Some(Item::Lang));
+        assert_eq!(v, [Item::Battery, Item::Net, Item::Control, Item::Volume, Item::Lang]);
+        move_item(&mut v, Item::Battery, None, Some(Item::Volume));
+        assert_eq!(v, [Item::Net, Item::Control, Item::Volume, Item::Battery, Item::Lang]);
+        // Item de outro lado: nada muda.
+        move_item(&mut v, Item::Trash, None, None);
+        assert_eq!(v.len(), 5);
+    }
+
+    #[test]
+    fn modos_da_barra() {
+        assert_eq!(BarMode::from_setting(None), BarMode::Reserve);
+        for m in BarMode::ALL {
+            assert_eq!(BarMode::from_setting(Some(m.key())), m);
+            assert_eq!(m.next().next().next(), m);
+        }
+    }
+
+    #[test]
+    fn cada_item_tem_nome_proprio() {
+        let mut k: Vec<_> = Item::TOGGLES.iter().map(|i| i.key()).collect();
+        k.sort();
+        k.dedup();
+        assert_eq!(k.len(), Item::TOGGLES.len());
+    }
 
     #[test]
     fn calendar_math() {

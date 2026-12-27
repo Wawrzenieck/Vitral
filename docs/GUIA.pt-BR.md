@@ -89,8 +89,12 @@ Demonstração: `vitral.exe --prints --demo dock|dock-lupa`.
 
 - **Esquerda**: a **casinha** (vai direto para a área de trabalho; clique de novo para voltar às janelas), a **lupa** (clique: menu Iniciar do Vitral, com busca, apps mais usados e botões de energia; botão direito: menu do sistema), nome do app em uso, as **áreas de trabalho** (quando há mais de uma; clique para trocar) e, numa cápsula própria, as **informações**: uso das IAs (com o ícone de cada uma, numa ficha só por IA com a sessão de 5 h e a semana lado a lado, ex.: `5h 0% | sem 16%`; no painel, um bloco por IA com os dois limites juntos; **Conectar o Claude** abre o Claude Code para renovar o login; o **Gemini/Antigravity** aparece depois de instalar o Antigravity CLI do Google e ligar a consulta no botão direito da barra; o **ChatGPT** mostra o saldo geral, que desde dez/2026 é o mesmo do chat e do Codex: ao vivo com o Codex CLI instalado e a consulta ligada, senão pelo que o Codex gravou da última vez), foco (Pomodoro), clima e, se ligado, CPU e memória. Para devolver as informações à direita: botão direito na barra → "Informações do lado esquerdo".
 - **Direita**: o sistema: ícones da **bandeja** (os mesmos da área de notificação do Windows: clique, clique direito e dica ao parar o mouse), rede, som, bateria, data e hora. Opcional: uso de CPU e memória (botão direito na barra).
-- **Clique na rede**: só conexões: Wi-Fi e Bluetooth (liga/desliga), Projetar (Win+K), modo avião, ponto de acesso, VPN e atalhos.
-- **Clique no som**: só som: volume, mudo, saída de áudio e volume por app.
+- **Botão de energia** (à esquerda): desligar, reiniciar, suspender, bloquear e sair da conta. A **engrenagem** abre as Configurações do Vitral e a **chave inglesa**, o Painel de Controle do Windows.
+- **Central de controle** (as duas chavinhas, à direita): rede, som, brilho e microfone num painel só.
+- **Do seu jeito**: arraste um ícone pela barra para mudar a ordem. Botão direito nele → "Esconder", ou "Itens da barra" para escolher o que aparece (as mesmas chaves estão nas Configurações, página Barra superior).
+- **Espaço na tela** (botão direito na barra): reservar um espaço só dela (padrão), ficar por cima das janelas ou sumir sozinha até o mouse encostar no topo.
+- **Clique na rede**: só conexões: Wi-Fi e Bluetooth (liga/desliga), Projetar (Win+K), modo avião, ponto de acesso, VPN e atalhos. **Redes Wi-Fi** mostra as redes por perto e conecta ali mesmo, com a senha. **Aparelhos Bluetooth** mostra os aparelhos Bluetooth pareados; fones e caixas de som têm o botão de conectar. Redes de empresa e parear um aparelho novo continuam no Windows. Nas versões recentes do Windows 11, a lista de redes precisa da Localização ligada; o painel avisa e leva até lá.
+- **Clique no som**: só som: volume, mudo, volume e mudo do microfone, saída de áudio e volume por app.
 - **Clique na bateria**: bateria, brilho (tela do notebook ou monitor externo com DDC/CI) e energia.
 - **Servidores locais** (localhost, para quem programa): desligado por padrão; ligue no botão direito da barra → "Mostrar servidores locais (localhost)".
 - **Clique no relógio**: calendário do mês (setas ou rodinha trocam o mês).
@@ -132,8 +136,11 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 - **Grupos de apps**: botão direito no dock → "Novo grupo de apps". Solte atalhos ou programas em cima do grupo
   para adicioná-los (ou botão direito num app → "Adicionar a um grupo"); o clique mostra a lista dos apps do grupo.
 - **Dock em outro monitor**: botão direito no dock → "Posição na tela" → Monitor 1, 2, 3…
-- **Aviso de atualização**: quando a Loja ou o winget atualizam o Vitral, a ilha avisa a versão nova
-  (sem consultar a internet).
+- **Aviso de versão nova**: uma vez por dia o Vitral pergunta ao GitHub se saiu uma versão mais nova. Se saiu, a ilha avisa uma vez,
+  a engrenagem da barra ganha um pontinho azul e o botão direito na barra mostra "Baixar a versão…". Não envia nada sobre você e não
+  instala nada sozinho. Vem ligado; desligue nas Configurações → "Avisar quando sair versão nova".
+- **Microfone em uso**: quando um app abre o microfone, a ilha mostra o nome e o ícone dele (Configurações → Ilha).
+- **Notificações com o ícone do app**, quem mandou e o texto.
 - **Pilhas de pastas**: "Fixar uma pasta (pilha de arquivos)…" mostra os arquivos mais recentes num menu.
 - **Perfis do dock** (3 conjuntos de apps fixados) e **perfis do navegador** (Chrome, Edge, Brave, Vivaldi, Firefox):
   abrir ou fixar um perfil específico.

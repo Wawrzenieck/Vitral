@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows_core::{HSTRING, PCWSTR};
+use windows_core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::WM_APP_PRIVACY;
 
@@ -24,6 +26,8 @@ pub struct PrivacyState {
     pub camera: Option<String>,
     /// App usando o microfone, se houver.
     pub mic: Option<String>,
+    /// Quem é esse app: caminho do programa, ou o nome do pacote (apps da loja).
+    pub mic_id: Option<String>,
 }
 
 pub struct PrivacyWatcher {
@@ -153,22 +157,65 @@ pub fn app_name(sub: &str) -> String {
     name.to_string()
 }
 
-fn in_use(key: HKEY) -> Option<String> {
+/// Caminho do programa a partir do nome da chave ('#' no lugar das barras).
+fn exe_path(sub: &str) -> String {
+    sub.replace('#', "\\")
+}
+
+/// O programa (caminho completo, ou nome do pacote da loja) está mesmo aberto? O registro pode
+/// dizer "em uso" para sempre quando o app ou o PC caiu no meio do uso.
+fn running(id: &str, packaged: bool) -> bool {
+    let want = id.to_lowercase();
+    let file = want.rsplit('\\').next().unwrap_or(&want).to_string();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return true };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more && !found {
+            let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            if packaged {
+                found = family_of(e.th32ProcessID).is_some_and(|f| f.to_lowercase() == want);
+            } else if String::from_utf16_lossy(&e.szExeFile[..end]).to_lowercase() == file {
+                // Mesmo nome de arquivo: basta (nem todo processo deixa ler o caminho).
+                found = true;
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+/// Pacote da loja de um processo.
+fn family_of(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 128];
+        let mut len = buf.len() as u32;
+        let r = GetPackageFamilyName(h, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(h);
+        (r.is_ok() && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
+    }
+}
+
+/// Quem está usando agora: (nome curto, caminho ou pacote).
+fn in_use(key: HKEY) -> Option<(String, String)> {
     let in_use = |k: HKEY, sub: &str| qword(k, sub, "LastUsedTimeStop") == Some(0) && qword(k, sub, "LastUsedTimeStart").unwrap_or(0) != 0;
     for sub in subkeys(key) {
         if sub == "NonPackaged" {
             let mut np = HKEY::default();
             if unsafe { RegOpenKeyExW(key, &HSTRING::from("NonPackaged"), None, KEY_READ, &mut np) }.is_ok() {
-                let found = subkeys(np).into_iter().find(|s| in_use(np, s));
+                let found = subkeys(np).into_iter().find(|s| in_use(np, s) && running(&exe_path(s), false));
                 unsafe {
                     let _ = RegCloseKey(np);
                 }
                 if let Some(s) = found {
-                    return Some(app_name(&s));
+                    return Some((app_name(&s), exe_path(&s)));
                 }
             }
-        } else if in_use(key, &sub) {
-            return Some(app_name(&sub));
+        } else if in_use(key, &sub) && running(&sub, true) {
+            return Some((app_name(&sub), sub));
         }
     }
     None
@@ -182,10 +229,8 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
         return;
     }
     loop {
-        let now = PrivacyState {
-            camera: cam.as_ref().and_then(|w| in_use(w.key)),
-            mic: mic.as_ref().and_then(|w| in_use(w.key)),
-        };
+        let (mic_name, mic_id) = mic.as_ref().and_then(|w| in_use(w.key)).unzip();
+        let now = PrivacyState { camera: cam.as_ref().and_then(|w| in_use(w.key)).map(|c| c.0), mic: mic_name, mic_id };
         let changed = {
             let mut s = state.lock().unwrap();
             let c = *s != now;
@@ -201,7 +246,9 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
         let mut handles = vec![stop_event];
         handles.extend(cam.as_ref().map(|w| w.event));
         handles.extend(mic.as_ref().map(|w| w.event));
-        let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+        // Em uso: confere de vez em quando se o app não caiu sem avisar. Sem uso: dorme.
+        let wait = if now.camera.is_some() || now.mic.is_some() { 15_000 } else { INFINITE };
+        let r = unsafe { WaitForMultipleObjects(&handles, false, wait) };
         if stop.load(Relaxed) || r == WAIT_OBJECT_0 {
             break;
         }
@@ -216,6 +263,16 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Programa que caiu usando o microfone: o registro diz "em uso", mas ele não está aberto.
+    #[test]
+    fn dead_apps_do_not_count() {
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert!(running(&me, false));
+        assert!(!running("C:\\Teste\\nao-existe-mesmo.exe", false));
+        assert!(!running("Empresa.AppQueNaoExiste_123456789abcd", true));
+        assert_eq!(exe_path("C:#Program Files#Zoom#bin#Zoom.exe"), "C:\\Program Files\\Zoom\\bin\\Zoom.exe");
+    }
 
     #[test]
     fn names() {

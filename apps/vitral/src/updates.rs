@@ -1,4 +1,4 @@
-//! Aviso de versão nova (desligado de fábrica). Ligado, pergunta ao GitHub uma vez por dia qual é
+//! Aviso de versão nova (ligado de fábrica; desliga nas Configurações). Pergunta ao GitHub uma vez por dia qual é
 //! a versão publicada. Não manda nada sobre o PC ou a pessoa, não baixa e não instala.
 
 use std::sync::Mutex;
@@ -30,6 +30,11 @@ static RESULT: Mutex<Option<Answer>> = Mutex::new(None);
 pub fn due(last: Option<&str>, now: i64) -> bool {
     // Relógio do PC voltou no tempo: confere de novo.
     last.and_then(|t| t.parse::<i64>().ok()).is_none_or(|t| now - t >= EVERY || now < t)
+}
+
+/// Esta versão é mais nova que a instalada?
+pub fn newer(v: &str) -> bool {
+    matches!((numbers(v), numbers(env!("CARGO_PKG_VERSION"))), (Some(there), Some(here)) if there > here)
 }
 
 /// Pergunta fora da thread da tela.

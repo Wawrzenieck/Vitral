@@ -34,6 +34,7 @@ pub struct GlassWin {
     pub last_bg: Instant,
     region: Option<(i32, i32, i32, i32, i32)>,
     region_many: Option<u64>,
+    whole: bool,
     /// De qual parte do Vitral é este vidro (cada parte liga ou desliga o fundo ao vivo).
     pub kind: crate::appearance::Surface,
     /// Fica por cima das outras janelas (painéis); as Configurações não.
@@ -106,6 +107,7 @@ impl GlassWin {
                 last_bg: Instant::now() - std::time::Duration::from_secs(1),
                 region: None,
                 region_many: None,
+                whole: false,
             kind: crate::appearance::Surface::Panels,
             topmost: true,
             light: Default::default(),
@@ -152,6 +154,39 @@ impl GlassWin {
         Some(std::time::Duration::from_secs_f32(secs + 0.02))
     }
 
+    /// Some sem fechar a janela; devolve quanto tempo leva. `reappear` traz de volta.
+    pub fn vanish(&self) -> std::time::Duration {
+        let secs = if crate::appearance::reduced_motion() { 0.01 } else { 0.15 };
+        let _ = self.surface.animate_out(0.5, 0.0, 1.0, secs);
+        self.light.fade_out(secs * 0.8);
+        std::time::Duration::from_secs_f32(secs + 0.02)
+    }
+
+    pub fn reappear(&mut self) {
+        let still = crate::appearance::reduced_motion();
+        let _ = self.surface.animate_in(0.5, 0.0, 1.0, if still { 0.0 } else { -8.0 * self.scale }, if still { 0.01 } else { 0.2 });
+        self.light = Default::default();
+        self.region = None;
+        self.region_many = None;
+        self.bg_dirty = true;
+    }
+
+    /// A janela inteira recebe o mouse, não só as formas de vidro.
+    pub fn set_whole(&mut self, on: bool) {
+        self.whole = on;
+        self.region = None;
+        self.region_many = None;
+    }
+
+    /// Escondida: só as `h` primeiras linhas (invisíveis) continuam sentindo o mouse.
+    pub fn keep_strip(&mut self, h: i32) {
+        self.region = None;
+        self.region_many = None;
+        unsafe {
+            SetWindowRgn(self.hwnd, Some(CreateRectRgn(0, 0, self.rect.right - self.rect.left, h)), false);
+        }
+    }
+
     /// Só esmaece ao aparecer (sem crescer). Chame antes de `show`.
     pub fn fade_in(&self, secs: f32) {
         if !crate::appearance::reduced_motion() {
@@ -193,6 +228,9 @@ impl GlassWin {
             self.surface.resize(gpu, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32)?;
         }
         self.region = None;
+        if self.whole {
+            self.region_many = None;
+        }
         self.bg_dirty = true;
         Ok(())
     }
@@ -207,6 +245,16 @@ impl GlassWin {
 
     /// Várias formas: só elas recebem cliques; entre elas o clique passa adiante.
     fn apply_region_many(&mut self, shapes: &[ShapeRect]) {
+        if self.whole {
+            if self.region_many != Some(u64::MAX) {
+                self.region_many = Some(u64::MAX);
+                self.region = None;
+                unsafe {
+                    SetWindowRgn(self.hwnd, Some(CreateRectRgn(0, 0, self.rect.right - self.rect.left, self.rect.bottom - self.rect.top)), false);
+                }
+            }
+            return;
+        }
         let r = (self.params.corner_radius * self.scale * 2.0) as i32;
         let mut key: u64 = 1469598103934665603;
         for sh in shapes {

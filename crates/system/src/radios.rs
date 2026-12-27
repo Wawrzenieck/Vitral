@@ -12,7 +12,7 @@ pub struct Radios {
     pub bluetooth: Option<bool>,
 }
 
-fn wait<T: windows_core::RuntimeType + 'static>(op: IAsyncOperation<T>) -> windows_core::Result<T> {
+pub(crate) fn wait<T: windows_core::RuntimeType + 'static>(op: IAsyncOperation<T>) -> windows_core::Result<T> {
     let start = std::time::Instant::now();
     while op.Status()? == AsyncStatus::Started {
         if start.elapsed() > Duration::from_secs(5) {

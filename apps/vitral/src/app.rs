@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, HMONITOR, MONITOR_DEFAUL
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, SYSTEM_POWER_STATUS};
-use windows::Win32::System::SystemServices::{GUID_POWER_SAVING_STATUS, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
+use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObjectEx};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -318,6 +318,28 @@ pub fn menu_env<'a>() -> Option<crate::menu::Env<'a>> {
     }
 }
 
+/// Cada item da barra e a chave dele nas Configurações.
+const BAR_ITEMS: [(crate::preferences::Action, topbar::Item); 14] = {
+    use crate::preferences::Action as A;
+    use topbar::Item as I;
+    [
+        (A::BarDesktop, I::Desktop),
+        (A::BarGear, I::Settings),
+        (A::BarPanel, I::Panel),
+        (A::BarTrash, I::Trash),
+        (A::BarSearch, I::Search),
+        (A::BarPower, I::Power),
+        (A::BarApp, I::App),
+        (A::BarDesks, I::Desks),
+        (A::BarFocus, I::Focus),
+        (A::BarNet, I::Net),
+        (A::BarControl, I::Control),
+        (A::BarVolume, I::Volume),
+        (A::BarBattery, I::Battery),
+        (A::BarLang, I::Lang),
+    ]
+};
+
 struct Gfx {
     gpu: Gpu,
     surface: Surface,
@@ -329,6 +351,8 @@ struct Gfx {
     art: Option<(usize, ID2D1Bitmap1, Option<ID2D1Bitmap1>)>,
     /// A capa que está saindo (troca de música) e o fundo dela.
     art_prev: Option<(ID2D1Bitmap1, Option<ID2D1Bitmap1>)>,
+    /// Ícones dos últimos apps que avisaram algo (no máximo 4).
+    notice_icons: Vec<(String, ID2D1Bitmap1)>,
 }
 
 pub struct App {
@@ -413,6 +437,10 @@ pub struct App {
     google: Option<crate::googlebar::Watcher>,
     toast_read_at: Option<Instant>,
     toast_last: Option<(String, Instant)>,
+    /// App com o microfone aberto agora e o último já avisado.
+    mic_app: Option<String>,
+    mic_told: Option<(String, Instant)>,
+    born: Instant,
     /// Atalhos de links da ilha (None = ainda não lidos de `links.txt`).
     links: Option<Vec<String>>,
     /// Aba de notas: caixa de texto, nota sendo editada (None = nova) e se está digitando.
@@ -772,6 +800,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             google: None,
             toast_read_at: None,
             toast_last: None,
+            mic_app: None,
+            mic_told: None,
+            born: Instant::now(),
             links: None,
             note_edit: None,
             note_id: None,
@@ -1008,6 +1039,11 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         }
         let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
         let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+        // Cada 1% da bateria e o carregador: em alguns PCs o aviso antigo (PBT_APMPOWERSTATUSCHANGE)
+        // só chega ao ligar ou desligar o carregador, e o número ficava parado.
+        for g in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE] {
+            let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
         // Brilho da tela do notebook (monitores externos não avisam).
         let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
         if !tests {
@@ -1017,7 +1053,6 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             app.quality = Quality::Economia;
         }
         // Aviso de atualização: a Loja ou o winget trocaram a versão desde a última abertura.
-        // (O Vitral não consulta a internet para isso.)
         if !tests && app.opts.demo.is_none() {
             let now_v = env!("CARGO_PKG_VERSION");
             let prev = app.settings.get("versao").map(String::from);
@@ -1557,7 +1592,7 @@ impl App {
                 false
             }
         });
-        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None, art_prev: None });
+        self.gfx = Some(Gfx { gpu, surface, glass, brush, fonts, art: None, art_prev: None, notice_icons: Vec::new() });
         if had_bar {
             if let Some(t) = &mut self.tray {
                 t.reset_bitmaps();
@@ -2073,7 +2108,7 @@ impl App {
                 art_px: self.media_art.as_ref().map(|a| a.width as f32).unwrap_or(1.0),
                 accent: accent_now,
             });
-            let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness, glass: (shape, self.params.corner_radius * self.scale) };
+            let extra = draw::Extra { now, agents: self.agents.list(), cursor: self.cursor, list: &list, volume: vol_now, brightness: self.brightness, glass: (shape, self.params.corner_radius * self.scale), icons: &g.notice_icons };
             // Conteúdo novo entra subindo um pouquinho enquanto aparece.
             let mut inner = visible;
             if !crate::appearance::reduced_motion() {
@@ -2205,7 +2240,11 @@ impl App {
             b.set_fullscreen(fs);
         }
         if fs != self.hidden_fullscreen {
-            log::info!("tela cheia {}", if fs { "detectada: escondendo a ilha" } else { "terminou: mostrando a ilha" });
+            if fs {
+                log::info!("tela cheia detectada: escondendo a ilha ({})", sys::fullscreen_reason(self.hmon, self.hwnd));
+            } else {
+                log::info!("tela cheia terminou: mostrando a ilha");
+            }
             self.hidden_fullscreen = fs;
             self.set_visible_state();
         }
@@ -2448,6 +2487,16 @@ impl App {
             return;
         }
         let n = unsafe { Box::from_raw(lp.0 as *mut crate::toasts::Notification) };
+        if n.mic {
+            if self.game_mode || self.flow_fx.quiet {
+                return;
+            }
+            let icon = self.notice_icon(&n);
+            self.island.show_popup(Popup::Notice { app: String::new(), title: crate::text::trf("{} está usando o microfone", &n.app), body: String::new(), mic: true, icon }, Instant::now());
+            self.set_visible_state();
+            self.dirty = true;
+            return;
+        }
         if self.toasts.is_none() || self.game_mode || self.flow_fx.quiet {
             return;
         }
@@ -2458,16 +2507,49 @@ impl App {
         self.toast_last = Some((key, Instant::now()));
         let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
+        let icon = self.notice_icon(&n);
         let popup = if self.flow_fx.privacy {
             // Modo privacidade: só quem mandou, sem o conteúdo.
             let app = if n.app.is_empty() { vitral_core::i18n::tr("Nova notificação").into_owned() } else { cut(&n.app, 40) };
-            Popup::Notice { app: String::new(), title: app, body: String::new() }
+            Popup::Notice { app: String::new(), title: app, body: String::new(), mic: false, icon }
         } else {
-            Popup::Notice { app: cut(&n.app, 40), title: cut(&n.title, 80), body: cut(&n.body, 160) }
+            Popup::Notice { app: cut(&n.app, 40), title: cut(&n.title, 80), body: cut(&n.body, 160), mic: false, icon }
         };
         self.island.show_popup(popup, Instant::now());
         self.set_visible_state();
         self.dirty = true;
+    }
+
+    /// Carrega o ícone do app do aviso e devolve a chave dele (vazia = sem ícone).
+    fn notice_icon(&mut self, n: &crate::toasts::Notification) -> String {
+        let (Some(app), Some(g)) = (&n.from, &mut self.gfx) else { return String::new() };
+        if !g.notice_icons.iter().any(|(k, _)| *k == app.launch) {
+            let px = (26.0 * self.scale).ceil() as u32;
+            let Some(b) = crate::apps::load_icon(&g.gpu, app, px.max(32)) else { return String::new() };
+            if g.notice_icons.len() >= 4 {
+                g.notice_icons.remove(0);
+            }
+            g.notice_icons.push((app.launch.clone(), b));
+        }
+        app.launch.clone()
+    }
+
+    /// Um app começou a usar o microfone (ou parou): avisa uma vez por app.
+    fn on_mic_use(&mut self, app: Option<String>, id: Option<String>) {
+        let before = std::mem::replace(&mut self.mic_app, app.clone());
+        let Some(app) = app.filter(|a| before.as_ref() != Some(a)) else { return };
+        // Ao abrir o Vitral, quem já estava usando não é novidade.
+        if self.born.elapsed() < Duration::from_secs(5) || self.opts.demo.is_some() || self.opts.quit_after.is_some() {
+            return;
+        }
+        // Programas que ligam e desligam o microfone sem parar avisam no máximo uma vez por minuto.
+        if self.mic_told.as_ref().is_some_and(|(a, t)| *a == app && t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        self.mic_told = Some((app.clone(), Instant::now()));
+        if self.settings.get_bool("aviso_microfone", true) && !self.game_mode && !self.flow_fx.quiet {
+            crate::toasts::mic_async(self.hwnd, app, id);
+        }
     }
 
     fn sync_desktop_info(&mut self) {
@@ -3074,6 +3156,7 @@ impl App {
                 }
                 b.search_key = self.search_key;
                 self.topbar = Some(b);
+                self.sync_new_version();
                 self.start_tray();
                 if self.trash_watch.is_none() {
                     self.trash_watch = crate::shellitems::watch(self.hwnd);
@@ -3188,6 +3271,9 @@ impl App {
                 self.island.mic_muted = muted;
                 self.island.show_popup(Popup::Mic { muted, name }, Instant::now());
                 self.dirty = true;
+                if let Some(b) = &mut self.topbar {
+                    b.mic_changed(muted);
+                }
             }
             None => log::warn!("microfone: nenhum microfone encontrado"),
         }
@@ -3808,6 +3894,10 @@ impl App {
                 self.settings.set_bool("barra_superior", false);
                 self.save_settings();
                 self.stop_topbar();
+            }
+            topbar::Request::MicMuted(muted) => {
+                self.island.mic_muted = muted;
+                self.dirty = true;
             }
             topbar::Request::Pomodoro => self.sync_pomodoro(),
             topbar::Request::SearchKey => {
@@ -5491,10 +5581,12 @@ impl App {
                 self.island.agents_shown = 4;
                 self.island.agents_panel = true;
             }
-            "barra-controles" | "barra-central" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-clima" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" => {
+            "barra-controles" | "barra-central" | "barra-som" | "barra-energia" | "barra-ias" | "barra-calendario" | "barra-agenda" | "barra-clima" | "barra-foco" | "barra-tarefas" | "barra-notas" | "barra-lembretes" | "barra-redes" | "barra-aparelhos" => {
                 let (kind, tab) = match what {
                     "barra-controles" => (topbar::PanelKind::Net, 0),
                     "barra-central" => (topbar::PanelKind::Control, 0),
+                    "barra-redes" => (topbar::PanelKind::Net, 1),
+                    "barra-aparelhos" => (topbar::PanelKind::Control, 2),
                     "barra-som" => (topbar::PanelKind::Sound, 0),
                     "barra-energia" => (topbar::PanelKind::Power, 0),
                     "barra-ias" => (topbar::PanelKind::Ai, 0),
@@ -5563,6 +5655,29 @@ impl App {
             "microfone-mudo" => {
                 self.island.mic_muted = true;
                 self.island.show_popup(Popup::Mic { muted: true, name: "Microfone USB".into() }, now);
+            }
+            "aviso-app" | "microfone-app" => {
+                // Aviso inventado, com o ícone do Bloco de Notas.
+                let mic = what == "microfone-app";
+                let from = Some(crate::apps::AppRef::from_launch("C:\\Windows\\System32\\notepad.exe"));
+                let n = crate::toasts::Notification { app: "Bloco de Notas".into(), title: "Ana".into(), body: "Chego em 10 min, pode pedir o café.".into(), mic, from };
+                let icon = self.notice_icon(&n);
+                self.island.show_popup(if mic {
+                    Popup::Notice { app: String::new(), title: crate::text::trf("{} está usando o microfone", &n.app), body: String::new(), mic, icon }
+                } else {
+                    Popup::Notice { app: n.app, title: n.title, body: n.body, mic, icon }
+                }, now);
+            }
+            "barra-borda" => {
+                if let Some(b) = &mut self.topbar {
+                    b.demo_edge();
+                }
+            }
+            "barra-versao" => {
+                if let Some(b) = &mut self.topbar {
+                    b.new_version = Some("9.9.9".into());
+                    b.dirty = true;
+                }
             }
             "notch" => {
                 self.island.notch = true;
@@ -5917,6 +6032,7 @@ impl App {
         };
         let n_ignored = self.settings.get("historico_ignorar").unwrap_or("").split(',').filter(|s| !s.trim().is_empty()).count();
         let clip_ignored = if n_ignored == 0 { "Nenhum".to_string() } else { n_ignored.to_string() };
+        let bar_hidden = topbar::Item::hidden(&self.settings);
         let values = [
             (Action::Contrast, if flag("contraste_alto", false) { "Alto" } else { "Automático" }),
             (Action::Motion, if flag("movimento_reduzido", false) { "Reduzido" } else { "Automático" }),
@@ -5968,6 +6084,9 @@ impl App {
             (Action::Taskbar, if self.safe_mode || self.dock.is_none() { "Indisponível" } else { state(self.taskbar_hidden) }),
             (Action::Bar, state(self.topbar.is_some())),
             (Action::Floating, state(flag("barra_flutuante", true))),
+            (Action::BarMode, topbar::BarMode::from_setting(self.settings.get(topbar::BarMode::KEY)).label()),
+            (Action::BarReset, "Voltar"),
+            (Action::MicNotice, state(flag("aviso_microfone", true))),
             (Action::Stats, state(flag("barra_cpu_memoria", false))),
             (Action::Tray, state(flag("barra_bandeja", true))),
             (Action::SearchKey, find_key),
@@ -6025,7 +6144,7 @@ impl App {
             (Action::SunWindows, state(flag("sol_tema_windows", false))),
             (Action::Accent, match self.settings.get("destaque") { Some("windows") => "Do Windows", Some("papel") => "Do papel de parede", _ => "Azul" }),
             (Action::Usage, usage.as_str()),
-            (Action::UpdateCheck, state(flag("avisar_versao", false))),
+            (Action::UpdateCheck, state(flag("avisar_versao", true))),
             (Action::Export, "Exportar"),
             (Action::Import, "Importar"),
             (Action::RestoreSettings, "Restaurar"),
@@ -6053,6 +6172,7 @@ impl App {
             (Action::RestartPart, "Escolher"),
         ]
         .into_iter()
+        .chain(BAR_ITEMS.iter().map(|(act, i)| (*act, state(!bar_hidden.contains(i)))))
         .chain(TWEAK_ROWS.iter().map(|(act, key, steps, labels, def)| (*act, tweak_label(&self.settings, key, steps, labels, *def)))).map(|(action, value)| (action, value.to_string())).collect();
         let (flow, flow_editor) = self.flow_rows();
         Snapshot {
@@ -6532,6 +6652,27 @@ impl App {
                     bar.apply_preferences(&self.settings);
                 }
             }
+            BarMode | BarReset => {
+                if action == BarMode {
+                    let m = topbar::BarMode::from_setting(self.settings.get(topbar::BarMode::KEY)).next();
+                    self.settings.set(topbar::BarMode::KEY, m.key());
+                } else {
+                    self.settings.set(topbar::Item::HIDDEN, "");
+                    self.settings.set(topbar::Item::ORDER, "");
+                }
+                if let Some(bar) = &mut self.topbar {
+                    bar.apply_preferences(&self.settings);
+                }
+            }
+            a if BAR_ITEMS.iter().any(|(x, _)| *x == a) => {
+                if let Some((_, item)) = BAR_ITEMS.iter().find(|(x, _)| *x == a) {
+                    item.toggle(&mut self.settings);
+                }
+                if let Some(bar) = &mut self.topbar {
+                    bar.apply_preferences(&self.settings);
+                }
+            }
+            MicNotice => self.toggle_preference("aviso_microfone", true),
             Tray => {
                 self.toggle_preference("barra_bandeja", true);
                 if self.settings.get_bool("barra_bandeja", true) && self.topbar.is_some() {
@@ -7035,7 +7176,8 @@ impl App {
                 self.apply_window_keys();
             }
             UpdateCheck => {
-                self.toggle_preference("avisar_versao", false);
+                self.toggle_preference("avisar_versao", true);
+                self.sync_new_version();
                 self.check_version(true);
             }
             TweakReset => {
@@ -7066,9 +7208,20 @@ impl App {
         self.settings.save_later();
     }
 
+    /// O pontinho da engrenagem e o "Baixar a versão X" do menu ficam até a pessoa atualizar.
+    fn sync_new_version(&mut self) {
+        let v = self.settings.get("versao_nova").filter(|v| self.settings.get_bool("avisar_versao", true) && crate::updates::newer(v)).map(str::to_string);
+        if let Some(b) = &mut self.topbar
+            && b.new_version != v
+        {
+            b.new_version = v;
+            b.dirty = true;
+        }
+    }
+
     /// Pergunta se há versão nova: uma vez por dia, só com a opção ligada (ou já, se `asked`).
     fn check_version(&mut self, asked: bool) {
-        if !self.settings.get_bool("avisar_versao", false) || self.opts.demo.is_some() || self.opts.quit_after.is_some() {
+        if !self.settings.get_bool("avisar_versao", true) || self.opts.demo.is_some() || self.opts.quit_after.is_some() {
             return;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -7084,6 +7237,8 @@ impl App {
         use vitral_core::i18n::tr;
         match crate::updates::take() {
             Some(Answer::New(v)) => {
+                self.settings.set("versao_nova", &v);
+                self.sync_new_version();
                 // Cada versão é avisada uma vez só.
                 if asked || self.settings.get("versao_avisada") != Some(v.as_str()) {
                     self.settings.set("versao_avisada", &v);
@@ -7118,7 +7273,16 @@ impl App {
 
     /// Carregador ligado/desligado e bateria fraca.
     fn on_power_change(&mut self) {
-        let Some((ac, pct)) = power_status() else { return };
+        let Some((ac, pct)) = power_status() else {
+            // A bateria saiu (ou o Windows não sabe mais dela): melhor sem número do que com um velho.
+            if self.power.take().is_some()
+                && let Some(b) = &mut self.topbar
+            {
+                b.battery = None;
+                b.dirty = true;
+            }
+            return;
+        };
         let now = Instant::now();
         let old = self.power.replace((ac, pct));
         if let Some(b) = &mut self.topbar {
@@ -7940,12 +8104,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.on_power_change();
                 }
                 if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+                    a.on_power_change();
                     a.flow_clock_changed();
                     a.night.reapply(&a.settings);
                     let _ = SetTimer(Some(hwnd), TIMER_RESUME, RESUME_MS, None);
                 }
                 if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
+                    if s.PowerSetting == GUID_BATTERY_PERCENTAGE_REMAINING || s.PowerSetting == GUID_ACDC_POWER_SOURCE {
+                        a.on_power_change();
+                    }
                     if s.PowerSetting == GUID_POWER_SAVING_STATUS && s.DataLength >= 1 {
                         let on = s.Data[0] != 0;
                         if on != a.battery_saver {
@@ -8197,6 +8365,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         steps.done("IAs e portas");
                         // O Windows avisa quando a conexão muda; isto só acompanha a força do sinal.
                         a.bar_ticks = a.bar_ticks.wrapping_add(1);
+                        if a.bar_ticks % 30 == 0 {
+                            // Rede de segurança: uma leitura barata por minuto.
+                            a.on_power_change();
+                        }
                         if a.bar_ticks % 15 == 0 {
                             if let Some(n) = &a.net {
                                 n.refresh();
@@ -8480,6 +8652,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.island.set_call(st.mic.as_deref(), Instant::now());
                     a.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
                     a.dirty = true;
+                    a.on_mic_use(st.mic, st.mic_id);
                     let meeting = a.island.camera || a.island.mic;
                     a.flow_meeting(meeting);
                 }

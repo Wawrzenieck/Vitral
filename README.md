@@ -9,7 +9,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 
 **English** · [Português](README.pt-BR.md)
 
-[**Download**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) ·
+[**Download**](https://github.com/Wawrzenieck/Vitral/releases/latest) ·
 [**Watch the video**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-en.mp4) ·
 [**Full guide**](docs/GUIDE.md)
 
@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> **Current version: 0.9.0.** Vitral is constantly updated, with new features and improvements.
+> **Current version: 0.10.0.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 
@@ -83,7 +83,7 @@ Chinese. Vitral starts in the language of your Windows.
 
 ## Install
 
-1. Download `Instalar-Vitral.exe` from the [release page](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) and open it.
+1. Download `Instalar-Vitral.exe` from the [release page](https://github.com/Wawrzenieck/Vitral/releases/latest) and open it.
 2. Windows may show "Windows protected your PC", because the program is not digitally signed yet. Choose **More info**, then **Run anyway**.
 
 It installs for your user only and does not need administrator rights. To remove it: Windows Settings › Apps › Vitral.
@@ -118,7 +118,7 @@ light glass) have not been measured yet. Every number, good or bad, is in [BENCH
 
 - No ads and no usage tracking.
 - Settings stay on your PC, in `%APPDATA%\Vitral`.
-- The internet is used only by features that need it, such as lyrics (LRCLIB), weather (Open-Meteo) and AI usage. Lyrics are on by default and can be turned off.
+- The internet is used only by features that need it, such as lyrics (LRCLIB), weather (Open-Meteo), AI usage and the new version notice (one question to GitHub a day). Lyrics and the version notice are on by default and can be turned off.
 - Nothing is injected into Windows Explorer.
 
 ## For developers

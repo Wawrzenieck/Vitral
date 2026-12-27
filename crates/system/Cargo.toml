@@ -10,3 +10,4 @@ publish.workspace = true
 log.workspace = true
 windows.workspace = true
 windows-core.workspace = true
+windows-collections.workspace = true

@@ -94,8 +94,9 @@ pub enum Popup {
     Reminder { text: String, items: Vec<String> },
     /// A tecla do microfone ligou ou desligou o mudo.
     Mic { muted: bool, name: String },
-    /// Notificação de outro app (lida do balão do Windows).
-    Notice { app: String, title: String, body: String },
+    /// Notificação de outro app (lida do balão do Windows) ou app usando o microfone (`mic`).
+    /// `icon`: chave do ícone do app já carregado (vazia = sem ícone).
+    Notice { app: String, title: String, body: String, mic: bool, icon: String },
     /// Caps Lock ou Num Lock mudou.
     Lock { caps: bool, on: bool },
     /// Pendrive ou disco externo conectado/removido (letra da unidade).
@@ -127,6 +128,7 @@ impl Popup {
             Popup::Reminder { .. } => Duration::from_millis(20000),
             Popup::Mic { .. } => Duration::from_millis(1800),
             Popup::Lock { .. } => Duration::from_millis(1400),
+            Popup::Notice { mic: true, .. } => Duration::from_millis(3500),
             Popup::Notice { .. } => Duration::from_millis(6000),
             Popup::Drive { connected: true, .. } => Duration::from_millis(5000),
             Popup::Drive { .. } => Duration::from_millis(2500),
@@ -688,7 +690,7 @@ impl Island {
 
     /// Ícones pequenos na pílula: câmera, microfone, agente e Caps Lock.
     pub fn indicators(&self) -> u32 {
-        self.camera as u32 + (self.mic || self.mic_muted) as u32 + self.agents_active() as u32 + self.caps as u32
+        self.camera as u32 + self.mic as u32 + self.agents_active() as u32 + self.caps as u32
     }
 
     pub fn agents_active(&self) -> bool {

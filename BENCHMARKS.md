@@ -606,3 +606,16 @@ No registro do uso real (23 e 24/12), a tarefa de 2 s da barra segurou a tela 10
 
 Desligados, os módulos novos não criam janela nem carregam DLL a mais (a `coremessaging.dll` só entra com o vidro Leve).
 **Falta medir com `medir.ps1`:** núcleo com 1 dock (comparar com 12–25 MB de antes), com 3 docks (estimativa de 3–5 MB por dock extra), vidro Leve contra "Com refração", neve ligada, pico ao minimizar com o gênio e as até 8 fotos de janela guardadas (estimativa de 100–300 KB cada).
+
+## 2026-12-27 — 0.10.0: barra do seu jeito, redes e aparelhos no painel, microfone e aviso de versão
+
+Win 10, build release, as versões 0.9.0 e 0.10.0 abertas ao mesmo tempo, em demonstração (sem o dock e sem o uso real). Medida curta: 15 a 20 s parado, depois de 5 s.
+
+| Cenário parado | 0.9.0 | 0.10.0 |
+|---|---|---|
+| Ilha e barra, memória reservada (2 cópias de cada) | 69,9 e 70,4 MB | 70,3 e 71,2 MB |
+| Ilha e barra, CPU | 0% (dois pulsos de 16 ms e um de 141 ms) | 0% (nenhum pulso em 20 s) |
+
+Na primeira rodada a 0.10.0 marcou 0,33% por um trabalho único da abertura; na segunda, foi a 0.9.0 que teve esse pulso. Parado, sem diferença.
+A memória reservada não é a da meta (que é a memória privada em uso): durante a medida o Windows tinha recolhido quase tudo das quatro cópias (0,3 a 0,6 MB), então esse número não serve para comparar. No registro do próprio programa, com um painel aberto, a 0.10.0 usou de 16 a 19 MB.
+**Falta medir:** `medir.ps1` de 10 minutos no uso real, com dock, barra e ilha.

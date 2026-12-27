@@ -9,7 +9,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 
 [English](README.md) · **Português**
 
-[**Baixar**](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) ·
+[**Baixar**](https://github.com/Wawrzenieck/Vitral/releases/latest) ·
 [**Ver o vídeo**](https://github.com/Wawrzenieck/Vitral/releases/download/v0.9.0/Vitral-video-pt.mp4) ·
 [**Guia completo**](docs/GUIA.pt-BR.md)
 
@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.9.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.10.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -83,7 +83,7 @@ O Vitral abre no idioma do seu Windows.
 
 ## Instalar
 
-1. Baixe `Instalar-Vitral.exe` na [página da versão](https://github.com/Wawrzenieck/Vitral/releases/tag/v0.9.0) e abra.
+1. Baixe `Instalar-Vitral.exe` na [página da versão](https://github.com/Wawrzenieck/Vitral/releases/latest) e abra.
 2. O Windows pode mostrar "O Windows protegeu o computador", porque o programa ainda não tem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 
 Ele instala só para o seu usuário e não pede administrador. Para remover: Configurações do Windows › Aplicativos › Vitral.
@@ -118,7 +118,7 @@ monitor, neve e vidro leve) ainda não foram medidos. Todos os números, bons ou
 
 - Sem anúncios e sem rastreamento de uso.
 - As configurações ficam no seu PC, em `%APPDATA%\Vitral`.
-- Só usam a internet as funções que precisam dela, como letras (LRCLIB), clima (Open-Meteo) e uso das IAs. As letras vêm ligadas e podem ser desligadas.
+- Só usam a internet as funções que precisam dela, como letras (LRCLIB), clima (Open-Meteo), uso das IAs e o aviso de versão nova (uma pergunta por dia ao GitHub). As letras e o aviso de versão vêm ligados e podem ser desligados.
 - Nada é injetado no Explorador do Windows.
 
 ## Para quem programa

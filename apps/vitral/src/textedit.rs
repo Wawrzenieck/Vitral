@@ -40,11 +40,17 @@ pub struct TextEdit {
     /// Último lugar desenhado (pixels) e deslocamento da rolagem.
     last: Option<D2D_RECT_F>,
     scroll: f32,
+    /// Senha: mostra bolinhas e não deixa copiar.
+    secret: bool,
 }
 
 impl TextEdit {
     pub fn new(placeholder: &'static str, multiline: bool) -> Self {
-        Self { text: String::new(), caret: 0, anchor: 0, multiline, placeholder, max_len: if multiline { 20_000 } else { 600 }, last: None, scroll: 0.0 }
+        Self { text: String::new(), caret: 0, anchor: 0, multiline, placeholder, max_len: if multiline { 20_000 } else { 600 }, last: None, scroll: 0.0, secret: false }
+    }
+
+    pub fn password(placeholder: &'static str) -> Self {
+        Self { secret: true, max_len: 64, ..Self::new(placeholder, false) }
     }
 
     pub fn set(&mut self, s: &str) {
@@ -211,7 +217,7 @@ impl TextEdit {
             }
             v if ctrl && (v == VIRTUAL_KEY(b'C' as u16) || v == VIRTUAL_KEY(b'X' as u16)) => {
                 let (a, b) = self.sel();
-                if a < b {
+                if a < b && !self.secret {
                     copy(hwnd, &self.text[a..b]);
                     if v == VIRTUAL_KEY(b'X' as u16) {
                         self.replace_sel("");
@@ -243,6 +249,10 @@ impl TextEdit {
     }
 
     fn u16_index(&self, byte: usize) -> u32 {
+        if self.secret {
+            // Uma bolinha por letra.
+            return self.text[..byte].chars().count() as u32;
+        }
         self.text[..byte].encode_utf16().count() as u32
     }
 
@@ -252,13 +262,13 @@ impl TextEdit {
             if n >= u16i {
                 return k;
             }
-            n += c.len_utf16() as u32;
+            n += if self.secret { 1 } else { c.len_utf16() as u32 };
         }
         self.text.len()
     }
 
     fn layout(&self, dw: &IDWriteFactory, fmt: &IDWriteTextFormat, w: f32, h: f32) -> Option<IDWriteTextLayout> {
-        let wide: Vec<u16> = self.text.encode_utf16().collect();
+        let wide: Vec<u16> = if self.secret { self.text.chars().map(|_| 0x25CF).collect() } else { self.text.encode_utf16().collect() };
         unsafe {
             let l = dw.CreateTextLayout(&wide, fmt, w.max(1.0), h.max(1.0)).ok()?;
             if self.multiline {

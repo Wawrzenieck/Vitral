@@ -19,6 +19,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::apps::AppRef;
+
 pub const WM_APP_TOAST: u32 = WM_APP + 49;
 
 static OWNER: AtomicIsize = AtomicIsize::new(0);
@@ -80,6 +82,10 @@ pub struct Notification {
     pub app: String,
     pub title: String,
     pub body: String,
+    /// Não é um balão: o app começou a usar o microfone.
+    pub mic: bool,
+    /// O app, para o ícone.
+    pub from: Option<AppRef>,
 }
 
 pub struct Watcher {
@@ -169,12 +175,50 @@ pub fn host_alive(pid: u32) -> bool {
 /// Lê o balão numa thread curta (a leitura conversa com outro processo e pode demorar)
 /// e devolve o resultado ao dono como `WM_APP_TOAST` com lparam = Box<Notification>.
 pub fn read_async(owner: HWND, toast: HWND) {
-    let (owner, toast) = (owner.0 as isize, toast.0 as isize);
-    let _ = std::thread::Builder::new().name("notificação".into()).stack_size(256 * 1024).spawn(move || {
-        // O conteúdo do balão chega um instante depois da janela.
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        let read = read(HWND(toast as *mut _));
-        if let Some(n) = read {
+    let toast = toast.0 as isize;
+    in_background(owner, move || {
+        // O conteúdo do balão chega um instante depois da janela, e às vezes em partes (o texto
+        // antes do nome de quem mandou): sem título, espera mais um pouco e lê de novo.
+        let mut last = None;
+        for wait in [250, 200, 350] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let texts = texts(HWND(toast as *mut _));
+            let whole = texts.iter().any(|(i, _)| i == "TitleText");
+            if let Some(n) = parse(texts) {
+                last = Some(n);
+            }
+            if whole {
+                break;
+            }
+        }
+        let mut n = last?;
+        n.from = find_app(&n.app);
+        Some(n)
+    });
+}
+
+/// Um app abriu o microfone: acha o ícone dele e avisa o dono pelo mesmo caminho.
+/// `id`: caminho do programa ou nome do pacote (apps da loja).
+pub fn mic_async(owner: HWND, app: String, id: Option<String>) {
+    in_background(owner, move || {
+        let from = match &id {
+            Some(p) if p.contains('\\') => Some(AppRef::from_launch(p)),
+            Some(family) => crate::apps::all_apps().into_iter().find(|(_, i)| i.split_once('!').is_some_and(|(f, _)| f.eq_ignore_ascii_case(family))).map(|(_, i)| AppRef::from_launch(&crate::apps::app_launch(&i))),
+            None => find_app(&app),
+        };
+        // Apps da loja: o nome bonito é o da lista de apps.
+        let app = from.as_ref().filter(|a| a.aumid.is_some()).map_or(app, |a| a.name.clone());
+        Some(Notification { app, title: String::new(), body: String::new(), mic: true, from })
+    });
+}
+
+fn in_background(owner: HWND, f: impl FnOnce() -> Option<Notification> + Send + 'static) {
+    let owner = owner.0 as isize;
+    let _ = std::thread::Builder::new().name("notificação".into()).stack_size(512 * 1024).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if let Some(n) = f() {
             let ptr = Box::into_raw(Box::new(n));
             unsafe {
                 if PostMessageW(Some(HWND(owner as *mut _)), WM_APP_TOAST, WPARAM(0), LPARAM(ptr as isize)).is_err() {
@@ -182,13 +226,49 @@ pub fn read_async(owner: HWND, toast: HWND) {
                 }
             }
         }
+        unsafe {
+            CoUninitialize();
+        }
     });
 }
 
-fn read(toast: HWND) -> Option<Notification> {
+/// O app instalado com este nome (o balão só diz o nome). Guarda os últimos achados.
+fn find_app(name: &str) -> Option<AppRef> {
+    static SEEN: Mutex<Vec<(String, Option<AppRef>)>> = Mutex::new(Vec::new());
+    if name.is_empty() {
+        return None;
+    }
+    if let Some((_, a)) = SEEN.lock().ok()?.iter().find(|(n, _)| n == name) {
+        return a.clone();
+    }
+    let all = crate::apps::all_apps();
+    let found = best_match(name, &all).map(|id| AppRef::from_launch(&crate::apps::app_launch(id)));
+    let mut seen = SEEN.lock().ok()?;
+    if seen.len() >= 24 {
+        seen.remove(0);
+    }
+    seen.push((name.to_string(), found.clone()));
+    found
+}
+
+/// Nome igual; senão, um que comece igual ("Telegram" e "Telegram Desktop").
+fn best_match<'a>(name: &str, all: &'a [(String, String)]) -> Option<&'a str> {
+    let want = name.trim().to_lowercase();
+    let starts = |a: &str, b: &str| b.chars().count() >= 4 && a.strip_prefix(b).is_some_and(|r| r.starts_with(' '));
+    all.iter()
+        .find(|(n, _)| n.to_lowercase() == want)
+        .or_else(|| {
+            all.iter().find(|(n, _)| {
+                let n = n.to_lowercase();
+                starts(&n, &want) || starts(&want, &n)
+            })
+        })
+        .map(|(_, id)| id.as_str())
+}
+
+fn texts(toast: HWND) -> Vec<(String, String)> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let result = (|| {
+        (|| {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let root = uia.ElementFromHandle(toast).ok()?;
             let cond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0)).ok()?;
@@ -203,11 +283,14 @@ fn read(toast: HWND) -> Option<Notification> {
                     texts.push((id, t));
                 }
             }
-            parse(texts)
-        })();
-        CoUninitialize();
-        result
+            Some(texts)
+        })()
+        .unwrap_or_default()
     }
+}
+
+fn plain(app: String, title: String, body: String) -> Notification {
+    Notification { app, title, body, mic: false, from: None }
 }
 
 /// Textos do balão com o nome de cada campo (SenderName, TitleText, MessageText no Windows 10
@@ -217,12 +300,16 @@ fn parse(texts: Vec<(String, String)>) -> Option<Notification> {
     let field = |id: &str| texts.iter().filter(|(i, _)| i == id).map(|(_, t)| t.clone()).collect::<Vec<_>>();
     let (app, title, body) = (field("SenderName"), field("TitleText"), field("MessageText"));
     if !title.is_empty() || !body.is_empty() {
-        let mut title = title.join(" · ");
-        let mut body = body.join(" · ");
+        let (mut title, mut body) = (title, body);
         if title.is_empty() {
-            std::mem::swap(&mut title, &mut body);
+            // Sem o campo do título: o cabeçalho da conversa, ou a primeira linha do texto.
+            let other = texts.iter().find(|(i, t)| i.contains("Header") && !app.contains(t));
+            title.push(match other {
+                Some((_, t)) => t.clone(),
+                None => body.remove(0),
+            });
         }
-        return Some(Notification { app: app.join(" "), title, body });
+        return Some(plain(app.join(" "), title.join(" · "), body.join(" · ")));
     }
     if texts.iter().any(|(i, _)| !i.is_empty()) {
         return None;
@@ -232,9 +319,9 @@ fn parse(texts: Vec<(String, String)>) -> Option<Notification> {
     let second = it.next();
     let rest: Vec<String> = it.collect();
     Some(match second {
-        Some(s) if !rest.is_empty() => Notification { app: first, title: s, body: rest.join(" · ") },
-        Some(s) => Notification { app: String::new(), title: first, body: s },
-        None => Notification { app: String::new(), title: first, body: String::new() },
+        Some(s) if !rest.is_empty() => plain(first, s, rest.join(" · ")),
+        Some(s) => plain(String::new(), first, s),
+        None => plain(String::new(), first, String::new()),
     })
 }
 
@@ -253,8 +340,22 @@ mod tests {
         assert_eq!((a.app.as_str(), a.title.as_str(), a.body.as_str()), ("Windows PowerShell", "Teste 7", "Corpo"));
         let b = f(&[("SenderName", "App"), ("MessageText", "Só o texto")]).unwrap();
         assert_eq!((b.title.as_str(), b.body.as_str()), ("Só o texto", ""));
+        // Sem título: a primeira linha é quem mandou.
+        let c = f(&[("SenderName", "WhatsApp"), ("MessageText", "Ana"), ("MessageText", "Chego já")]).unwrap();
+        assert_eq!((c.title.as_str(), c.body.as_str()), ("Ana", "Chego já"));
+        let d = f(&[("SenderName", "WhatsApp"), ("HeaderText", "Família"), ("MessageText", "Oi")]).unwrap();
+        assert_eq!((d.title.as_str(), d.body.as_str()), ("Família", "Oi"));
         // Painel sem campos de balão (central de notificações): ignora.
         assert!(f(&[("HeaderText", "Central de ações"), ("Clear", "Limpar tudo")]).is_none());
+    }
+
+    #[test]
+    fn finds_the_app_by_name() {
+        let all: Vec<(String, String)> = [("WhatsApp", "w!App"), ("Telegram Desktop", "t"), ("Paint", "p")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+        assert_eq!(best_match("whatsapp", &all), Some("w!App"));
+        assert_eq!(best_match("Telegram", &all), Some("t"));
+        assert_eq!(best_match("Paint 3D", &all), Some("p"));
+        assert_eq!(best_match("Tel", &all), None);
     }
 
     #[test]

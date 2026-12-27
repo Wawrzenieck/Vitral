@@ -177,6 +177,23 @@ pub enum Action {
     IslandShow,
     DockNotices,
     GlassEngine,
+    BarMode,
+    BarDesktop,
+    BarGear,
+    BarPanel,
+    BarTrash,
+    BarSearch,
+    BarPower,
+    BarApp,
+    BarDesks,
+    BarFocus,
+    BarNet,
+    BarControl,
+    BarVolume,
+    BarBattery,
+    BarLang,
+    BarReset,
+    MicNotice,
     DemoGenie,
     DemoOverview,
     DemoNotice,
@@ -271,7 +288,7 @@ const ROW_CLIP_IMAGES: Row = Row(Action::ClipImages, "Guardar imagens copiadas",
 const ROW_LYRICS: Row = Row(Action::Lyrics, "Letras sincronizadas", "Consulta o LRCLIB para a música atual.");
 const ROW_NOTIFICATIONS: Row = Row(Action::Notifications, "Notificações na ilha", "Mostra na ilha os avisos dos apps (o texto não sai do PC).");
 const ROW_EXPANDER: Row = Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo.");
-const ROW_UPDATE: Row = Row(Action::UpdateCheck, "Avisar quando sair versão nova", "Pergunta ao GitHub uma vez por dia. Não envia nada sobre você e não instala nada.");
+const ROW_UPDATE: Row = Row(Action::UpdateCheck, "Avisar quando sair versão nova", "Pergunta ao GitHub uma vez por dia. Não envia nada sobre você e não instala nada. A engrenagem da barra ganha um pontinho azul.");
 const ROW_NET: Row = Row(Action::NetMonitor, "Avisar quando a internet cair", "O Windows avisa quando a conexão cai ou volta; sem gastar dados.");
 const ROW_PHONE: Row = Row(Action::Phone, "Conexão com o celular", "Desligada, a porta fica fechada e não gasta memória.");
 const ROW_DESK_MONITORS: Row = Row(Action::DeskMonitors, "Ícones no lugar ao reconectar monitores", "Guarda o arranjo de cada combinação de monitores e devolve quando ela volta.");
@@ -353,6 +370,7 @@ const PAGES: [Page; 22] = [
             Row(Action::Slim, "Ilha discreta", "Mostra uma linha quando não há nada acontecendo."),
             ROW_LYRICS,
             ROW_NOTIFICATIONS,
+            Row(Action::MicNotice, "Avisar quando um app usar o microfone", "Mostra na ilha o nome e o ícone do app que abriu o microfone."),
             Row(Action::NotifyOnly, "Só na ilha", "Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações."),
         ],
     },
@@ -366,7 +384,23 @@ const PAGES: [Page; 22] = [
             ROW_BAR,
             Row(Action::Floating, "Grupos flutuantes", "Separa os ícones em cápsulas com espaço entre elas."),
             Row(Action::Stats, "Mostrar CPU e memória", "Adiciona os indicadores do sistema na barra."),
+            Row(Action::BarMode, "Espaço na tela", "Reservar um espaço só dela, ficar por cima das janelas ou sumir sozinha até o mouse encostar no topo."),
             Row(Action::Tray, "Ícones do Windows", "Inclui a área de notificação do sistema na barra."),
+            Row(Action::BarDesktop, "Área de trabalho", "A casinha: um clique mostra a área de trabalho."),
+            Row(Action::BarGear, "Configurações do Vitral", "A engrenagem. Escondida, use o botão direito da barra."),
+            Row(Action::BarPanel, "Painel de Controle do Windows", "A chave inglesa à esquerda. Não é a central de controle, que fica à direita."),
+            Row(Action::BarTrash, "Lixeira", "Abre a Lixeira; com um pontinho quando tem algo dentro."),
+            Row(Action::BarSearch, "Busca rápida", "A lupa: apps, arquivos e contas."),
+            Row(Action::BarPower, "Botão de energia", "Desligar, reiniciar, suspender e bloquear."),
+            Row(Action::BarApp, "Nome do programa em uso", "O título ao lado dos ícones da esquerda."),
+            Row(Action::BarDesks, "Números das áreas de trabalho", "Aparecem quando há mais de uma área."),
+            Row(Action::BarFocus, "Foco e produtividade", "Pomodoro, tarefas, notas e lembretes."),
+            Row(Action::BarNet, "Rede", "Wi-Fi e Bluetooth."),
+            Row(Action::BarControl, "Central de controle", "Rede, som, brilho e microfone num painel só."),
+            Row(Action::BarVolume, "Volume", "Som, saídas e volume de cada programa."),
+            Row(Action::BarBattery, "Bateria", "A porcentagem e o painel de energia."),
+            Row(Action::BarLang, "Idioma do teclado", "Só aparece com mais de um teclado instalado."),
+            Row(Action::BarReset, "Itens e ordem de fábrica", "Mostra tudo de novo. Para mudar a ordem, arraste os ícones na própria barra."),
         ],
     },
     Page {
@@ -668,6 +702,11 @@ fn search_rows(query: &str) -> Vec<(usize, &'static Row)> {
 
 /// Palavras do dia a dia que levam ao nome usado nas configurações (já sem acentos).
 const SYNONYMS: &[(&str, &[&str])] = &[
+    ("esconder", &["ocultar", "sumir", "escondida"]),
+    ("ocultar", &["sumir", "escondida"]),
+    ("desligar", &["energia"]),
+    ("atualizacao", &["versao"]),
+    ("atualizar", &["versao"]),
     ("genio", &["minimizar", "entram"]),
     ("minimizar", &["entram", "minimiza"]),
     ("expose", &["visao", "janelas"]),

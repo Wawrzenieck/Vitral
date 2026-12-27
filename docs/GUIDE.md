@@ -39,7 +39,9 @@ Sits at the top of the main monitor, on Living Glass.
 - **Alerts** for volume, brightness (laptop screen), audio output and headphones (with battery level, if Bluetooth reports it),
   charger, and low battery at 20% and 10%.
 - **Timer:** open the island with no music playing and choose 5, 15, 25 or 45 minutes.
-- **Camera and microphone in use:** small dots while any app is using them.
+- **Camera and microphone in use:** small icons while any app is using them. When an app opens the microphone, the island shows its name
+  and icon (Settings, Island page, to turn this off).
+- **Notifications** show the app's own icon, who sent the message and the text.
 - **AI agents** (Claude Code and others): see who is working and for how long. Setup is in [AGENTES.md](AGENTES.md), in Portuguese.
 - **Starts with Windows** by default. To change it: right-click the island. Disabling Vitral in Task Manager's Startup tab is respected.
 - Hides by itself in full screen and games.
@@ -79,14 +81,23 @@ and turn that option off. No Windows files are changed and nothing is injected i
 ## Top bar
 
 Icons in glass groups at the sides of the monitor, with the island in the middle. On narrow screens, **More** holds what did not fit.
-Maximized windows stop below the bar.
+Maximized windows stop below the bar. If you prefer, it can float **over windows** or **hide by itself** until the mouse touches the top of
+the screen: right-click the bar, **Screen space**.
 
-- **Left:** the **house** goes to the desktop and back; the **magnifier** opens Vitral's Start menu (right-click: system menu); then the
-  app in use, virtual desktops when there is more than one, and an information group with AI usage, focus, weather and, optionally,
+- **Your items, your order:** drag an icon along the bar to move it. Right-click one to hide it, or open **Bar items** to choose what
+  appears. The same switches are in Settings, on the top bar page.
+
+- **Left:** the **house** goes to the desktop and back; the **gear** opens Vitral's settings; the **wrench** opens the Windows Control Panel;
+  the **magnifier** opens Vitral's Start menu (right-click: system menu); the **power button** has shut down, restart, sleep, lock and
+  sign out; then the app in use, virtual desktops when there is more than one, and an information group with AI usage, focus, weather and, optionally,
   CPU and memory.
 - **Right:** **system tray** icons (click, right-click and tooltips work as usual), network, sound, battery, date and time.
-- **Network** opens connections: Wi-Fi, Bluetooth, projecting, airplane mode, hotspot and VPN.
-- **Sound** opens volume, mute, output device and volume per app. The mouse wheel over it changes the volume.
+- **Control center** (the two little switches) puts network, sound, brightness and microphone in one panel.
+- **Network** opens connections: Wi-Fi, Bluetooth, projecting, airplane mode, hotspot and VPN. **Wi-Fi networks** lists the networks nearby,
+  and you connect right there, password included. **Bluetooth devices** lists the paired ones, and headphones and speakers have a connect
+  button. Company networks and pairing something new still open in Windows. On recent versions of Windows 11, the network list needs
+  Location to be on; the panel says so and takes you there.
+- **Sound** opens volume, mute, microphone volume and mute, output device and volume per app. The mouse wheel over it changes the volume.
 - **Battery** opens battery, brightness (laptop screen, or external monitors with DDC/CI) and power.
 - **Clock** opens the month calendar.
 - **Local servers** (localhost), for people who code: off by default, in the bar's right-click menu.
@@ -102,6 +113,10 @@ talking only to Explorer, which already has every icon. Vitral's code for this w
 Open with `Ctrl+Alt+Shift+S`, or right-click the island or the top bar. There are pages for appearance, island, dock, top bar, shortcuts,
 Vibe Coding (AI agents and usage), phone, desktop, glass and general options. The **Explore** page has buttons that demonstrate each
 feature right away.
+
+**New versions:** once a day Vitral asks GitHub whether there is a newer version. If there is, the island says so once, the gear on the bar
+gets a blue dot, and the bar's right-click menu shows **Download version…**. It sends nothing about you and installs nothing by itself.
+It is on by default; turn it off in Settings, "Tell me when a new version is out".
 
 ## Games and quick browser
 

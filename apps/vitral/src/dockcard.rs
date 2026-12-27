@@ -55,9 +55,9 @@ fn note(p: &Popup) -> Note {
         Popup::Pomodoro { next, minutes, .. } => n(glyph::TIMER, t(next), format!("{minutes} min")),
         Popup::Reminder { text, .. } => n(glyph::BELL, t("Lembrete"), text.clone()),
         Popup::Mic { muted, name } => n(if *muted { glyph::MIC_OFF } else { glyph::MIC }, t(if *muted { "Microfone mudo" } else { "Microfone ligado" }), name.clone()),
-        Popup::Notice { app, title, body } => {
+        Popup::Notice { app, title, body, mic, .. } => {
             let title = if title.is_empty() { app.clone() } else { title.clone() };
-            n(glyph::BELL, title, if body.is_empty() { app.clone() } else { body.clone() })
+            n(if *mic { glyph::MIC } else { glyph::BELL }, title, if body.is_empty() { app.clone() } else { body.clone() })
         }
         Popup::Lock { caps, on } => n(glyph::KEYBOARD, (if *caps { "Caps Lock" } else { "Num Lock" }).into(), t(if *on { "Ligado" } else { "Desligado" })),
         Popup::Drive { letter, label, connected } => {
@@ -176,7 +176,7 @@ mod tests {
         let list = [
             Popup::Volume { level: 0.456, muted: false },
             Popup::Volume { level: 0.5, muted: true },
-            Popup::Notice { app: "WhatsApp".into(), title: String::new(), body: "oi".into() },
+            Popup::Notice { app: "WhatsApp".into(), title: String::new(), body: "oi".into(), mic: false, icon: String::new() },
             Popup::TimerDone { minutes: 5 },
             Popup::Drive { letter: 'E', label: String::new(), connected: true },
             Popup::Battery { percent: 9, charging: false, low: true },

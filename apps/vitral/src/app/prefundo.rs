@@ -38,6 +38,7 @@ fn undoable(a: Action) -> bool {
             | TextExpanderEdit
             | ClipIgnored
             | TweakReset
+            | BarReset
             | WallpaperVideo
             | DemoGenie
             | DemoOverview

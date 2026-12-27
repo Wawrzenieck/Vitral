@@ -29,6 +29,23 @@ pub fn is_muted() -> Option<bool> {
     unsafe { ep.GetMute().ok().map(|b| b.as_bool()) }
 }
 
+/// Volume (0 a 1) e mudo do microfone padrão. `None` = não há microfone.
+pub fn level() -> Option<(f32, bool)> {
+    let devs = defaults().ok()?;
+    let (_, d) = devs.first()?;
+    let ep: IAudioEndpointVolume = unsafe { d.Activate(CLSCTX_ALL, None).ok()? };
+    unsafe { Some((ep.GetMasterVolumeLevelScalar().ok()?, ep.GetMute().ok()?.as_bool())) }
+}
+
+/// Muda o volume do microfone padrão (o geral e o de comunicação).
+pub fn set_level(v: f32) {
+    for (_, d) in defaults().unwrap_or_default() {
+        if let Ok(ep) = unsafe { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) } {
+            let _ = unsafe { ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null()) };
+        }
+    }
+}
+
 /// Inverte o mudo. Devolve (agora mudo?, nome do microfone).
 pub fn toggle() -> Option<(bool, String)> {
     let devs = defaults().ok()?;

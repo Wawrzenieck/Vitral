@@ -120,6 +120,8 @@ pub struct Extra<'a> {
     /// Forma inteira do vidro (no notch, sobe além da tela) e o raio dos cantos, em px:
     /// o fundo colorido segue exatamente o vidro, sem sobrar borda cinza.
     pub glass: (ShapeRect, f32),
+    /// Ícones dos apps que avisaram algo: (chave, desenho).
+    pub icons: &'a [(String, ID2D1Bitmap1)],
 }
 
 /// Uma linha das listas da ilha.
@@ -1381,7 +1383,7 @@ pub fn agent_button(island: &Island, shape: ShapeRect, s: f32) -> Option<D2D_REC
     }
     match island.kind {
         Kind::Idle | Kind::Compact => {
-            let preceding = island.camera as u32 + (island.mic || island.mic_muted) as u32;
+            let preceding = island.camera as u32 + island.mic as u32;
             let right = shape.x + shape.w - (12.0 + preceding as f32 * 22.0) * s;
             Some(rect(right - 22.0 * s, shape.y, 22.0 * s, shape.h))
         }
@@ -1478,7 +1480,7 @@ pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, s
         }
         (Kind::Popup, _) => {
             if let Some((p, _)) = &island.popup {
-                popup(c, p, shape);
+                popup(c, p, shape, e.icons);
             }
         }
         (Kind::Expanded, _) if island.agents_panel => agent_panel(c, island, e, shape),
@@ -1534,7 +1536,8 @@ fn indicators(c: &Ctx, island: &Island, shape: ShapeRect) {
     if island.camera {
         put(glyph::CAMERA, (0.45, 0.85, 0.55));
     }
-    if island.mic_muted {
+    // Só com algum app usando o microfone: mudo e parado, não há o que mostrar.
+    if island.mic && island.mic_muted {
         put(glyph::MIC_OFF, (1.0, 0.42, 0.38));
     } else if island.mic {
         put(glyph::MIC, (1.0, 0.70, 0.30));
@@ -1566,7 +1569,7 @@ pub fn offer_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
     [rect(right - 2.0 * bw - gap, y, bw, bh), rect(right - bw, y, bw, bh)]
 }
 
-fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
+fn popup(c: &Ctx, p: &Popup, shape: ShapeRect, icons: &[(String, ID2D1Bitmap1)]) {
     let pad = c.s(16.0);
     let icon_w = c.s(26.0);
     let (x0, y0, h) = (shape.x + pad, shape.y, shape.h);
@@ -1679,11 +1682,27 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect) {
             pill_button(c, snooze, "Adiar 10 min");
             pill_button(c, done, "Feito");
         }
-        Popup::Notice { app, title, body } => {
-            c.color(0.55, 0.78, 1.0, 0.95);
-            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));
+        Popup::Notice { app, title, body, mic, icon } => {
+            let own = icons.iter().find(|(k, _)| k == icon).map(|(_, b)| b);
+            let mut right = shape.x + shape.w - pad;
+            let g = if *mic { glyph::MIC } else { glyph::BELL };
+            let tint = || if *mic { c.color(1.0, 0.70, 0.30, 0.95) } else { c.color(0.55, 0.78, 1.0, 0.95) };
+            if let Some(b) = own {
+                let r = rect(x0, y0 + (h - icon_w) * 0.5, icon_w, icon_w);
+                unsafe {
+                    c.d2d.DrawBitmap(b, Some(&r), c.alpha, windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+                if *mic {
+                    // O microfone vai para a direita, com o ícone do app à esquerda.
+                    tint();
+                    text::draw(c.d2d, &c.fonts.icon, c.brush, g, rect(right - c.s(18.0), y0, c.s(18.0), h));
+                    right -= c.s(24.0);
+                }
+            } else {
+                tint();
+                text::draw(c.d2d, &c.fonts.icon_big, c.brush, g, rect(x0, y0, icon_w, h));
+            }
             let tx = x0 + icon_w + c.s(10.0);
-            let right = shape.x + shape.w - pad;
             // Linha 1: título (e quem mandou, apagado). Linha 2: o texto.
             let line = h * 0.5 - c.s(4.0);
             let top = y0 + c.s(6.0);
@@ -1810,7 +1829,7 @@ mod tests {
     fn activity_views_show_progress_size_and_names() {
         let mut i = Island::new();
         let now = std::time::Instant::now();
-        let e = Extra { now, agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0) };
+        let e = Extra { now, agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0), icons: &[] };
         i.start_conversion(ConvProgress { job: 1, label: "Extrair", verb: true, permille: 0 });
         i.start_conversion(ConvProgress { job: 2, label: "MP4", verb: false, permille: 420 });
         let v = act_view(&i, ActKey::Conv(2), None, &e).unwrap();
@@ -1827,7 +1846,7 @@ mod tests {
         let v = act_view(&i, ActKey::Task(TaskKind::Copy, 8), None, &e).unwrap();
         assert_eq!((v.value.as_str(), v.short.as_str()), ("68%", "68%"));
         assert!(i.add_stopwatch(now));
-        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0) }).unwrap();
+        let v = act_view(&i, ActKey::Stopwatch(1), None, &Extra { now: now + std::time::Duration::from_secs(65), agents: &[], cursor: None, list: &[], volume: None, brightness: None, glass: (ShapeRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0), icons: &[] }).unwrap();
         assert_eq!(v.value, "1:05");
         assert_eq!(pct(4), "1%");
     }

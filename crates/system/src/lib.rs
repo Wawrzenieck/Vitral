@@ -1,6 +1,7 @@
 //! Sinais do sistema que a ilha mostra.
 
 pub mod audio;
+pub mod btdevices;
 pub mod devports;
 pub mod brightness;
 pub mod device;
@@ -12,6 +13,7 @@ pub mod privacy;
 pub mod radios;
 pub mod stats;
 pub mod volume;
+pub mod wlan;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 

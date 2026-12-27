@@ -86,6 +86,14 @@ pub fn is_fullscreen_on(hmon: HMONITOR, ours: HWND) -> bool {
         || foreground_fullscreen_on(hmon, ours).is_some()
 }
 
+/// O que fez o Vitral achar que há tela cheia (para o registro; sem o título da janela).
+pub fn fullscreen_reason(hmon: HMONITOR, ours: HWND) -> String {
+    match foreground_fullscreen_on(hmon, ours) {
+        Some(h) => format!("janela {}, estilo {:X}, maximizada {}", crate::apps::class_name(h), unsafe { GetWindowLongW(h, GWL_STYLE) }, unsafe { IsZoomed(h) }.as_bool()),
+        None => format!("estado {} do Windows", notification_state()),
+    }
+}
+
 /// Uma janela que cobre o monitor (inclusive em tela cheia sem bordas).
 pub fn foreground_fullscreen_on(hmon: HMONITOR, ours: HWND) -> Option<HWND> {
     unsafe {
@@ -104,7 +112,9 @@ pub fn foreground_fullscreen_on(hmon: HMONITOR, ours: HWND) -> Option<HWND> {
             return None;
         }
         let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-        if IsZoomed(fg).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
+        // Maximizada não é tela cheia, mesmo sem barra de título (ChatGPT e outros desenham a deles):
+        // quem vai para tela cheia de verdade perde também a borda de redimensionar.
+        if IsZoomed(fg).as_bool() && (style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0) {
             return None;
         }
         let mut r = RECT::default();

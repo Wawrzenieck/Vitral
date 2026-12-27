@@ -67,6 +67,17 @@ pub fn describe(dev: &IMMDevice) -> Option<DeviceInfo> {
     }
 }
 
+/// O aparelho físico a que esta ponta de som pertence.
+pub(crate) fn container_of(dev: &IMMDevice) -> Option<GUID> {
+    unsafe {
+        let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+        let mut pv = store.GetValue(&PKEY_CONTAINER_ID).ok()?;
+        let g = PropVariantToGUID(&pv).ok();
+        let _ = PropVariantClear(&mut pv);
+        g.filter(|g| *g != GUID::zeroed())
+    }
+}
+
 /// "Fones de ouvido (WH-1000XM4 Stereo)" → "WH-1000XM4".
 pub fn short_name(full: &str) -> String {
     let inner = match (full.find('('), full.rfind(')')) {
@@ -83,7 +94,7 @@ pub fn short_name(full: &str) -> String {
 }
 
 /// Procura, entre os aparelhos presentes, um do mesmo contêiner que informe bateria.
-fn battery_of_container(container: GUID) -> Option<u8> {
+pub(crate) fn battery_of_container(container: GUID) -> Option<u8> {
     unsafe {
         let set = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT).ok()?;
         let mut found = None;
