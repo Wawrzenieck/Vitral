@@ -618,4 +618,24 @@ Win 10, build release, as versões 0.9.0 e 0.10.0 abertas ao mesmo tempo, em dem
 
 Na primeira rodada a 0.10.0 marcou 0,33% por um trabalho único da abertura; na segunda, foi a 0.9.0 que teve esse pulso. Parado, sem diferença.
 A memória reservada não é a da meta (que é a memória privada em uso): durante a medida o Windows tinha recolhido quase tudo das quatro cópias (0,3 a 0,6 MB), então esse número não serve para comparar. No registro do próprio programa, com um painel aberto, a 0.10.0 usou de 16 a 19 MB.
-**Falta medir:** `medir.ps1` de 10 minutos no uso real, com dock, barra e ilha.
+Medida de 10 minutos no uso real: na entrada seguinte.
+
+## 2026-12-28 — uso real da 0.10.0 e comparação curta da 0.10.1
+
+`medir.ps1`, 10 minutos, 253 amostras, no Vitral 0.10.0 instalado e em uso normal (Win 10, 3 monitores, aberto havia 11 horas, com o que o Thiago usa ligado):
+
+| Memória privada em uso | CPU |
+|---|---|
+| média 25,5 MB, pico 26,0 MB, começo 26,0 MB, fim 25,8 MB | média 0,086%, pico 1,64% |
+
+Dentro das metas (40 MB e 0,5%) e sem crescer durante a medida.
+
+0.10.1 contra a 0.9.0, em demonstração, 15 s parado:
+
+| Cenário | 0.9.0 | 0.10.1 |
+|---|---|---|
+| Ilha, CPU | 0,025% | 0,000% |
+| Ilha e barra, CPU | 0,222% | 0,124% |
+
+A memória dessa medida curta não serve para comparar (o Windows recolheu quase tudo das quatro cópias: 0,3 a 0,6 MB).
+**Falta medir:** 10 minutos da 0.10.1 no uso real, depois de instalada.
