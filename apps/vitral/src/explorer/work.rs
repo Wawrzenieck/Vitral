@@ -64,19 +64,23 @@ pub struct Listing {
 }
 
 static LISTINGS: Mutex<Vec<Listing>> = Mutex::new(Vec::new());
-static CURRENT: AtomicU64 = AtomicU64::new(0);
+/// O pedido que vale em cada lado da janela.
+static CURRENT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 pub fn take_listings() -> Vec<Listing> {
     std::mem::take(&mut *LISTINGS.lock().unwrap())
 }
 
-/// Um número novo: o que ainda estiver sendo lido com o anterior é jogado fora.
-pub fn next_generation() -> u64 {
-    CURRENT.fetch_add(1, Ordering::AcqRel) + 1
+/// Um número novo para este lado: o que ainda estiver sendo lido com o anterior é jogado fora.
+pub fn next_generation(second: bool) -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let n = LAST.fetch_add(1, Ordering::AcqRel) + 1;
+    CURRENT[second as usize].store(n, Ordering::Release);
+    n
 }
 
 fn deliver(l: Listing) -> bool {
-    if CURRENT.load(Ordering::Acquire) != l.generation {
+    if CURRENT.iter().all(|c| c.load(Ordering::Acquire) != l.generation) {
         return false;
     }
     LISTINGS.lock().unwrap().push(l);
@@ -92,9 +96,287 @@ pub fn list(place: Place, generation: u64) {
                 Ok(v) => (v, None),
                 Err(e) => (Vec::new(), Some(e.raw_os_error().unwrap_or(-1))),
             },
+            Place::Zip(a, inner) => match archive_items(a) {
+                Ok(v) => (model::inside_archive(&v, a, inner), None),
+                Err(e) => (Vec::new(), Some(e)),
+            },
         };
         deliver(Listing { generation, entries, error, append: false, done: true });
     });
+}
+
+/// Compactado com senha até para ver os nomes.
+pub const LOCKED: i32 = -11;
+/// Estragado, ou de um tipo que o Windows não lê.
+pub const BROKEN: i32 = -13;
+
+type Items = std::sync::Arc<Vec<vitral_convert::ArchiveItem>>;
+
+/// O último compactado aberto: entrar nas pastas dele não lê tudo de novo.
+static ARCHIVE: Mutex<Option<(PathBuf, u64, Items)>> = Mutex::new(None);
+
+fn archive_items(a: &Path) -> Result<Items, i32> {
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::metadata(a).map_err(|e| e.raw_os_error().unwrap_or(-1))?;
+    let stamp = m.last_write_time() ^ m.len();
+    if let Some((_, _, v)) = ARCHIVE.lock().unwrap().as_ref().filter(|c| c.0 == a && c.1 == stamp) {
+        return Ok(v.clone());
+    }
+    let v = std::sync::Arc::new(vitral_convert::list_archive(a).map_err(|e| {
+        log::warn!("explorador: o compactado não abriu ({})", e.detail);
+        if e.detail == "Password" { LOCKED } else { BROKEN }
+    })?);
+    *ARCHIVE.lock().unwrap() = Some((a.to_path_buf(), stamp, v.clone()));
+    Ok(v)
+}
+
+/// Saiu do compactado: a lista dele não ocupa mais memória.
+pub fn forget_archive() {
+    ARCHIVE.lock().unwrap().take();
+}
+
+// ---------- extrair ----------
+
+/// O que fazer quando a extração terminar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// Mostrar o resultado na pasta de destino.
+    Show,
+    /// Abrir no programa de sempre.
+    Open,
+    /// Entrar nele (um compactado dentro do outro).
+    Enter,
+    Look,
+    /// Deixar copiado, pronto para colar.
+    Copy,
+}
+
+pub struct Unpack {
+    pub archive: PathBuf,
+    /// Itens de dentro (vazio = tudo) e a pasta de dentro onde estão.
+    pub only: Vec<String>,
+    pub inner: String,
+    pub to: PathBuf,
+    pub then: Then,
+}
+
+pub struct Unpacked {
+    pub then: Then,
+    /// Eram vários itens.
+    pub many: bool,
+    pub to: PathBuf,
+    pub result: Result<PathBuf, &'static str>,
+}
+
+struct Job {
+    name: String,
+    done: f32,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+static UNPACKED: Mutex<Vec<Unpacked>> = Mutex::new(Vec::new());
+
+/// A extração em andamento: (nome do compactado, de 0 a 1).
+pub fn unpacking() -> Option<(String, f32)> {
+    JOB.lock().unwrap().as_ref().map(|j| (j.name.clone(), j.done))
+}
+
+pub fn cancel_unpack() {
+    if let Some(j) = JOB.lock().unwrap().as_ref() {
+        j.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn take_unpacked() -> Vec<Unpacked> {
+    std::mem::take(&mut *UNPACKED.lock().unwrap())
+}
+
+/// Uma extração por vez. Falso: já há outra.
+pub fn unpack(u: Unpack) -> bool {
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut j = JOB.lock().unwrap();
+        if j.is_some() {
+            return false;
+        }
+        *j = Some(Job { name: name_of(&u.archive), done: 0.0, cancel: cancel.clone() });
+    }
+    let busy = Working::new();
+    spawn("extrair", move || {
+        let mut last = std::time::Instant::now();
+        let mut say = |k: f32| {
+            if let Some(j) = JOB.lock().unwrap().as_mut() {
+                j.done = k;
+            }
+            if last.elapsed() > Duration::from_millis(100) {
+                last = std::time::Instant::now();
+                wake();
+            }
+        };
+        let r = std::fs::create_dir_all(&u.to)
+            .map_err(|_| "Não deu para gravar o arquivo nesta pasta.")
+            .and_then(|_| {
+                vitral_convert::unpack(&u.archive, &u.to, &u.only, &u.inner, &mut say, &cancel).map_err(|e| {
+                    log::warn!("explorador: não extraiu ({})", e.detail);
+                    e.message
+                })
+            });
+        JOB.lock().unwrap().take();
+        UNPACKED.lock().unwrap().push(Unpacked { then: u.then, many: u.only.len() > 1, to: u.to, result: r });
+        drop(busy);
+        wake();
+    });
+    true
+}
+
+/// Onde ficam os arquivos abertos direto de um compactado. Uma pasta nova por vez.
+pub fn temp_place() -> PathBuf {
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    temp_root().join(when.to_string())
+}
+
+fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("vitral-aberto")
+}
+
+/// Apaga o que foi aberto há mais de um dia (o que ainda estiver em uso fica para a próxima).
+pub fn clean_temp() {
+    spawn("limpeza", || {
+        for e in std::fs::read_dir(temp_root()).into_iter().flatten().flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(24 * 3600));
+            if old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    });
+}
+
+// ---------- espiar (a prévia ao lado) ----------
+
+/// O que dá para dizer de um item sem abri-lo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peek {
+    /// Largura e altura da imagem.
+    pub size: Option<(u32, u32)>,
+    /// O começo do texto.
+    pub text: Option<String>,
+    /// Pasta ou compactado: os primeiros nomes, quantos são e o tamanho de tudo (só compactado).
+    pub items: Vec<(String, bool)>,
+    pub count: Option<usize>,
+    pub total: Option<u64>,
+}
+
+struct PeekWork {
+    ask: Option<(PathBuf, bool)>,
+    running: bool,
+    ready: Option<(PathBuf, Peek)>,
+}
+
+static PEEK: Mutex<PeekWork> = Mutex::new(PeekWork { ask: None, running: false, ready: None });
+
+/// Só o último pedido importa: passar depressa pela lista não acumula trabalho.
+pub fn peek(path: PathBuf, dir: bool) {
+    let mut p = PEEK.lock().unwrap();
+    p.ask = Some((path, dir));
+    if p.running {
+        return;
+    }
+    p.running = true;
+    spawn("espiar", || {
+        with_com(|| loop {
+            let (path, dir) = {
+                let mut p = PEEK.lock().unwrap();
+                match p.ask.take() {
+                    Some(a) => a,
+                    None => {
+                        p.running = false;
+                        return;
+                    }
+                }
+            };
+            let got = look_at(&path, dir);
+            PEEK.lock().unwrap().ready = Some((path, got));
+            wake();
+        });
+    });
+}
+
+pub fn take_peek() -> Option<(PathBuf, Peek)> {
+    PEEK.lock().unwrap().ready.take()
+}
+
+const FIRST: usize = 9;
+
+fn look_at(p: &Path, dir: bool) -> Peek {
+    let mut out = Peek::default();
+    let mut names = |mut v: Vec<Entry>| {
+        model::sort(&mut v, model::By::Name, false);
+        out.count = Some(v.len());
+        out.items = v.into_iter().take(FIRST).map(|e| (e.name, e.dir)).collect();
+    };
+    if dir {
+        if let Ok(v) = model::read(p) {
+            names(v.into_iter().filter(|e| !e.hidden()).collect());
+        }
+        return out;
+    }
+    let name = name_of(p);
+    if model::is_archive(&name) {
+        if let Ok(v) = vitral_convert::list_archive(p) {
+            names(model::inside_archive(&v, p, ""));
+            out.count = Some(v.iter().filter(|i| !i.dir).count());
+            out.total = Some(v.iter().map(|i| i.size).sum());
+        }
+        return out;
+    }
+    out.size = crate::quicklook::image_size(p);
+    if out.size.is_none() {
+        out.text = first_text(p);
+    }
+    out
+}
+
+/// O começo de um arquivo de texto; `None` se não for texto.
+fn first_text(p: &Path) -> Option<String> {
+    use std::io::Read;
+    const MAX: usize = 6000;
+    let mut b = Vec::with_capacity(MAX);
+    std::fs::File::open(p).ok()?.take(MAX as u64).read_to_end(&mut b).ok()?;
+    text_of(&b, b.len() == MAX)
+}
+
+fn text_of(b: &[u8], more: bool) -> Option<String> {
+    if b.is_empty() {
+        return None;
+    }
+    let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    let t = match b {
+        [0xFF, 0xFE, r @ ..] => wide(r, u16::from_le_bytes),
+        [0xFE, 0xFF, r @ ..] => wide(r, u16::from_be_bytes),
+        _ if b.contains(&0) => return None,
+        _ => match std::str::from_utf8(b) {
+            Ok(t) => t.to_string(),
+            // Cortou no meio de uma letra: vale até ali.
+            Err(e) if more && e.error_len().is_none() => String::from_utf8_lossy(&b[..e.valid_up_to()]).into_owned(),
+            Err(_) => {
+                let mut w = vec![0u16; b.len() + 1];
+                let n = unsafe {
+                    use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+                    MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w))
+                };
+                String::from_utf16_lossy(&w[..n.max(0) as usize])
+            }
+        },
+    };
+    let t = t.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\t', "    ");
+    // Muitos sinais de controle: é outra coisa, não texto.
+    let odd = t.chars().filter(|c| c.is_control() && *c != '\n').count();
+    if odd * 50 > t.chars().count() {
+        return None;
+    }
+    // Linhas enormes (um JSON numa linha só) custariam caro para medir.
+    Some(t.lines().take(60).map(|l| l.chars().take(200).collect::<String>()).collect::<Vec<_>>().join("\n"))
 }
 
 pub fn search(dir: PathBuf, text: String, hidden: bool, generation: u64) {
@@ -171,6 +453,8 @@ pub enum PicKey {
     Ext(String),
     /// Arquivo com imagem própria (e a data, para refazer se ele mudar).
     File(PathBuf, u64),
+    /// A imagem grande da prévia ao lado (só a do item escolhido fica guardada).
+    Look(PathBuf, u64),
 }
 
 #[derive(Clone)]
@@ -180,6 +464,8 @@ pub struct PicJob {
     pub px: u32,
     /// Miniatura do conteúdo (foto, vídeo, PDF); falso = só o ícone.
     pub thumb: bool,
+    /// O caminho não existe no disco (item de dentro de um compactado): o ícone sai do nome.
+    pub virt: bool,
 }
 
 pub struct Pic {
@@ -236,7 +522,7 @@ fn pic_loop() {
         };
         q.doing.push((j.key.clone(), j.px));
         drop(q);
-        let image = shell_image(&j.path, j.px, j.thumb);
+        let image = shell_image(&j);
         let ext = j.path.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|_| j.key != PicKey::Folder);
         let kind = ext.and_then(|e| Some((e, type_name(&j.path)?)));
         PICS.lock().unwrap().push(Pic { key: j.key.clone(), px: j.px, image, kind });
@@ -246,9 +532,29 @@ fn pic_loop() {
     }
 }
 
-fn shell_image(path: &Path, px: u32, thumb: bool) -> Option<(u32, u32, Vec<u8>)> {
+/// Item do Windows para um caminho que pode não existir (vale como arquivo comum).
+unsafe fn loose_item(path: &Path) -> Option<IShellItem> {
     unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        #[allow(deprecated)]
+        let pidl = SHSimpleIDListFromPath(&HSTRING::from(path.as_os_str()));
+        if pidl.is_null() {
+            return None;
+        }
+        let r = SHCreateItemFromIDList(pidl).ok();
+        ILFree(Some(pidl));
+        r
+    }
+}
+
+fn shell_image(j: &PicJob) -> Option<(u32, u32, Vec<u8>)> {
+    let (path, px, thumb) = (&j.path, j.px, j.thumb);
+    unsafe {
+        let item: IShellItem = if j.virt {
+            // Só o nome: o caminho de verdade passaria por dentro do compactado.
+            loose_item(&Path::new("C:\\").join(path.file_name()?))?
+        } else {
+            SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?
+        };
         let f: IShellItemImageFactory = item.cast().ok()?;
         let size = SIZE { cx: px as i32, cy: px as i32 };
         let bmp = thumb.then(|| f.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT).ok()).flatten();
@@ -632,20 +938,39 @@ fn run_undo(list: &Undo) -> OpDone {
 
 // ---------- caminho digitado ----------
 
-static TYPED: Mutex<Option<(PathBuf, bool, u64)>> = Mutex::new(None);
+pub enum Typed {
+    Go(Place),
+    Launch(PathBuf),
+}
+
+static TYPED: Mutex<Option<(Typed, u64)>> = Mutex::new(None);
 
 /// O caminho digitado é um arquivo? Perguntar a uma pasta de rede que não responde leva muitos
 /// segundos: fora da thread da tela. A resposta sai em `take_typed`.
 pub fn check_typed(p: PathBuf, ticket: u64) {
     spawn("caminho", move || {
-        let file = p.is_file();
-        *TYPED.lock().unwrap() = Some((p, file, ticket));
+        *TYPED.lock().unwrap() = Some((understand(p), ticket));
         wake();
     });
 }
 
-/// (caminho, é um arquivo, pedido)
-pub fn take_typed() -> Option<(PathBuf, bool, u64)> {
+fn understand(p: PathBuf) -> Typed {
+    if p.is_file() {
+        return if model::is_archive(&name_of(&p)) { Typed::Go(Place::Zip(p, String::new())) } else { Typed::Launch(p) };
+    }
+    // "D:\fotos.zip\praia": uma pasta de dentro.
+    let archive = p.ancestors().skip(1).find(|a| model::is_archive(&name_of(a)) && a.is_file()).map(Path::to_path_buf);
+    match archive {
+        Some(a) => {
+            let inner = p.strip_prefix(&a).map(|r| r.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/")).unwrap_or_default();
+            Typed::Go(Place::Zip(a, inner))
+        }
+        None => Typed::Go(Place::Dir(p)),
+    }
+}
+
+/// (para onde ir, pedido)
+pub fn take_typed() -> Option<(Typed, u64)> {
     TYPED.lock().unwrap().take()
 }
 
@@ -832,6 +1157,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn text_or_not() {
+        assert_eq!(text_of("olá\r\n\tmundo".as_bytes(), false).as_deref(), Some("olá\n    mundo"));
+        assert_eq!(text_of(&[0xFF, 0xFE, b'o', 0, b'i', 0], false).as_deref(), Some("oi"));
+        assert_eq!(text_of(b"\x7fELF\0\0\x01", false), None);
+        assert_eq!(text_of(b"", false), None);
+        // Cortado no meio do "á".
+        assert_eq!(text_of(&"olá".as_bytes()[..3], true).as_deref(), Some("ol"));
+        // Texto antigo do Windows (página de código).
+        assert!(text_of(b"a\xe7\xe3o", false).is_some_and(|t| t.starts_with('a') && t.ends_with('o')));
+    }
+
+    #[test]
+    fn peeks_into_folders_and_archives() {
+        let d = temp("espiar");
+        std::fs::create_dir_all(d.join("f/sub")).unwrap();
+        std::fs::write(d.join("f/b.txt"), "12345").unwrap();
+        let p = look_at(&d.join("f"), true);
+        assert_eq!((p.count, p.items), (Some(2), vec![("sub".to_string(), true), ("b.txt".to_string(), false)]));
+        assert_eq!(look_at(&d.join("f/b.txt"), false).text.as_deref(), Some("12345"));
+        let office = vitral_convert::Office::detect();
+        let zip = vitral_convert::run(vitral_convert::Action::Compress(vitral_convert::Pack::Zip), &[d.join("f")], &office, &|_| {}).unwrap().remove(0);
+        let p = look_at(&zip, false);
+        assert_eq!((p.count, p.total, p.items), (Some(1), Some(5), vec![("f".to_string(), true)]));
+        // Digitar um caminho que passa por dentro dele.
+        assert!(matches!(understand(zip.join("f").join("sub")), Typed::Go(Place::Zip(a, i)) if a == zip && i == "f/sub"));
+        assert!(matches!(understand(zip.clone()), Typed::Go(Place::Zip(_, i)) if i.is_empty()));
+        assert!(matches!(understand(d.join("f/b.txt")), Typed::Launch(_)));
+        assert!(matches!(understand(d.join("f")), Typed::Go(Place::Dir(_))));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn icon_of_a_file_that_is_not_there() {
+        let j = PicJob { key: PicKey::Ext("txt".into()), path: PathBuf::from(r"D:\nao-existe.zip\dentro\a.txt"), px: 32, thumb: false, virt: true };
+        assert!(with_com(|| shell_image(&j)).is_some());
     }
 
     #[test]

@@ -5822,11 +5822,20 @@ impl App {
                 self.open_preferences();
                 crate::preferences::show_page("Diagnóstico");
             }
+            "explorador-dois" | "explorador-lado-fecha" | "explorador-extrair" | "explorador-previa" | "explorador-zip" | "explorador-datas" => {
+                self.settings.set("explorador_tamanho", "1240,720");
+                self.settings.set("explorador_previa", if what == "explorador-dois" { "nao" } else { "sim" });
+                self.settings.set("explorador_grupos", if what == "explorador-datas" { "sim" } else { "nao" });
+                let dir = crate::explorer::demo_folder();
+                self.open_explorer(Some(dir));
+                crate::explorer::demo(what);
+            }
             "explorador" | "explorador-grade" | "explorador-inicio" | "explorador-menu" => {
                 if what == "explorador-grade" {
                     self.settings.set_bool("explorador_grade", true);
                 }
                 self.settings.set("explorador_tamanho", "1060,680");
+                crate::explorer::demo_quiet();
                 self.open_explorer((what != "explorador-inicio").then(|| PathBuf::from(if what == "explorador-grade" { r"C:\Windows\Web\4K\Wallpaper\Windows" } else { r"C:\Windows" })));
                 if let (true, Some(h)) = (what == "explorador-menu", crate::explorer::hwnd()) {
                     let h = h.0 as isize;

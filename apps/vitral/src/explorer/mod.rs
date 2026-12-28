@@ -6,6 +6,7 @@
 //! pergunta de "substituir" e permissão de administrador são as de sempre.
 
 mod drop;
+mod look;
 mod model;
 mod view;
 mod work;
@@ -32,7 +33,7 @@ use vitral_render::Gpu;
 use crate::glasswin::{GlassWin, panel_params};
 use crate::textedit::{KeyResult, TextEdit};
 use model::{By, Entry, Place};
-use work::{Op, PicKey, Undo};
+use work::{Op, PicJob, PicKey, Then, Typed, Undo, Unpack};
 
 pub use work::{WM_APP_EXPLORER, WM_APP_FOLDER};
 
@@ -52,6 +53,12 @@ const HEAD_H: f32 = 30.0;
 const STATUS_H: f32 = 28.0;
 const ROW_H: f32 = 32.0;
 const EDGE: f32 = 6.0;
+/// Com dois lados: o título de cada um.
+const PANE_H: f32 = 30.0;
+/// "Hoje", "Ontem"…
+const GROUP_H: f32 = 34.0;
+/// A prévia ao lado da lista.
+const LOOK_W: f32 = 272.0;
 const MAX_TABS: usize = 12;
 /// Miniaturas guardadas na placa (as mais antigas saem).
 const MAX_PICS: usize = 220;
@@ -73,6 +80,13 @@ enum Hit {
     Search,
     AsList,
     AsGrid,
+    /// Dois lados; a prévia ao lado.
+    Split,
+    Preview,
+    ClosePane(bool),
+    /// Extrair tudo (dentro de um compactado, ou o escolhido na prévia); parar a extração.
+    Extract,
+    StopExtract,
     Side(usize),
     Header(By),
     Item(usize),
@@ -147,13 +161,10 @@ enum After {
     Close,
 }
 
-struct Explorer {
-    win: GlassWin,
-    dwrite: IDWriteFactory,
-    tabs: Vec<Tab>,
-    tab: usize,
-    side: Vec<Side>,
-    side_scroll: f32,
+/// Um lado da janela: o que está à mostra, escolhido e rolado. Quase sempre há um só.
+struct Pane {
+    /// O da direita: tem o próprio lugar, fora das abas.
+    second: bool,
     entries: Vec<Entry>,
     /// Entradas à mostra, na ordem (índices de `entries`).
     shown: Vec<u32>,
@@ -161,8 +172,8 @@ struct Explorer {
     /// Item do teclado e começo da seleção com Shift (posições de `shown`).
     focus: Option<usize>,
     anchor: usize,
-    /// Mostra o contorno do item do teclado.
-    keys: bool,
+    /// Onde começa cada grupo por data (vazio: sem grupos).
+    groups: Vec<(usize, &'static str)>,
     generation: u64,
     loading: Option<Instant>,
     error: Option<i32>,
@@ -172,40 +183,95 @@ struct Explorer {
     want_select: Vec<String>,
     /// Renomear este assim que aparecer (pasta nova).
     want_rename: bool,
-    by: By,
-    desc: bool,
-    hidden: bool,
-    grid: bool,
     scroll: f32,
     target: f32,
-    last_frame: Instant,
     /// Entrada do conteúdo ao mudar de pasta (e o lado de onde vem).
     entered: Instant,
     enter_dir: f32,
+    rename: Option<(u32, TextEdit)>,
+    filter: TextEdit,
+    watch: Option<u32>,
+    /// Número do último pedido de aviso (o que chegar de outro é desfeito).
+    watch_ticket: u64,
+}
+
+impl Pane {
+    fn new(second: bool) -> Self {
+        Self {
+            second,
+            entries: Vec::new(),
+            shown: Vec::new(),
+            sel: HashSet::new(),
+            focus: None,
+            anchor: 0,
+            groups: Vec::new(),
+            generation: 0,
+            loading: None,
+            error: None,
+            deep: false,
+            want_select: Vec::new(),
+            want_rename: false,
+            scroll: 0.0,
+            target: 0.0,
+            entered: Instant::now(),
+            enter_dir: 0.0,
+            rename: None,
+            filter: TextEdit::new("Filtrar nesta pasta", false),
+            watch: None,
+            watch_ticket: 0,
+        }
+    }
+}
+
+struct Explorer {
+    win: GlassWin,
+    dwrite: IDWriteFactory,
+    tabs: Vec<Tab>,
+    tab: usize,
+    side: Vec<Side>,
+    side_scroll: f32,
+    /// O lado em uso (os campos dele aparecem como se fossem da janela) e o outro, se houver.
+    pane: Pane,
+    other: Option<Box<Pane>>,
+    /// Onde está o lado direito.
+    right: Tab,
+    /// Mostra o contorno do item do teclado.
+    keys: bool,
+    by: By,
+    desc: bool,
+    /// Agrupar por data (fora de Downloads).
+    group: bool,
+    /// A pasta Downloads tem ordem própria: por data e em grupos, a não ser que a pessoa mude.
+    downloads: Option<PathBuf>,
+    down: (By, bool, bool),
+    hidden: bool,
+    grid: bool,
+    preview: bool,
+    look: look::Look,
+    last_frame: Instant,
     hits: Vec<(Hit, D2D_RECT_F)>,
     hover: Option<Hit>,
+    /// De que lado é o que está embaixo do mouse.
+    hover_second: bool,
     press: Option<Press>,
     mouse: Option<(f32, f32)>,
     tracking: bool,
     last_click: Option<(Hit, Instant)>,
     band: Option<D2D_RECT_F>,
-    drop_on: Option<(Place, Hit)>,
+    drop_on: Option<(Place, Hit, bool)>,
+    /// Imagens que faltam neste quadro.
+    jobs: Vec<PicJob>,
     pics: HashMap<PicKey, PicSlot>,
     /// Chegaram e viram imagem da placa no próximo quadro.
     new_pics: Vec<(PicKey, u32, Option<(u32, u32, Vec<u8>)>)>,
     kinds: HashMap<String, String>,
     tick: u32,
     layouts: HashMap<u64, IDWriteTextLayout>,
-    rename: Option<(u32, TextEdit)>,
     path_edit: Option<TextEdit>,
-    filter: TextEdit,
     filtering: bool,
     cut: Vec<PathBuf>,
     undo: Vec<Undo>,
     typed: (String, Option<Instant>),
-    watch: Option<u32>,
-    /// Número do último pedido de aviso (o que chegar de outro é desfeito).
-    watch_ticket: u64,
     /// Tamanho antes de maximizar.
     restore: Option<RECT>,
     dirty: bool,
@@ -213,7 +279,21 @@ struct Explorer {
     after: Option<After>,
 }
 
+impl std::ops::Deref for Explorer {
+    type Target = Pane;
+    fn deref(&self) -> &Pane {
+        &self.pane
+    }
+}
+
+impl std::ops::DerefMut for Explorer {
+    fn deref_mut(&mut self) -> &mut Pane {
+        &mut self.pane
+    }
+}
+
 thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OPEN: RefCell<Option<Explorer>> = const { RefCell::new(None) };
 }
 
@@ -223,6 +303,10 @@ pub struct Prefs {
     pub by: String,
     pub desc: bool,
     pub hidden: bool,
+    pub preview: bool,
+    pub group: bool,
+    /// Ordem da pasta Downloads: "data,sim,sim" (por quê, ao contrário, em grupos).
+    pub downloads: String,
     pub size: Option<(f32, f32)>,
 }
 
@@ -231,6 +315,7 @@ pub struct Session {
     places: Vec<Place>,
     tab: usize,
     rect: RECT,
+    right: Option<Place>,
 }
 
 /// Abre a janela (ou uma aba nova na que já existe).
@@ -254,9 +339,13 @@ pub fn open(gpu: &Gpu, prefs: Prefs, path: Option<PathBuf>) -> windows_core::Res
     if found {
         return Ok(());
     }
+    // Demonstração: sempre no monitor principal e sem tomar o teclado de quem está usando o PC.
+    let quiet = QUIET.get();
     let mut pt = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut pt);
+    if !quiet {
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
     }
     let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     let area = crate::sys::monitor_info(hmon).rcWork;
@@ -265,14 +354,22 @@ pub fn open(gpu: &Gpu, prefs: Prefs, path: Option<PathBuf>) -> windows_core::Res
     let w = ((w.max(MIN_W) * s) as i32).min(area.right - area.left - 24);
     let h = ((h.max(MIN_H) * s) as i32).min(area.bottom - area.top - 24);
     let (left, top) = ((area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2);
-    create(gpu, prefs, RECT { left, top, right: left + w, bottom: top + h }, s, vec![place], 0, true)
+    work::clean_temp();
+    create(gpu, prefs, RECT { left, top, right: left + w, bottom: top + h }, s, vec![place], 0, !quiet)
 }
 
 /// Volta como estava (placa de vídeo refeita).
 pub fn reopen(gpu: &Gpu, prefs: Prefs, old: Session) -> windows_core::Result<()> {
     let c = POINT { x: (old.rect.left + old.rect.right) / 2, y: (old.rect.top + old.rect.bottom) / 2 };
     let s = crate::sys::monitor_scale(unsafe { MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST) });
-    create(gpu, prefs, old.rect, s, old.places, old.tab, false)
+    create(gpu, prefs, old.rect, s, old.places, old.tab, false)?;
+    if let Some(p) = old.right {
+        with(|e| {
+            e.open_split(p);
+            e.activate(false);
+        });
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,7 +392,9 @@ fn create(gpu: &Gpu, prefs: Prefs, rect: RECT, s: f32, places: Vec<Place>, tab: 
     }
     work::set_window(win.hwnd);
     drop::register(win.hwnd);
-    let now = Instant::now();
+    let mut down = prefs.downloads.split(',');
+    let yes = |d: Option<&str>| d.is_none_or(|v| v == "sim");
+    let down = (By::from_key(down.next().unwrap_or("data")), yes(down.next()), yes(down.next()));
     let mut e = Explorer {
         win,
         dwrite: gpu.dwrite.clone(),
@@ -303,49 +402,40 @@ fn create(gpu: &Gpu, prefs: Prefs, rect: RECT, s: f32, places: Vec<Place>, tab: 
         tab,
         side: Vec::new(),
         side_scroll: 0.0,
-        entries: Vec::new(),
-        shown: Vec::new(),
-        sel: HashSet::new(),
-        focus: None,
-        anchor: 0,
+        pane: Pane::new(false),
+        other: None,
+        right: Tab::new(Place::Home),
         keys: false,
-        generation: 0,
-        loading: None,
-        error: None,
-        deep: false,
-        want_select: Vec::new(),
-        want_rename: false,
         by: By::from_key(&prefs.by),
         desc: prefs.desc,
+        group: prefs.group,
+        downloads: None,
+        down,
         hidden: prefs.hidden,
         grid: prefs.grid,
-        scroll: 0.0,
-        target: 0.0,
-        last_frame: now,
-        entered: now,
-        enter_dir: 0.0,
+        preview: prefs.preview,
+        look: look::Look::default(),
+        last_frame: Instant::now(),
         hits: Vec::new(),
         hover: None,
+        hover_second: false,
         press: None,
         mouse: None,
         tracking: false,
         last_click: None,
         band: None,
         drop_on: None,
+        jobs: Vec::new(),
         pics: HashMap::new(),
         new_pics: Vec::new(),
         kinds: HashMap::new(),
         tick: 0,
         layouts: HashMap::new(),
-        rename: None,
         path_edit: None,
-        filter: TextEdit::new("Filtrar nesta pasta", false),
         filtering: false,
         cut: Vec::new(),
         undo: Vec::new(),
         typed: (String::new(), None),
-        watch: None,
-        watch_ticket: 0,
         restore: None,
         dirty: true,
         out: vec![Out::Changed],
@@ -365,6 +455,71 @@ fn create(gpu: &Gpu, prefs: Prefs, rect: RECT, s: f32, places: Vec<Place>, tab: 
     Ok(())
 }
 
+pub fn demo_quiet() {
+    QUIET.set(true);
+}
+
+/// Uma pasta de exemplo, com datas variadas, para as demonstrações.
+pub fn demo_folder() -> PathBuf {
+    demo_quiet();
+    let d = std::env::temp_dir().join("vitral-demo").join("Projetos");
+    let _ = std::fs::create_dir_all(d.join("Fotos da viagem"));
+    let hours = |h: u64| std::time::SystemTime::now() - Duration::from_secs(h * 3600);
+    for (name, body, h) in [
+        ("Orçamento 2027.csv", "item;valor\nmesa;420\ncadeira;180\n", 0),
+        ("Lista de compras.txt", "arroz\nfeijão\ncafé\npão\n\nPassar na padaria antes das 18h.\n", 1),
+        ("Ideias para a sala.txt", "- luz mais quente\n- estante até o teto\n", 26),
+        ("Notas da reunião.md", "# Reunião\n\n- prazo: sexta\n- falta a capa\n", 27),
+        ("Receita de bolo.txt", "3 ovos\n2 xícaras de farinha\n", 90),
+        ("Contrato.docx", "x", 300),
+        ("Relatório antigo.pdf", "x", 9000),
+    ] {
+        let p = d.join(name);
+        let _ = std::fs::write(&p, body);
+        let _ = std::fs::File::options().write(true).open(&p).and_then(|f| f.set_modified(hours(h)));
+    }
+    for i in 1..4 {
+        let _ = std::fs::write(d.join("Fotos da viagem").join(format!("praia {i}.txt")), "x");
+    }
+    let zip = d.join("Fotos da viagem.zip");
+    if !zip.exists() {
+        let _ = vitral_convert::run(vitral_convert::Action::Compress(vitral_convert::Pack::Zip), &[d.join("Fotos da viagem"), d.join("Contrato.docx"), d.join("Lista de compras.txt")], &vitral_convert::Office::detect(), &|_| {})
+            .map(|v| v.into_iter().try_for_each(|p| std::fs::rename(p, &zip)));
+    }
+    d
+}
+
+pub fn demo(what: &str) {
+    with(|e| {
+        let pick = |n: &str| vec![n.to_string()];
+        match what {
+            "explorador-dois" => {
+                e.want_select = pick("Notas da reunião.md");
+                let to = Place::Dir(e.dir().map(|d| d.join("Fotos da viagem")).unwrap_or_default());
+                e.open_split(to);
+                e.want_select = pick("praia 2.txt");
+            }
+            "explorador-lado-fecha" => {
+                let to = Place::Dir(e.dir().map(|d| d.join("Fotos da viagem")).unwrap_or_default());
+                e.open_split(to);
+                e.close_pane(false);
+            }
+            "explorador-extrair" => {
+                let zip = e.dir().map(|d| d.join("Fotos da viagem.zip")).unwrap_or_default();
+                e.go(Place::Zip(zip, String::new()));
+                e.press_button(Hit::Extract, None);
+            }
+            "explorador-previa" => e.want_select = pick("Fotos da viagem.zip"),
+            "explorador-datas" => e.want_select = pick("Lista de compras.txt"),
+            _ => {
+                let zip = e.dir().map(|d| d.join("Fotos da viagem.zip")).unwrap_or_default();
+                e.go(Place::Zip(zip, String::new()));
+                e.want_select = pick("Contrato.docx");
+            }
+        }
+    });
+}
+
 pub fn close() {
     if let Some(mut e) = OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.take())) {
         e.shut();
@@ -376,7 +531,8 @@ pub fn close() {
 pub fn suspend() -> Option<Session> {
     let mut e = OPEN.with(|o| o.try_borrow_mut().ok().and_then(|mut g| g.take()))?;
     e.shut();
-    Some(Session { places: e.tabs.iter().map(|t| t.place.clone()).collect(), tab: e.tab, rect: e.restore.unwrap_or(e.win.rect) })
+    let right = e.other.is_some().then(|| e.right.place.clone());
+    Some(Session { places: e.tabs.iter().map(|t| t.place.clone()).collect(), tab: e.tab, rect: e.restore.unwrap_or(e.win.rect), right })
 }
 
 /// O Vitral está fechando: só termina depois das cópias em andamento.
@@ -418,7 +574,12 @@ fn with(f: impl FnOnce(&mut Explorer)) {
 /// Arquivos escolhidos (para a prévia rápida, o conversor e os outros atalhos do Vitral).
 pub fn selection() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    with(|e| v = e.selected());
+    with(|e| {
+        // Dentro de um compactado os arquivos ainda não existem no disco.
+        if !matches!(e.place(), Place::Zip(..)) {
+            v = e.selected();
+        }
+    });
     v
 }
 
@@ -489,9 +650,13 @@ fn drag_over(files: &[PathBuf], keys: u32, x: i32, y: i32, allowed: DROPEFFECT) 
     let mut r = DROPEFFECT_NONE;
     with(|e| {
         let (px, py) = ((x - e.win.rect.left) as f32, (y - e.win.rect.top) as f32);
-        e.auto_scroll(py);
-        let before = e.drop_on.as_ref().map(|d| d.1);
-        e.drop_on = e.drop_place(px, py);
+        let before = e.drop_on.as_ref().map(|d| (d.1, d.2));
+        let second = e.pane_at(px, py).unwrap_or(e.second);
+        let place = e.on(second, |e| {
+            e.auto_scroll(py);
+            e.drop_place(px, py)
+        });
+        e.drop_on = place.map(|(p, h)| (p, h, second));
         if e.over_trash() {
             r = if allowed.0 & DROPEFFECT_MOVE.0 != 0 && !files.is_empty() { DROPEFFECT_MOVE } else { DROPEFFECT_NONE };
         } else if let Some(to) = e.drop_on.as_ref().and_then(|d| d.0.dir()) {
@@ -500,7 +665,7 @@ fn drag_over(files: &[PathBuf], keys: u32, x: i32, y: i32, allowed: DROPEFFECT) 
         if r == DROPEFFECT_NONE {
             e.drop_on = None;
         }
-        if before != e.drop_on.as_ref().map(|d| d.1) {
+        if before != e.drop_on.as_ref().map(|d| (d.1, d.2)) {
             e.dirty = true;
         }
     });
@@ -542,7 +707,10 @@ fn dropped(files: Vec<PathBuf>, how: DROPEFFECT) {
             work::start(Op::Recycle(files));
             return;
         }
-        let Some((Place::Dir(to), _)) = e.drop_on.take() else { return };
+        let Some((Place::Dir(to), at, second)) = e.drop_on.take() else { return };
+        if matches!(at, Hit::List | Hit::Item(_)) {
+            e.activate(second);
+        }
         if how == DROPEFFECT_COPY {
             work::start(Op::Copy(files, to));
         } else if how == DROPEFFECT_MOVE {
@@ -558,8 +726,141 @@ impl Explorer {
         self.win.scale
     }
 
+    fn here(&self) -> &Tab {
+        if self.pane.second { &self.right } else { &self.tabs[self.tab] }
+    }
+
+    fn here_mut(&mut self) -> &mut Tab {
+        if self.pane.second { &mut self.right } else { &mut self.tabs[self.tab] }
+    }
+
     fn place(&self) -> &Place {
-        &self.tabs[self.tab].place
+        &self.here().place
+    }
+
+    // ---------- os dois lados ----------
+
+    fn swap(&mut self) {
+        if let Some(o) = &mut self.other {
+            std::mem::swap(&mut self.pane, o);
+        }
+    }
+
+    /// Faz algo como se aquele lado fosse o que está em uso.
+    fn on<R>(&mut self, second: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        let away = self.other.is_some() && self.pane.second != second;
+        if away {
+            self.swap();
+        }
+        let r = f(self);
+        if away {
+            self.swap();
+        }
+        r
+    }
+
+    /// Nos dois lados (primeiro o que está em uso).
+    fn each(&mut self, mut f: impl FnMut(&mut Self)) {
+        let now = self.pane.second;
+        f(self);
+        if self.other.is_some() {
+            self.on(!now, f);
+        }
+    }
+
+    /// Passa a usar aquele lado: caminho, filtro e teclado são dele.
+    fn activate(&mut self, second: bool) {
+        if self.other.is_none() || self.pane.second == second {
+            return;
+        }
+        self.commit_edits();
+        self.filtering = false;
+        self.typed = (String::new(), None);
+        self.swap();
+        self.retitle();
+        self.dirty = true;
+    }
+
+    /// De que lado é este ponto (`None`: barra, lateral, prévia…).
+    fn pane_at(&self, x: f32, y: f32) -> Option<bool> {
+        let s = self.s();
+        let (l, r) = self.body();
+        let (_, h) = self.win.size_px();
+        if x < l || x >= r || y < (TABS_H + TOOLS_H) * s || y >= h - STATUS_H * s {
+            return None;
+        }
+        Some(self.other.is_some() && x >= (l + r) / 2.0)
+    }
+
+    fn open_split(&mut self, place: Place) {
+        if self.other.is_some() {
+            return;
+        }
+        self.commit_edits();
+        self.right = Tab::new(place);
+        self.other = Some(Box::new(Pane::new(true)));
+        self.swap();
+        self.filtering = false;
+        self.load(true);
+        self.each(|e| e.set_target(e.target));
+    }
+
+    /// Volta a um lado só. Fechando o da esquerda, o da direita vai para a aba no lugar dele.
+    fn close_pane(&mut self, second: bool) {
+        if self.other.is_none() {
+            return;
+        }
+        self.activate(!second);
+        if let Some(o) = self.other.take() {
+            o.watch.into_iter().for_each(work::unwatch);
+            work::next_generation(o.second);
+        }
+        if self.pane.second {
+            self.pane.second = false;
+            self.tabs[self.tab] = std::mem::replace(&mut self.right, Tab::new(Place::Home));
+            // O que estiver sendo lido foi pedido pelo outro lado: pede de novo por este.
+            self.load(false);
+        }
+        self.hover = None;
+        self.drop_on = None;
+        self.set_target(self.target);
+        self.retitle();
+    }
+
+    /// A pasta do outro lado, se for de verdade e diferente desta.
+    fn other_dir(&self) -> Option<PathBuf> {
+        self.other.as_ref()?;
+        let t = if self.pane.second { &self.tabs[self.tab] } else { &self.right };
+        t.place.dir().filter(|d| Some(*d) != self.dir()).map(Path::to_path_buf)
+    }
+
+    fn retitle(&mut self) {
+        let title = windows_core::HSTRING::from(self.place().title());
+        unsafe {
+            let _ = SetWindowTextW(self.win.hwnd, &title);
+        }
+        self.out.push(Out::Changed);
+    }
+
+    // ---------- ordem ----------
+
+    fn in_downloads(&self) -> bool {
+        self.downloads.is_some() && self.dir() == self.downloads.as_deref()
+    }
+
+    /// (por quê, ao contrário, em grupos por data) nesta pasta.
+    fn order(&self) -> (By, bool, bool) {
+        if self.in_downloads() { self.down } else { (self.by, self.desc, self.group) }
+    }
+
+    fn set_order(&mut self, by: By, desc: bool, group: bool) {
+        if self.in_downloads() {
+            self.down = (by, desc, group);
+        } else {
+            (self.by, self.desc, self.group) = (by, desc, group);
+        }
+        self.each(|e| e.rearrange());
+        self.save();
     }
 
     fn dir(&self) -> Option<&Path> {
@@ -568,13 +869,16 @@ impl Explorer {
 
     /// Arrastando por cima da lixeira da lateral?
     fn over_trash(&self) -> bool {
-        matches!(self.drop_on, Some((_, Hit::Side(i))) if self.side.get(i).is_some_and(|s| s.trash))
+        matches!(self.drop_on, Some((_, Hit::Side(i), _)) if self.side.get(i).is_some_and(|s| s.trash))
     }
 
     fn build_side(&mut self) {
         let tr = |t: &str| vitral_core::i18n::tr(t).into_owned();
         let mut v = vec![Side { name: tr("Este computador"), glyph: "\u{E7F4}", place: Place::Home, trash: false, section: None }];
         for (n, g, p) in work::main_folders() {
+            if n == "Downloads" {
+                self.downloads = Some(p.clone());
+            }
             v.push(Side { name: tr(n), glyph: g, place: Place::Dir(p), trash: false, section: None });
         }
         for (i, p) in crate::filetools::favorites().into_iter().enumerate() {
@@ -587,7 +891,7 @@ impl Explorer {
 
     /// Lê a pasta da aba. `fresh`: mudou de lugar (volta ao começo); senão, atualiza no lugar.
     fn load(&mut self, fresh: bool) {
-        self.generation = work::next_generation();
+        self.generation = work::next_generation(self.second);
         if fresh {
             self.cancel_edits();
             self.entries.clear();
@@ -595,6 +899,7 @@ impl Explorer {
             self.sel.clear();
             // Imagem que falhou antes ganha outra chance.
             self.pics.retain(|_, p| p.bmp.is_some());
+            self.groups.clear();
             self.focus = None;
             self.anchor = 0;
             self.scroll = 0.0;
@@ -605,13 +910,15 @@ impl Explorer {
             self.entered = Instant::now();
             self.loading = Some(Instant::now());
             self.rewatch();
-            let title = windows_core::HSTRING::from(self.place().title());
+            self.retitle();
             unsafe {
-                let _ = SetWindowTextW(self.win.hwnd, &title);
                 // Só mostra "Carregando" se a pasta demorar.
                 SetTimer(Some(self.win.hwnd), TIMER_LOADING, 250, None);
             }
-            self.out.push(Out::Changed);
+            let zip = |t: &Tab| matches!(t.place, Place::Zip(..));
+            if !zip(&self.tabs[self.tab]) && !zip(&self.right) {
+                work::forget_archive();
+            }
         }
         self.deep = false;
         work::list(self.place().clone(), self.generation);
@@ -623,8 +930,8 @@ impl Explorer {
             work::unwatch(id);
         }
         self.watch_ticket = self.generation;
-        if let Some(d) = self.dir() {
-            work::watch(self.win.hwnd, d.to_path_buf(), self.watch_ticket);
+        if let Some(d) = self.dir().map(Path::to_path_buf) {
+            work::watch(self.win.hwnd, d, self.watch_ticket);
         }
     }
 
@@ -633,14 +940,13 @@ impl Explorer {
             return self.load(false);
         }
         // Subindo uma pasta: a de onde veio fica escolhida.
-        if let (Some(from), Some(dest)) = (self.dir().map(Path::to_path_buf), to.dir()) {
-            if from.parent() == Some(dest) {
-                self.want_select = vec![Place::Dir(from).title()];
-            }
+        if to != Place::Home && self.place().parent().as_ref() == Some(&to) {
+            self.want_select = vec![self.place().title()];
         }
-        let deeper = to.dir().is_some_and(|d| self.dir().is_none_or(|now| d.starts_with(now)));
+        let (now, next) = (self.place().trail(), to.trail());
+        let deeper = next.len() > now.len() && next.iter().zip(&now).all(|(a, b)| a.0 == b.0);
         self.enter_dir = if deeper { 1.0 } else { -1.0 };
-        let t = &mut self.tabs[self.tab];
+        let t = self.here_mut();
         let old = std::mem::replace(&mut t.place, to);
         t.back.push(old);
         t.forward.clear();
@@ -648,7 +954,7 @@ impl Explorer {
     }
 
     fn history(&mut self, back: bool) {
-        let t = &mut self.tabs[self.tab];
+        let t = self.here_mut();
         let (from, to) = if back { (&mut t.back, &mut t.forward) } else { (&mut t.forward, &mut t.back) };
         let Some(p) = from.pop() else { return };
         to.push(std::mem::replace(&mut t.place, p));
@@ -657,14 +963,14 @@ impl Explorer {
     }
 
     fn up(&mut self) {
-        let to = match self.dir() {
-            None => return,
-            Some(d) => d.parent().map_or(Place::Home, |p| Place::Dir(p.to_path_buf())),
-        };
-        self.go(to);
+        if let Some(to) = self.place().parent() {
+            self.go(to);
+        }
     }
 
     fn add_tab(&mut self, place: Place) {
+        // As abas são do lado esquerdo.
+        self.activate(false);
         if self.tabs.len() >= MAX_TABS {
             return self.go(place);
         }
@@ -673,6 +979,7 @@ impl Explorer {
     }
 
     fn switch_tab(&mut self, i: usize) {
+        self.activate(false);
         if i < self.tabs.len() && i != self.tab {
             self.enter_dir = if i > self.tab { 1.0 } else { -1.0 };
             self.tab = i;
@@ -685,6 +992,7 @@ impl Explorer {
             self.after = Some(After::Close);
             return;
         }
+        self.activate(false);
         self.tabs.remove(i);
         if i < self.tab {
             self.tab -= 1;
@@ -699,22 +1007,28 @@ impl Explorer {
     fn arrange(&mut self, keep: Vec<PathBuf>, focus: Option<PathBuf>) {
         let base = self.dir().map(Path::to_path_buf);
         // A página inicial tem ordem própria: pastas principais e depois os discos.
-        if base.is_some() {
-            model::sort(&mut self.entries, self.by, self.desc);
+        let (by, desc, group) = self.order();
+        let home = *self.place() == Place::Home;
+        if !home {
+            model::sort(&mut self.entries, by, desc);
         }
-        let text = if self.deep { "" } else { self.filter.text.trim() };
-        self.shown = model::visible(&self.entries, text, self.hidden);
+        let hidden = self.hidden;
+        let p = &mut self.pane;
+        let text = if p.deep { "" } else { p.filter.text.trim() };
+        p.shown = model::visible(&p.entries, text, hidden);
+        p.groups = if group && !home { model::group(&p.entries, &mut p.shown, model::Today::now()) } else { Vec::new() };
         self.sel.clear();
         self.focus = None;
         if !keep.is_empty() || focus.is_some() {
             let keep: HashSet<PathBuf> = keep.into_iter().collect();
-            for (pos, i) in self.shown.iter().enumerate() {
-                let p = self.entries[*i as usize].full(base.as_deref());
+            let pane = &mut self.pane;
+            for (pos, i) in pane.shown.iter().enumerate() {
+                let p = pane.entries[*i as usize].full(base.as_deref());
                 if keep.contains(&p) {
-                    self.sel.insert(*i);
+                    pane.sel.insert(*i);
                 }
                 if focus.as_ref() == Some(&p) {
-                    self.focus = Some(pos);
+                    pane.focus = Some(pos);
                 }
             }
         }
@@ -730,56 +1044,34 @@ impl Explorer {
 
     fn receive(&mut self) {
         for (ticket, id) in work::take_watches() {
-            if ticket == self.watch_ticket && self.watch.is_none() {
-                self.watch = Some(id);
-            } else {
-                work::unwatch(id);
-            }
+            let mut id = Some(id);
+            self.each(|e| {
+                if ticket == e.watch_ticket && e.watch.is_none() {
+                    e.watch = id.take().or(e.watch);
+                }
+            });
+            id.into_iter().for_each(work::unwatch);
         }
         // Demorou e a pessoa já foi para outro lugar: não a tira de lá.
-        if let Some((p, file, _)) = work::take_typed().filter(|t| t.2 == self.watch_ticket) {
-            if file {
-                self.after = Some(After::Launch(p));
-            } else {
-                self.go(Place::Dir(p));
-            }
+        match work::take_typed().filter(|t| t.1 == self.watch_ticket) {
+            Some((Typed::Launch(p), _)) => self.after = Some(After::Launch(p)),
+            Some((Typed::Go(p), _)) => self.go(p),
+            None => {}
         }
         for l in work::take_listings() {
-            if l.generation != self.generation {
-                continue;
-            }
-            let (keep, focus) = (self.selected(), self.focus.map(|f| self.path_at(f)));
-            let at = self.focus;
-            if l.done {
-                self.loading = None;
-            }
-            if l.append {
-                if l.entries.is_empty() {
-                    self.dirty = true;
-                    continue;
+            let mut l = Some(l);
+            self.each(|e| {
+                if let Some(l) = l.take_if(|l| l.generation == e.generation) {
+                    e.listed(l);
                 }
-                self.entries.extend(l.entries);
-            } else {
-                self.entries = l.entries;
-                self.error = l.error;
-            }
-            // Um nome sendo digitado continua no mesmo arquivo.
-            let editing = self.rename.take().map(|(i, t)| (keep.first().cloned(), i, t));
-            self.arrange(keep, focus);
-            // O item do teclado foi apagado ou movido: continua no vizinho, não no começo da lista.
-            if let (Some(at), None, Some(last)) = (at, self.focus, self.shown.len().checked_sub(1)) {
-                self.focus = Some(at.min(last));
-                self.anchor = at.min(last);
-            }
-            if let Some((Some(p), _, t)) = editing {
-                let base = self.dir().map(Path::to_path_buf);
-                if let Some(i) = self.shown.iter().find(|i| self.entries[**i as usize].full(base.as_deref()) == p) {
-                    self.rename = Some((*i, t));
-                }
-            }
-            if !self.want_select.is_empty() {
-                self.pick_wanted();
-            }
+            });
+        }
+        for u in work::take_unpacked() {
+            self.unpacked(u);
+        }
+        if let Some((p, peek)) = work::take_peek() {
+            self.look.arrived(&p, peek);
+            self.dirty = true;
         }
         for p in work::take_pics() {
             if let Some((ext, kind)) = p.kind {
@@ -802,7 +1094,55 @@ impl Explorer {
                 self.out.push(Out::Notice("Nem tudo foi feito", vitral_core::i18n::tr("O Windows recusou ou não achou algum dos arquivos.").into_owned()));
             }
             self.want_select = d.select;
-            self.load(false);
+            self.refresh();
+        }
+        if work::unpacking().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// Lê de novo o que está à mostra nos dois lados (a busca continua como está).
+    fn refresh(&mut self) {
+        self.each(|e| {
+            if !e.deep || !e.want_select.is_empty() {
+                e.load(false);
+            }
+        });
+    }
+
+    /// Chegou a lista deste lado.
+    fn listed(&mut self, l: work::Listing) {
+        let (keep, focus) = (self.selected(), self.focus.map(|f| self.path_at(f)));
+        let at = self.focus;
+        if l.done {
+            self.loading = None;
+        }
+        if l.append {
+            if l.entries.is_empty() {
+                self.dirty = true;
+                return;
+            }
+            self.entries.extend(l.entries);
+        } else {
+            self.entries = l.entries;
+            self.error = l.error;
+        }
+        // Um nome sendo digitado continua no mesmo arquivo.
+        let editing = self.rename.take().map(|(i, t)| (keep.first().cloned(), i, t));
+        self.arrange(keep, focus);
+        // O item do teclado foi apagado ou movido: continua no vizinho, não no começo da lista.
+        if let (Some(at), None, Some(last)) = (at, self.focus, self.shown.len().checked_sub(1)) {
+            self.focus = Some(at.min(last));
+            self.anchor = at.min(last);
+        }
+        if let Some((Some(p), _, t)) = editing {
+            let base = self.dir().map(Path::to_path_buf);
+            if let Some(i) = self.shown.iter().find(|i| self.entries[**i as usize].full(base.as_deref()) == p) {
+                self.rename = Some((*i, t));
+            }
+        }
+        if !self.want_select.is_empty() {
+            self.pick_wanted();
         }
     }
 
@@ -814,7 +1154,8 @@ impl Explorer {
             return;
         };
         self.want_select.clear();
-        self.sel = got.iter().map(|p| self.shown[*p]).collect();
+        let sel = got.iter().map(|p| self.shown[*p]).collect();
+        self.sel = sel;
         self.focus = Some(first);
         self.anchor = first;
         self.reveal(first);
@@ -850,12 +1191,43 @@ impl Explorer {
         }
     }
 
+    /// Largura da lateral: com dois lados numa janela estreita, ela dá lugar às listas.
+    fn side_w(&self) -> f32 {
+        let s = self.s();
+        if self.other.is_some() && self.win.size_px().0 < 820.0 * s { 0.0 } else { SIDE_W * s }
+    }
+
+    /// A prévia ao lado só entra quando sobra lista: não esconde o que a pessoa veio ver.
+    fn look_w(&self) -> f32 {
+        let s = self.s();
+        let list = if self.other.is_some() { 560.0 } else { 300.0 } * s;
+        if self.preview && self.win.size_px().0 - self.side_w() - LOOK_W * s >= list { LOOK_W * s } else { 0.0 }
+    }
+
+    /// Onde ficam as listas: (esquerda, direita).
+    fn body(&self) -> (f32, f32) {
+        (self.side_w(), self.win.size_px().0 - self.look_w())
+    }
+
+    /// Este lado inteiro, com o título e o cabeçalho.
+    fn zone(&self) -> D2D_RECT_F {
+        let s = self.s();
+        let (l, r) = self.body();
+        let mid = ((l + r) / 2.0).round();
+        let (left, right) = match (self.other.is_some(), self.pane.second) {
+            (false, _) => (l, r),
+            (_, false) => (l, mid),
+            (_, true) => (mid, r),
+        };
+        D2D_RECT_F { left, top: (TABS_H + TOOLS_H) * s, right, bottom: self.win.size_px().1 - STATUS_H * s }
+    }
+
     /// A área que rola.
     fn area(&self) -> D2D_RECT_F {
-        let s = self.s();
-        let (w, h) = self.win.size_px();
+        let z = self.zone();
+        let pane = if self.other.is_some() { PANE_H } else { 0.0 };
         let head = if self.layout() == Layout::Details { HEAD_H } else { 0.0 };
-        D2D_RECT_F { left: SIDE_W * s, top: (TABS_H + TOOLS_H + head) * s, right: w, bottom: h - STATUS_H * s }
+        D2D_RECT_F { top: z.top + (pane + head) * self.s(), ..z }
     }
 
     /// (colunas, largura, altura) de cada item.
@@ -875,15 +1247,18 @@ impl Explorer {
 
     fn item_rect(&self, pos: usize) -> D2D_RECT_F {
         let a = self.area();
-        let (cols, w, h) = self.cell();
-        let x = a.left + 10.0 * self.s() + (pos % cols) as f32 * w;
-        let y = a.top + 4.0 * self.s() + (pos / cols) as f32 * h - self.scroll;
-        crate::draw::rect(x, y, w, h)
+        let (_, w, h) = self.cell();
+        let (col, y) = self.rows().at(pos);
+        crate::draw::rect(a.left + 10.0 * self.s() + col as f32 * w, a.top + 4.0 * self.s() + y - self.scroll, w, h)
+    }
+
+    fn rows(&self) -> Rows<'_> {
+        let (cols, _, h) = self.cell();
+        Rows { groups: &self.pane.groups, n: self.pane.shown.len(), cols, h, title: GROUP_H * self.s() }
     }
 
     fn content_h(&self) -> f32 {
-        let (cols, _, h) = self.cell();
-        self.shown.len().div_ceil(cols) as f32 * h + 16.0 * self.s()
+        self.rows().height() + 16.0 * self.s()
     }
 
     fn max_scroll(&self) -> f32 {
@@ -902,16 +1277,17 @@ impl Explorer {
     /// Posições à vista agora.
     fn visible_range(&self) -> std::ops::Range<usize> {
         let a = self.area();
-        let (cols, _, h) = self.cell();
-        let first = ((self.scroll - 4.0 * self.s()) / h).max(0.0) as usize * cols;
-        let rows = ((a.bottom - a.top) / h) as usize + 2;
-        first.min(self.shown.len())..(first + rows * cols).min(self.shown.len())
+        let top = self.scroll - 4.0 * self.s();
+        self.rows().between(top, top + a.bottom - a.top)
     }
 
     fn reveal(&mut self, pos: usize) {
         let a = self.area();
-        let (cols, _, h) = self.cell();
-        let y = 4.0 * self.s() + (pos / cols) as f32 * h;
+        let (_, _, h) = self.cell();
+        // O primeiro de um grupo mostra também o título dele.
+        let title = if self.groups.iter().any(|g| g.0 == pos) { GROUP_H * self.s() } else { 0.0 };
+        let y = 4.0 * self.s() + self.rows().at(pos).1 - title;
+        let h = h + title;
         let view = a.bottom - a.top;
         if y < self.target {
             self.set_target(y - 4.0 * self.s());
@@ -959,7 +1335,7 @@ impl Explorer {
             Some(Hit::Item(_) | Hit::List) if !self.deep => self.dir().map(|d| (Place::Dir(d.to_path_buf()), Hit::List)),
             Some(h @ Hit::Side(i)) => Some((self.side.get(i)?.place.clone(), h)),
             Some(h @ Hit::Tab(i)) => Some((self.tabs.get(i)?.place.clone(), h)),
-            Some(h @ Hit::Crumb(i)) => Some((Place::Dir(model::crumbs(self.dir()?).get(i)?.1.clone()), h)),
+            Some(h @ Hit::Crumb(i)) => Some((self.place().trail().get(i)?.1.clone(), h)),
             _ => None,
         }
     }
@@ -978,14 +1354,107 @@ impl Explorer {
 
     fn open_item(&mut self, pos: usize, new_tab: bool) {
         let Some(e) = self.entry(pos) else { return };
-        let (dir, link) = (e.dir, e.ext() == "lnk");
+        let (dir, link, archive) = (e.dir, e.ext() == "lnk", !e.dir && model::is_archive(&e.name));
         let p = self.path_at(pos);
+        if let Place::Zip(a, inner) = self.place().clone() {
+            let name = self.entries[self.shown[pos] as usize].name.clone();
+            let full = if inner.is_empty() { name } else { format!("{inner}/{name}") };
+            return match dir {
+                true if new_tab => self.add_tab(Place::Zip(a, full)),
+                true => self.go(Place::Zip(a, full)),
+                false => self.unpack(work::temp_place(), false, if archive { Then::Enter } else { Then::Open }),
+            };
+        }
+        if archive {
+            let to = Place::Zip(p, String::new());
+            return if new_tab { self.add_tab(to) } else { self.go(to) };
+        }
         // Atalho para uma pasta também abre aqui.
         let to = if dir { Some(p.clone()) } else { link.then(|| crate::apps::link_target(&p).map(PathBuf::from)).flatten().filter(|t| t.is_dir()) };
         match to {
             Some(d) if new_tab => self.add_tab(Place::Dir(d)),
             Some(d) => self.go(Place::Dir(d)),
             None => self.after = Some(After::Launch(p)),
+        }
+    }
+
+    /// O compactado do que está escolhido: (arquivo, itens de dentro, pasta de dentro).
+    fn packed(&self) -> Option<(PathBuf, Vec<String>, String)> {
+        match self.place() {
+            Place::Home => None,
+            Place::Zip(a, inner) => {
+                let picked = self.shown.iter().filter(|i| self.sel.contains(i)).map(|i| &self.entries[*i as usize].name);
+                Some((a.clone(), picked.map(|n| if inner.is_empty() { n.clone() } else { format!("{inner}/{n}") }).collect(), inner.clone()))
+            }
+            Place::Dir(_) => {
+                let mut it = self.sel.iter();
+                let e = self.entries.get(*it.next()? as usize)?;
+                (it.next().is_none() && !e.dir && model::is_archive(&e.name)).then(|| (e.full(self.dir()), Vec::new(), String::new()))
+            }
+        }
+    }
+
+    /// Extrai o que está escolhido; com `all`, o compactado inteiro.
+    fn unpack(&mut self, to: PathBuf, all: bool, then: Then) {
+        let Some((archive, only, inner)) = self.packed() else { return };
+        let (only, inner) = if all { (Vec::new(), String::new()) } else { (only, inner) };
+        if !work::unpack(Unpack { archive, only, inner, to, then }) {
+            self.out.push(Out::Notice("Já há uma extração em andamento", vitral_core::i18n::tr("Espere ela terminar ou pare no canto da janela.").into_owned()));
+        }
+        self.dirty = true;
+    }
+
+    /// Ao lado do compactado.
+    fn unpack_here(&mut self, all: bool) {
+        if let Some(to) = self.packed().and_then(|p| p.0.parent().map(Path::to_path_buf)) {
+            self.unpack(to, all, Then::Show);
+        }
+    }
+
+    /// Terminou uma extração.
+    fn unpacked(&mut self, u: work::Unpacked) {
+        self.dirty = true;
+        let out = match u.result {
+            Ok(p) => p,
+            Err("Cancelado.") => return,
+            Err(why) => {
+                self.out.push(Out::Notice("Não deu para extrair", vitral_core::i18n::tr(why).into_owned()));
+                return;
+            }
+        };
+        match u.then {
+            Then::Open => self.after = Some(After::Launch(out)),
+            Then::Enter => self.go(Place::Zip(out, String::new())),
+            Then::Look => self.out.push(Out::QuickLook(vec![out])),
+            Then::Copy => {
+                // Vários saíram juntos numa pasta: o que se cola são eles, não a pasta.
+                let files: Vec<PathBuf> = std::fs::read_dir(&u.to).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+                let files = match &files[..] {
+                    [one] if u.many => std::fs::read_dir(one).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+                    _ => files,
+                };
+                if files.is_empty() || !work::copy_files(self.win.hwnd, &files, false) {
+                    self.out.push(Out::Notice("Não deu para copiar", String::new()));
+                }
+                self.cut.clear();
+            }
+            Then::Show => {
+                let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let to = Place::Dir(u.to);
+                let mut found = false;
+                self.each(|e| {
+                    if *e.place() == to {
+                        found = true;
+                        e.want_select = vec![name.clone()];
+                        e.load(false);
+                    }
+                });
+                // Estava dentro do compactado: vai até onde os arquivos ficaram.
+                if !found && matches!(self.place(), Place::Zip(..)) {
+                    self.go(to);
+                    self.want_select = vec![name];
+                }
+            }
         }
     }
 
@@ -1001,8 +1470,9 @@ impl Explorer {
             self.sel.clear();
         }
         let (a, b) = (self.anchor.min(pos), self.anchor.max(pos));
-        for i in &self.shown[a.min(self.shown.len())..(b + 1).min(self.shown.len())] {
-            self.sel.insert(*i);
+        let p = &mut self.pane;
+        for i in &p.shown[a.min(p.shown.len())..(b + 1).min(p.shown.len())] {
+            p.sel.insert(*i);
         }
         self.focus = Some(pos);
         self.dirty = true;
@@ -1018,7 +1488,8 @@ impl Explorer {
         let end = if e.dir { e.name.len() } else { e.name.rfind('.').filter(|i| *i > 0).unwrap_or(e.name.len()) };
         t.select(0, end);
         self.select_only(pos);
-        self.rename = Some((self.shown[pos], t));
+        let id = self.shown[pos];
+        self.rename = Some((id, t));
         self.reveal(pos);
     }
 
@@ -1066,6 +1537,10 @@ impl Explorer {
         if files.is_empty() || (cut && !self.editable()) {
             return;
         }
+        // De dentro de um compactado: extrai para um canto e deixa pronto para colar.
+        if matches!(self.place(), Place::Zip(..)) {
+            return self.unpack(work::temp_place(), false, Then::Copy);
+        }
         if work::copy_files(self.win.hwnd, &files, cut) {
             self.cut = if cut { files } else { Vec::new() };
             self.dirty = true;
@@ -1112,7 +1587,7 @@ impl Explorer {
     fn edit_path(&mut self) {
         let mut t = TextEdit::new("", false);
         t.max_len = 32_000;
-        t.set(&self.dir().map(|d| d.display().to_string()).unwrap_or_default());
+        t.set(&self.place().text());
         t.select(0, t.text.len());
         self.path_edit = Some(t);
         self.filtering = false;
@@ -1138,7 +1613,7 @@ impl Explorer {
         if text.is_empty() {
             return;
         }
-        self.generation = work::next_generation();
+        self.generation = work::next_generation(self.second);
         self.entries.clear();
         self.deep = true;
         self.loading = Some(Instant::now());
@@ -1156,15 +1631,9 @@ impl Explorer {
     }
 
     fn sort_by(&mut self, by: By) {
-        if self.by == by {
-            self.desc = !self.desc;
-        } else {
-            self.by = by;
-            // Data e tamanho: o mais útil primeiro é o mais novo e o maior.
-            self.desc = matches!(by, By::Date | By::Size);
-        }
-        self.rearrange();
-        self.save();
+        let (now, desc, group) = self.order();
+        // Data e tamanho: o mais útil primeiro é o mais novo e o maior.
+        self.set_order(by, if now == by { !desc } else { matches!(by, By::Date | By::Size) }, group);
     }
 
     fn save(&mut self) {
@@ -1176,16 +1645,23 @@ impl Explorer {
             ("explorador_ordem", self.by.key().into()),
             ("explorador_inverso", yes(self.desc)),
             ("explorador_ocultos", yes(self.hidden)),
+            ("explorador_previa", yes(self.preview)),
+            ("explorador_grupos", yes(self.group)),
+            ("explorador_downloads", format!("{},{},{}", self.down.0.key(), yes(self.down.1), yes(self.down.2))),
             ("explorador_tamanho", format!("{:.0},{:.0}", (r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s)),
         ]));
     }
 
     fn shut(&mut self) {
-        work::next_generation();
+        work::next_generation(false);
+        work::next_generation(true);
         work::set_window(HWND::default());
         work::want(Vec::new());
         work::take_typed();
-        for id in self.watch.take().into_iter().chain(work::take_watches().into_iter().map(|w| w.1)) {
+        work::take_peek();
+        work::forget_archive();
+        let watches: Vec<u32> = self.pane.watch.take().into_iter().chain(self.other.as_mut().and_then(|o| o.watch.take())).collect();
+        for id in watches.into_iter().chain(work::take_watches().into_iter().map(|w| w.1)) {
             work::unwatch(id);
         }
         drop::revoke(self.win.hwnd);
@@ -1207,8 +1683,10 @@ impl Explorer {
                 log::warn!("explorador: não mudou de tamanho ({e})");
             }
         }
-        self.set_target(self.target);
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.each(|e| {
+            e.set_target(e.target);
+            e.scroll = e.scroll.min(e.max_scroll());
+        });
         self.dirty = true;
     }
 
@@ -1260,22 +1738,38 @@ impl Explorer {
             Hit::Up => self.up(),
             Hit::Refresh => self.load(false),
             Hit::Crumb(i) => {
-                if let Some((_, p)) = self.dir().and_then(|d| model::crumbs(d).into_iter().nth(i)) {
-                    self.go(Place::Dir(p));
+                if let Some((_, p)) = self.place().trail().into_iter().nth(i) {
+                    self.go(p);
                 }
             }
             Hit::PathBox => self.edit_path(),
             Hit::AsList | Hit::AsGrid => {
                 self.grid = h == Hit::AsGrid;
-                self.entered = Instant::now();
-                self.enter_dir = 0.0;
-                self.set_target(0.0);
-                if let Some(f) = self.focus {
-                    self.reveal(f);
-                }
-                self.scroll = self.target;
+                self.each(|e| {
+                    e.entered = Instant::now();
+                    e.enter_dir = 0.0;
+                    e.set_target(0.0);
+                    if let Some(f) = e.focus {
+                        e.reveal(f);
+                    }
+                    e.scroll = e.target;
+                });
                 self.save();
             }
+            Hit::Split if self.other.is_some() => self.close_pane(true),
+            Hit::Split => {
+                let p = self.place().clone();
+                self.open_split(p);
+            }
+            Hit::ClosePane(second) => self.close_pane(second),
+            Hit::Preview => {
+                self.preview = !self.preview;
+                self.look = look::Look::default();
+                self.each(|e| e.set_target(e.target));
+                self.save();
+            }
+            Hit::Extract => self.unpack_here(true),
+            Hit::StopExtract => work::cancel_unpack(),
             Hit::Side(i) if self.side.get(i).is_some_and(|s| s.trash) => crate::shellitems::open_trash(),
             Hit::Side(i) => {
                 if let Some(p) = self.side.get(i).map(|s| s.place.clone()) {
@@ -1310,15 +1804,17 @@ impl Explorer {
                     let _ = KillTimer(Some(self.win.hwnd), wp.0);
                 }
                 match wp.0 {
-                    TIMER_REFRESH if !self.deep => self.load(false),
+                    TIMER_REFRESH => self.refresh(),
                     _ => self.dirty = true,
                 }
                 done
             }
             WM_DEVICECHANGE => {
-                if self.dir().is_none() {
-                    self.load(false);
-                }
+                self.each(|e| {
+                    if *e.place() == Place::Home {
+                        e.load(false);
+                    }
+                });
                 None
             }
             WM_ACTIVATE => {
@@ -1353,13 +1849,16 @@ impl Explorer {
             }
             WM_MOUSEWHEEL => {
                 let d = (wp.0 >> 16) as i16 as f32 / 120.0;
-                let (mx, _) = self.mouse.unwrap_or((f32::MAX, 0.0));
-                if mx < SIDE_W * self.s() {
+                let (mx, my) = self.mouse.unwrap_or((f32::MAX, 0.0));
+                if mx < self.side_w() {
                     self.side_scroll = (self.side_scroll - d * 60.0).max(0.0);
                     self.dirty = true;
                 } else {
-                    let (_, _, h) = self.cell();
-                    self.set_target(self.target - d * (h * 3.0).clamp(96.0 * self.s(), 200.0 * self.s()));
+                    let second = self.pane_at(mx, my).unwrap_or(self.second);
+                    self.on(second, |e| {
+                        let (_, _, h) = e.cell();
+                        e.set_target(e.target - d * (h * 3.0).clamp(96.0 * e.s(), 200.0 * e.s()));
+                    });
                 }
                 done
             }
@@ -1415,6 +1914,7 @@ impl Explorer {
             }
             WM_RBUTTONDOWN => {
                 self.commit_edits();
+                self.touch(x, y);
                 match self.hit(x, y) {
                     Some(Hit::Item(i)) if !self.sel.contains(&self.shown[i]) => self.select_only(i),
                     Some(Hit::List) => self.sel.clear(),
@@ -1433,6 +1933,7 @@ impl Explorer {
                 done
             }
             WM_MBUTTONUP => {
+                self.touch(x, y);
                 match self.hit(x, y) {
                     Some(Hit::Tab(i) | Hit::TabClose(i)) => self.close_tab(i),
                     Some(Hit::Item(i)) if self.entry(i).is_some_and(|e| e.dir) => self.open_item(i, true),
@@ -1489,6 +1990,13 @@ impl Explorer {
         }
     }
 
+    /// Mexeu num dos lados: ele passa a ser o que está em uso.
+    fn touch(&mut self, x: f32, y: f32) {
+        if let Some(second) = self.pane_at(x, y) {
+            self.activate(second);
+        }
+    }
+
     fn commit_edits(&mut self) {
         self.commit_rename();
         self.path_edit = None;
@@ -1499,7 +2007,7 @@ impl Explorer {
         self.dirty = true;
         let s = self.s();
         let fmt = self.win.fonts.body.clone();
-        if let Some((_, t)) = &mut self.rename {
+        if let Some((_, t)) = &mut self.pane.rename {
             if t.click(x, y, shift, &self.dwrite, &fmt, s) {
                 return;
             }
@@ -1521,13 +2029,14 @@ impl Explorer {
             self.press = Some(Press::Resize { at, rect: self.win.rect, edge });
             return;
         }
+        self.touch(x, y);
         let Some(h) = self.hit(x, y) else { return };
         let double = self.last_click.is_some_and(|(b, t)| b == h && t.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128);
         self.last_click = if double { None } else { Some((h, Instant::now())) };
         self.filtering = h == Hit::Search;
         match h {
             Hit::Search => {
-                self.filter.click(x, y, shift, &self.dwrite, &fmt, s);
+                self.pane.filter.click(x, y, shift, &self.dwrite, &fmt, s);
             }
             Hit::Caption if double => self.toggle_max(gpu),
             Hit::Caption => self.press = Some(Press::Move { at, rect: self.win.rect }),
@@ -1630,7 +2139,8 @@ impl Explorer {
                 self.place_win(gpu, r);
             }
             Some(Press::Item { at, .. }) => {
-                if (x - at.0).abs().max((y - at.1).abs()) > 5.0 * s {
+                // De dentro de um compactado não dá para arrastar (os arquivos ainda não existem): copiar serve.
+                if (x - at.0).abs().max((y - at.1).abs()) > 5.0 * s && !matches!(self.place(), Place::Zip(..)) {
                     self.press = None;
                     let files = self.selected();
                     if !files.is_empty() {
@@ -1645,11 +2155,8 @@ impl Explorer {
                 let (y0, y1) = (from.1 - self.scroll, y);
                 let band = D2D_RECT_F { left: from.0.min(x), top: y0.min(y1), right: from.0.max(x), bottom: y0.max(y1) };
                 // Só as linhas tocadas (a lista pode ter milhares).
-                let a = self.area();
-                let (cols, _, h) = self.cell();
-                let row = |v: f32| ((v - a.top - 4.0 * s + self.scroll) / h).max(0.0) as usize;
-                let range = row(band.top) * cols..((row(band.bottom) + 1) * cols).min(self.shown.len());
-                for p in range {
+                let top = self.area().top + 4.0 * s - self.scroll;
+                for p in self.rows().between(band.top - top, band.bottom - top) {
                     let r = self.item_rect(p);
                     if r.left < band.right && r.right > band.left && r.top < band.bottom && r.bottom > band.top {
                         sel.insert(self.shown[p]);
@@ -1670,9 +2177,10 @@ impl Explorer {
             }
             _ => {}
         }
-        let h = self.hit(x, y);
-        if h != self.hover {
-            self.hover = h;
+        let second = self.pane_at(x, y).unwrap_or(self.second);
+        let h = self.on(second, |e| e.hit(x, y));
+        if (h, second) != (self.hover, self.hover_second) {
+            (self.hover, self.hover_second) = (h, second);
             self.dirty = true;
         }
     }
@@ -1680,7 +2188,7 @@ impl Explorer {
     fn typed_char(&mut self, code: u32) {
         let Some(ch) = char::from_u32(code).filter(|c| !c.is_control()) else { return };
         self.dirty = true;
-        if let Some((_, t)) = &mut self.rename {
+        if let Some((_, t)) = &mut self.pane.rename {
             t.char(ch);
         } else if let Some(t) = &mut self.path_edit {
             t.char(ch);
@@ -1708,9 +2216,9 @@ impl Explorer {
         let hwnd = self.win.hwnd;
         let esc = vk == VK_ESCAPE.0;
         // Caixas de texto primeiro.
-        if let Some((_, t)) = &mut self.rename {
+        if let Some((_, t)) = &mut self.pane.rename {
             if esc {
-                self.rename = None;
+                self.pane.rename = None;
             } else if t.key(vk, hwnd) == KeyResult::Enter {
                 self.commit_rename();
             }
@@ -1755,6 +2263,8 @@ impl Explorer {
                 VK_LEFT => self.history(true),
                 VK_RIGHT => self.history(false),
                 VK_UP => self.up(),
+                VIRTUAL_KEY(0x50) => self.press_button(Hit::Preview, gpu),
+                VK_RETURN if matches!(self.place(), Place::Zip(..)) => {}
                 VK_RETURN => {
                     if let Some(p) = self.selected().first() {
                         view::properties(p);
@@ -1767,6 +2277,8 @@ impl Explorer {
         if ctrl {
             match vk as u8 {
                 b'A' => self.sel = self.shown.iter().copied().collect(),
+                b'D' => self.press_button(Hit::Split, gpu),
+                b'E' => self.unpack_here(matches!(self.place(), Place::Zip(..)) && self.sel.is_empty()),
                 b'C' => self.copy(false),
                 b'X' => self.copy(true),
                 b'V' => self.paste(),
@@ -1787,13 +2299,22 @@ impl Explorer {
                 return true;
             }
         }
+        if vk == VK_TAB.0 && self.other.is_some() {
+            let to = !self.second;
+            self.activate(to);
+            self.keys = true;
+            if self.focus.is_none() && !self.shown.is_empty() {
+                self.select_only(0);
+            }
+            return true;
+        }
         let (cols, _, h) = self.cell();
         let page = (((self.area().bottom - self.area().top) / h) as usize).max(1) * cols;
         let now = self.focus;
         let step = |d: isize| now.map_or(0, |f| (f as isize + d).clamp(0, n as isize - 1) as usize);
         let to = match VIRTUAL_KEY(vk) {
-            VK_UP => step(-(cols as isize)),
-            VK_DOWN => step(cols as isize),
+            VK_UP => now.map_or(0, |f| self.rows().vertical(f, false)),
+            VK_DOWN => now.map_or(0, |f| self.rows().vertical(f, true)),
             VK_LEFT if cols > 1 => step(-1),
             VK_RIGHT if cols > 1 => step(1),
             VK_PRIOR => step(-(page as isize)),
@@ -1804,7 +2325,7 @@ impl Explorer {
                 let list: Vec<usize> = (0..n).filter(|p| self.sel.contains(&self.shown[*p])).collect();
                 if let [one] = list[..] {
                     self.open_item(one, false);
-                } else {
+                } else if !matches!(self.place(), Place::Zip(..)) {
                     // Vários de uma vez: abre só arquivos, e poucos (dezenas travariam o PC).
                     for p in list.into_iter().take(15) {
                         if self.entry(p).is_some_and(|e| !e.dir) {
@@ -1838,7 +2359,11 @@ impl Explorer {
                 let v = self.selected();
                 if self.typed.1.is_none_or(|t| t.elapsed() > Duration::from_millis(900)) {
                     self.typed.0.clear();
-                    if !v.is_empty() {
+                    if matches!(self.place(), Place::Zip(..)) {
+                        if v.len() == 1 && self.focus.and_then(|f| self.entry(f)).is_some_and(|e| !e.dir) {
+                            self.unpack(work::temp_place(), false, Then::Look);
+                        }
+                    } else if !v.is_empty() {
                         self.out.push(Out::QuickLook(v));
                     }
                 }
@@ -1871,14 +2396,83 @@ impl Explorer {
 
     fn toggle_hidden(&mut self) {
         self.hidden = !self.hidden;
-        self.rearrange();
+        self.each(|e| e.rearrange());
         self.save();
+    }
+}
+
+/// Onde cai cada item: linhas de `cols` itens, com um título antes de cada grupo.
+struct Rows<'a> {
+    groups: &'a [(usize, &'static str)],
+    n: usize,
+    cols: usize,
+    h: f32,
+    title: f32,
+}
+
+impl Rows<'_> {
+    /// Cada bloco: (primeiro, fim, altura onde começam os itens dele).
+    fn blocks(&self) -> impl Iterator<Item = (usize, usize, f32)> + '_ {
+        let count = self.groups.len().max(1);
+        let mut y = 0.0;
+        (0..count).map(move |i| {
+            let from = self.groups.get(i).map_or(0, |g| g.0);
+            let to = self.groups.get(i + 1).map_or(self.n, |g| g.0);
+            let top = y + if self.groups.is_empty() { 0.0 } else { self.title };
+            y = top + (to - from).div_ceil(self.cols) as f32 * self.h;
+            (from, to, top)
+        })
+    }
+
+    /// (coluna, altura) do item.
+    fn at(&self, pos: usize) -> (usize, f32) {
+        let (from, _, top) = self.blocks().filter(|b| b.0 <= pos).last().unwrap_or((0, 0, 0.0));
+        ((pos - from) % self.cols, top + ((pos - from) / self.cols) as f32 * self.h)
+    }
+
+    fn height(&self) -> f32 {
+        self.blocks().last().map_or(0.0, |(from, to, top)| top + (to - from).div_ceil(self.cols) as f32 * self.h)
+    }
+
+    /// Os itens das linhas tocadas entre estas duas alturas.
+    fn between(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let (mut a, mut b) = (usize::MAX, 0);
+        for (from, to, y) in self.blocks() {
+            let rows = (to - from).div_ceil(self.cols);
+            if rows == 0 || y > bottom || y + rows as f32 * self.h < top {
+                continue;
+            }
+            let first = (((top - y) / self.h).max(0.0) as usize).min(rows - 1);
+            let last = (((bottom - y) / self.h).max(0.0) as usize).min(rows - 1);
+            a = a.min(from + first * self.cols);
+            b = b.max((from + (last + 1) * self.cols).min(to));
+        }
+        if a >= b { 0..0 } else { a..b }
+    }
+
+    /// O item de cima ou de baixo, na mesma coluna, passando de um grupo para o outro.
+    fn vertical(&self, pos: usize, down: bool) -> usize {
+        let blocks: Vec<_> = self.blocks().filter(|b| b.0 < b.1).collect();
+        let Some(i) = blocks.iter().rposition(|b| b.0 <= pos) else { return pos };
+        let (from, to, _) = blocks[i];
+        let (row, col) = ((pos - from) / self.cols, (pos - from) % self.cols);
+        let last_row = (to - from - 1) / self.cols;
+        match (down, row) {
+            (true, r) if r < last_row => (pos + self.cols).min(to - 1),
+            (true, _) => blocks.get(i + 1).map_or(pos, |b| (b.0 + col).min(b.1 - 1)),
+            (false, r) if r > 0 => pos - self.cols,
+            (false, _) if i > 0 => {
+                let (from, to, _) = blocks[i - 1];
+                (from + (to - from - 1) / self.cols * self.cols + col).min(to - 1)
+            }
+            _ => pos,
+        }
     }
 }
 
 /// Teclas que fazem alguma coisa com arquivos, abas ou janelas: segurar não repete.
 fn once(vk: u16, ctrl: bool) -> bool {
-    matches!(VIRTUAL_KEY(vk), VK_DELETE | VK_RETURN | VK_F2 | VK_F5 | VK_F11 | VK_SPACE) || (ctrl && b"CXVZNTWH".contains(&(vk as u8)))
+    matches!(VIRTUAL_KEY(vk), VK_DELETE | VK_RETURN | VK_F2 | VK_F5 | VK_F11 | VK_SPACE) || (ctrl && b"CXVZNTWHDE".contains(&(vk as u8)))
 }
 
 /// `dir` é a própria pasta `f` ou fica dentro dela? (maiúsculas não contam)
@@ -1930,6 +2524,24 @@ mod tests {
         assert!(!once(b'V' as u16, false) && !once(VK_DOWN.0, true));
         assert!(inside(Path::new(r"D:\Fotos\2024"), Path::new(r"d:\fotos")));
         assert!(!inside(Path::new(r"D:\Fotos 2"), Path::new(r"D:\Fotos")));
+    }
+
+    #[test]
+    fn rows_with_groups() {
+        // 3 colunas: grupo de 4 (duas linhas), de 1 e de 3.
+        let g = [(0, "Hoje"), (4, "Ontem"), (5, "Mais antigos")];
+        let r = Rows { groups: &g, n: 8, cols: 3, h: 10.0, title: 5.0 };
+        assert_eq!([0, 2, 3, 4, 5, 7].map(|p| r.at(p)), [(0, 5.0), (2, 5.0), (0, 15.0), (0, 30.0), (0, 45.0), (2, 45.0)]);
+        assert_eq!(r.height(), 55.0);
+        assert_eq!((r.between(0.0, 1000.0), r.between(16.0, 24.0), r.between(31.0, 46.0)), (0..8, 3..4, 4..8));
+        assert_eq!(r.between(500.0, 900.0), 0..0);
+        assert_eq!([(1, true), (3, true), (4, true), (7, true)].map(|(p, d)| r.vertical(p, d)), [3, 4, 5, 7]);
+        assert_eq!([(7, false), (5, false), (4, false), (3, false), (1, false)].map(|(p, d)| r.vertical(p, d)), [4, 4, 3, 0, 1]);
+        // Sem grupos é a grade de sempre.
+        let r = Rows { groups: &[], n: 8, cols: 3, h: 10.0, title: 5.0 };
+        assert_eq!((r.at(7), r.height(), r.between(11.0, 12.0), r.vertical(7, false)), ((1, 20.0), 30.0, 3..6, 4));
+        let r = Rows { groups: &[], n: 0, cols: 3, h: 10.0, title: 5.0 };
+        assert_eq!((r.height(), r.between(0.0, 100.0)), (0.0, 0..0));
     }
 
     #[test]

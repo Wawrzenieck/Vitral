@@ -9,12 +9,14 @@ mod archive;
 mod image;
 mod media;
 mod office;
+mod packlib;
 mod pdf;
 mod record;
 mod text;
 
 use std::path::{Path, PathBuf};
 
+pub use archive::{ArchiveItem, helper_main as archive_main, list as list_archive, set_helper as set_archive_helper, unpack};
 pub use office::Office;
 pub use media::{MediaBatch, run_media_batch};
 pub use text::{TextBatch, run_text_batch};
@@ -176,6 +178,10 @@ impl Pack {
             Pack::SevenZip => "7z",
             Pack::Tar => "tar",
         }
+    }
+
+    fn from_ext(e: &str) -> Option<Self> {
+        [Pack::Zip, Pack::SevenZip, Pack::Tar].into_iter().find(|p| p.ext() == e)
     }
 }
 
@@ -460,7 +466,7 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
     let mut out = Vec::new();
     match action {
         Action::ImagesToPdf => out.push(pdf::images_to_pdf(paths, progress)?),
-        Action::Compress(p) => out.push(archive::compress(paths, p)?),
+        Action::Compress(p) => out.push(archive::compress(paths, p, &mut |k| progress(k))?),
         _ => {
             for i in 0..paths.len() {
                 let r = each(i, &|src, prog| match action {
@@ -469,8 +475,8 @@ pub fn run(action: Action, paths: &[PathBuf], office: &Office, progress: &(dyn F
                     Action::Fit(kb) => image::fit(src, kb).map(|p| vec![p]),
                     Action::PdfPages(f) => pdf::pages(src, f, prog),
                     Action::Ocr => pdf::ocr(src, prog).map(|p| vec![p]),
-                    Action::Extract => archive::extract(src).map(|p| vec![p]),
-                    Action::Repack(p) => archive::repack(src, p).map(|p| vec![p]),
+                    Action::Extract => archive::extract(src, &mut |k| prog(k)).map(|p| vec![p]),
+                    Action::Repack(p) => archive::repack(src, p, &mut |k| prog(k)).map(|p| vec![p]),
 
                     Action::Office(d) => office.convert(src, d).map(|p| vec![p]),
                     Action::ImagesToPdf | Action::Compress(_) | Action::Media(_) | Action::TextToRtf | Action::ToText => unreachable!(),

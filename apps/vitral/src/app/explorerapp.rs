@@ -28,6 +28,9 @@ impl App {
             by: s.get("explorador_ordem").unwrap_or("nome").to_string(),
             desc: s.get_bool("explorador_inverso", false),
             hidden: s.get_bool("explorador_ocultos", false),
+            preview: s.get_bool("explorador_previa", false),
+            group: s.get_bool("explorador_grupos", false),
+            downloads: s.get("explorador_downloads").unwrap_or("data,sim,sim").to_string(),
             size: s.get("explorador_tamanho").and_then(|v| {
                 let (a, b) = v.split_once(',')?;
                 Some((a.parse().ok()?, b.parse().ok()?))

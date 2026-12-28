@@ -281,7 +281,7 @@ impl Look {
 }
 
 /// Largura e altura reais da imagem (sem decodificar os pixels).
-fn image_size(path: &std::path::Path) -> Option<(u32, u32)> {
+pub(crate) fn image_size(path: &std::path::Path) -> Option<(u32, u32)> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     unsafe {

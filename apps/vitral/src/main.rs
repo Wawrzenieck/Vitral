@@ -167,6 +167,12 @@ fn send_add_app(file: &std::path::Path, pin: bool) -> bool {
 
 fn main() {
     let start = Instant::now();
+
+    // `vitral --arquivo …`: abre, extrai ou compacta para o Vitral que chamou, e sai.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--arquivo") {
+        std::process::exit(vitral_convert::archive_main(&args.collect::<Vec<_>>()));
+    }
     let opts = options::Options::parse(std::env::args().skip(1));
 
     // `vitral --uso-ias`: escreve o uso das IAs em JSON (para scripts) e sai.
@@ -247,6 +253,9 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Arrastar arquivos da prateleira para fora precisa do OLE.
         let _ = windows::Win32::System::Ole::OleInitialize(None);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        vitral_convert::set_archive_helper(exe);
     }
     shelf::clear_images();
     watchdog::start(opts.restart);

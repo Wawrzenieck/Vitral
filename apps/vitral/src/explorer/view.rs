@@ -19,20 +19,20 @@ use vitral_core::i18n::tr;
 use vitral_glass::{Quality, ShapeRect};
 use vitral_render::Gpu;
 
-use super::model::{self, By, Entry, Place};
+use super::model::{By, Entry, Place};
 use super::work::{self, Op, PicJob, PicKey};
 use super::*;
 use crate::draw::{Ctx, rect};
 use crate::hoverfx;
 
 #[derive(Clone, Copy)]
-enum Ink {
+pub(super) enum Ink {
     Text(f32),
     Accent(f32),
     Rgb(f32, f32, f32, f32),
 }
 
-enum Cmd {
+pub(super) enum Cmd {
     Fill(D2D_RECT_F, f32, Ink),
     Stroke(D2D_RECT_F, f32, f32, Ink),
     Text(IDWriteTextLayout, f32, f32, Ink),
@@ -46,15 +46,19 @@ enum Cmd {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Which {
+pub(super) enum Which {
     Rename(u32),
     Path,
     Filter,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Font {
+pub(super) enum Font {
     Body,
+    /// Em quantas linhas precisar.
+    Wrap,
+    /// O começo de um arquivo de texto.
+    Mono,
     Small,
     SmallRight,
     Center,
@@ -69,12 +73,12 @@ fn inset(r: D2D_RECT_F, x: f32, y: f32) -> D2D_RECT_F {
 const PICTURES: [&str; 13] = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif", "jxr", "dds", "svg"];
 const VIDEOS: [&str; 10] = ["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg", "3gp"];
 
-fn has_thumb(ext: &str) -> bool {
+pub(super) fn has_thumb(ext: &str) -> bool {
     PICTURES.contains(&ext) || VIDEOS.contains(&ext) || ext == "pdf"
 }
 
 /// Data e hora curtas, no formato escolhido no Windows.
-fn date_text(filetime: u64) -> String {
+pub(super) fn date_text(filetime: u64) -> String {
     use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     if filetime == 0 {
@@ -112,7 +116,8 @@ impl Explorer {
         }
         let f = &self.win.fonts;
         let fmt = match font {
-            Font::Body => &f.body,
+            Font::Body | Font::Wrap => &f.body,
+            Font::Mono => &f.mono,
             Font::Small | Font::Under => &f.small,
             Font::SmallRight => &f.small_right,
             Font::Center => &f.body_center,
@@ -120,7 +125,11 @@ impl Explorer {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let l = unsafe { self.dwrite.CreateTextLayout(&wide, fmt, w.max(1.0), h.max(1.0)).ok()? };
         unsafe {
-            if font == Font::Under {
+            if matches!(font, Font::Wrap | Font::Mono) {
+                let _ = l.SetWordWrapping(if font == Font::Wrap { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+                let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                let _ = l.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, ..Default::default() }, None);
+            } else if font == Font::Under {
                 let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
                 let _ = l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -143,7 +152,29 @@ impl Explorer {
         })
     }
 
-    fn put(&mut self, out: &mut Vec<Cmd>, text: &str, font: Font, r: D2D_RECT_F, ink: Ink) {
+    /// Altura do nome inteiro nesta largura.
+    pub(super) fn tall(&mut self, text: &str, w: f32) -> f32 {
+        let h = 400.0 * self.s();
+        self.text(text, Font::Wrap, w, h).map_or(0.0, |l| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            unsafe {
+                let _ = l.GetMetrics(&mut m);
+            }
+            m.height.ceil()
+        })
+    }
+
+    /// Botão com texto, na cor de destaque.
+    pub(super) fn pill(&mut self, out: &mut Vec<Cmd>, h: Hit, text: &str, r: D2D_RECT_F) {
+        let s = self.s();
+        let down = matches!(self.press, Some(Press::Button(p)) if p == h);
+        let a = hoverfx::mix(&r, self.hover == Some(h), 0.30, 0.46) + if down { 0.10 } else { 0.0 };
+        out.push(Cmd::Fill(r, ((r.bottom - r.top) / 2.0).min(10.0 * s), Ink::Accent(a)));
+        self.put(out, &tr(text), Font::Center, r, Ink::Text(0.96));
+        self.hits.push((h, r));
+    }
+
+    pub(super) fn put(&mut self, out: &mut Vec<Cmd>, text: &str, font: Font, r: D2D_RECT_F, ink: Ink) {
         if let Some(l) = self.text(text, font, r.right - r.left, r.bottom - r.top) {
             out.push(Cmd::Text(l, r.left, r.top, ink));
         }
@@ -180,18 +211,36 @@ impl Explorer {
             self.pics.retain(|_, p| p.used >= cut);
         }
         // Rolagem: corre para o destino e chega devagar, igual em qualquer taxa de atualização.
-        let d = self.target - self.scroll;
-        if d.abs() > 0.5 {
-            self.scroll += d * (1.0 - (-dt.max(0.004) * 17.0).exp());
-            self.dirty = true;
-        } else {
-            self.scroll = self.target;
-        }
+        let near = 1.0 - (-dt.max(0.004) * 17.0).exp();
+        self.each(|e| {
+            let d = e.target - e.scroll;
+            if d.abs() > 0.5 {
+                e.scroll += d * near;
+                e.dirty = true;
+            } else {
+                e.scroll = e.target;
+            }
+        });
 
         self.hits.clear();
         let mut out = Vec::with_capacity(256);
+        self.jobs.clear();
         self.frame_side(&mut out);
-        self.frame_list(&mut out);
+        let (now, hover) = (self.second, self.hover);
+        for second in [!now, now] {
+            if second != now && self.other.is_none() {
+                continue;
+            }
+            self.on(second, |e| {
+                // O mouse está num lado só.
+                e.hover = hover.filter(|_| e.hover_second == second);
+                e.frame_pane(&mut out, second == now);
+                e.frame_list(&mut out, second == now);
+            });
+        }
+        self.hover = hover;
+        self.frame_look(&mut out);
+        work::want(std::mem::take(&mut self.jobs));
         self.frame_status(&mut out);
         self.frame_tools(&mut out);
         self.frame_tabs(&mut out);
@@ -239,7 +288,11 @@ impl Explorer {
             let drop = self.drop_on.as_ref().is_some_and(|d| d.1 == Hit::Tab(i));
             let a = if now { 0.13 } else { hoverfx::mix(&r, hover, 0.0, 0.07) };
             out.push(Cmd::Fill(r, 8.0 * s, if drop { Ink::Accent(0.45) } else { Ink::Text(a) }));
-            let glyph = if self.tabs[i].place == Place::Home { "\u{E7F4}" } else { "\u{E8B7}" };
+            let glyph = match self.tabs[i].place {
+                Place::Home => "\u{E7F4}",
+                Place::Dir(_) => "\u{E8B7}",
+                Place::Zip(..) => "\u{E7B8}",
+            };
             out.push(Cmd::Glyph(glyph, false, rect(r.left + 6.0 * s, r.top, 22.0 * s, 30.0 * s), Ink::Text(if now { 0.85 } else { 0.5 })));
             let title = self.tabs[i].place.title();
             let close = (now || hover) && tw > 90.0 * s;
@@ -268,20 +321,24 @@ impl Explorer {
         let (w, _) = self.win.size_px();
         let y = TABS_H * s + 4.0 * s;
         let bh = 32.0 * s;
-        let (back, forward, up) = (!self.tabs[self.tab].back.is_empty(), !self.tabs[self.tab].forward.is_empty(), self.dir().is_some());
+        let home = *self.place() == Place::Home;
+        let (back, forward, up) = (!self.here().back.is_empty(), !self.here().forward.is_empty(), !home);
         let mut x = 10.0 * s;
         for (h, g, on) in [(Hit::Back, "\u{E72B}", back), (Hit::Forward, "\u{E72A}", forward), (Hit::Up, "\u{E74A}", up), (Hit::Refresh, "\u{E72C}", true)] {
             self.button(out, h, g, rect(x, y, 32.0 * s, bh), on, false);
             x += 34.0 * s;
         }
-        let views = w - 10.0 * s - 68.0 * s;
-        let search_w = (w * 0.24).clamp(150.0 * s, 260.0 * s);
-        let home = self.dir().is_none();
+        let views = w - 10.0 * s - 68.0 * s - 78.0 * s;
+        let search_w = (w * 0.24).clamp(140.0 * s, 260.0 * s);
+        let (split, preview) = (self.other.is_some(), self.preview);
+        out.push(Cmd::Fill(rect(views + 72.0 * s, y + 7.0 * s, s.max(1.0), bh - 14.0 * s), 0.0, Ink::Text(0.12)));
+        self.button(out, Hit::Split, "\u{E89A}", rect(views + 78.0 * s, y, 32.0 * s, bh), true, split);
+        self.button(out, Hit::Preview, "\u{E90D}", rect(views + 112.0 * s, y, 32.0 * s, bh), true, preview);
         self.button(out, Hit::AsList, "\u{E8FD}", rect(views, y, 32.0 * s, bh), !home, !home && !self.grid);
         self.button(out, Hit::AsGrid, "\u{F0E2}", rect(views + 34.0 * s, y, 32.0 * s, bh), !home, !home && self.grid);
         let sr = rect(views - 8.0 * s - search_w, y, search_w, bh);
         let hover = self.hover == Some(Hit::Search);
-        let filter = std::mem::replace(&mut self.filter, TextEdit::new("", false));
+        let filter = std::mem::replace(&mut self.pane.filter, TextEdit::new("", false));
         out.push(Cmd::Edit(Box::new(filter), sr, self.filtering, hover, Which::Filter));
         self.hits.push((Hit::Search, sr));
 
@@ -293,12 +350,12 @@ impl Explorer {
         let a = hoverfx::mix(&bar, matches!(self.hover, Some(Hit::PathBox | Hit::Crumb(_))), 0.06, 0.09);
         out.push(Cmd::Fill(bar, 8.0 * s, Ink::Text(a)));
         self.hits.push((Hit::PathBox, bar));
-        let Some(dir) = self.dir().map(Path::to_path_buf) else {
+        let parts = self.place().trail();
+        if parts.is_empty() {
             let t = self.place().title();
             self.put(out, &t, Font::Body, inset(bar, 12.0 * s, 0.0), Ink::Text(0.9));
             return;
-        };
-        let parts = model::crumbs(&dir);
+        }
         let widths: Vec<f32> = parts.iter().map(|(n, _)| (self.width(n, Font::Body) + 14.0 * s).min(220.0 * s)).collect();
         let gap = 14.0 * s;
         // Não coube: some o começo, a pasta atual sempre aparece.
@@ -336,6 +393,9 @@ impl Explorer {
 
     fn frame_side(&mut self, out: &mut Vec<Cmd>) {
         let s = self.s();
+        if self.side_w() <= 0.0 {
+            return;
+        }
         let (_, h) = self.win.size_px();
         let top = (TABS_H + TOOLS_H) * s;
         let area = rect(0.0, top, (SIDE_W - 6.0) * s, h - STATUS_H * s - top);
@@ -382,11 +442,11 @@ impl Explorer {
         let size = 82.0 * s;
         // Janela estreita: some o tipo e depois a data.
         let kind = if w > 620.0 * s { 150.0 * s } else { 0.0 };
-        let date = if w > 440.0 * s { 140.0 * s } else { 0.0 };
+        let date = if w > 370.0 * s { 140.0 * s } else { 0.0 };
         [l, r - size - kind - date, r - size - kind, r - size, r]
     }
 
-    fn kind_text(&self, e: &Entry) -> String {
+    pub(super) fn kind_text(&self, e: &Entry) -> String {
         if e.dir {
             return tr("Pasta de arquivos").into_owned();
         }
@@ -398,30 +458,41 @@ impl Explorer {
     }
 
     /// A imagem deste item; pede em `jobs` o que ainda não chegou.
-    fn picture(&mut self, i: u32, px: u32, big: bool, jobs: &mut Vec<PicJob>) -> Option<ID2D1Bitmap1> {
+    pub(super) fn picture(&mut self, i: u32, px: u32, big: bool, jobs: &mut Vec<PicJob>) -> Option<ID2D1Bitmap1> {
         let e = &self.entries[i as usize];
         let path = || e.full(self.dir());
         let ext = e.ext();
-        let own = matches!(ext, "exe" | "lnk" | "ico" | "url" | "appref-ms" | "scr" | "msi");
-        let thumb = big && has_thumb(ext) && !e.in_cloud();
+        let zip = matches!(self.place(), Place::Zip(..));
+        let own = !zip && matches!(ext, "exe" | "lnk" | "ico" | "url" | "appref-ms" | "scr" | "msi");
+        let thumb = big && !zip && has_thumb(ext) && !e.in_cloud();
         let key = if e.dir {
-            if e.own_icon() || self.dir().is_none() { PicKey::File(path(), e.time) } else { PicKey::Folder }
+            if e.own_icon() || *self.place() == Place::Home { PicKey::File(path(), e.time) } else { PicKey::Folder }
         } else if own || thumb {
             PicKey::File(path(), e.time)
         } else {
             PicKey::Ext(ext.to_string())
         };
+        let tick = self.tick;
         let ready = self.pics.get_mut(&key).map(|p| {
-            p.used = self.tick;
+            p.used = tick;
             (p.bmp.clone(), p.px >= px)
         });
         if ready.as_ref().is_none_or(|r| !r.1) && !jobs.iter().any(|j| j.key == key) {
-            jobs.push(PicJob { path: self.entries[i as usize].full(self.dir()), key, px, thumb });
+            jobs.push(self.pic_job(i, key, px, thumb));
         }
         ready.and_then(|r| r.0)
     }
 
-    fn put_picture(&mut self, out: &mut Vec<Cmd>, i: u32, bmp: Option<ID2D1Bitmap1>, r: D2D_RECT_F, faint: bool) {
+    pub(super) fn pic_job(&self, i: u32, key: PicKey, px: u32, thumb: bool) -> PicJob {
+        let e = &self.entries[i as usize];
+        // Dentro de um compactado: pasta usa o ícone de uma pasta qualquer; arquivo, o do nome.
+        match matches!(self.place(), Place::Zip(..)) {
+            true if e.dir => PicJob { path: std::env::temp_dir(), key, px, thumb: false, virt: false },
+            zip => PicJob { path: e.full(self.dir()), key, px, thumb, virt: zip },
+        }
+    }
+
+    pub(super) fn put_picture(&mut self, out: &mut Vec<Cmd>, i: u32, bmp: Option<ID2D1Bitmap1>, r: D2D_RECT_F, faint: bool) {
         match bmp {
             Some(b) => {
                 // Mantém a proporção da miniatura, no centro.
@@ -439,7 +510,28 @@ impl Explorer {
         }
     }
 
-    fn frame_list(&mut self, out: &mut Vec<Cmd>) {
+    /// Com dois lados: o título deste, com o botão de fechar, e a divisória.
+    fn frame_pane(&mut self, out: &mut Vec<Cmd>, active: bool) {
+        if self.other.is_none() {
+            return;
+        }
+        let s = self.s();
+        let z = self.zone();
+        if self.second {
+            out.push(Cmd::Fill(rect(z.left, z.top, s.max(1.0), z.bottom - z.top), 0.0, Ink::Text(0.09)));
+        }
+        let r = rect(z.left + 10.0 * s, z.top, z.right - z.left - 20.0 * s, (PANE_H - 3.0) * s);
+        out.push(Cmd::Fill(r, 8.0 * s, Ink::Text(if active { 0.075 } else { 0.025 })));
+        if active {
+            out.push(Cmd::Fill(rect(r.left + 9.0 * s, r.top + 9.0 * s, 3.0 * s, r.bottom - r.top - 18.0 * s), 1.5 * s, Ink::Accent(1.0)));
+        }
+        let title = self.place().title();
+        self.put(out, &title, Font::Body, D2D_RECT_F { left: r.left + 20.0 * s, right: r.right - 30.0 * s, ..r }, Ink::Text(if active { 0.95 } else { 0.55 }));
+        let second = self.second;
+        self.button_small(out, Hit::ClosePane(second), rect(r.right - 24.0 * s, r.top + 3.5 * s, 20.0 * s, 20.0 * s));
+    }
+
+    fn frame_list(&mut self, out: &mut Vec<Cmd>, active: bool) {
         let s = self.s();
         let a = self.area();
         let l = self.layout();
@@ -459,7 +551,8 @@ impl Explorer {
                 }
                 let on = hoverfx::level(&r, self.hover == Some(Hit::Header(by)));
                 out.push(Cmd::Fill(r, 6.0 * s, Ink::Text(0.07 * on)));
-                let now = self.by == by;
+                let (sorted, desc, _) = self.order();
+                let now = sorted == by;
                 let ink = Ink::Text(if now { 0.85 } else { 0.5 });
                 if by == By::Size {
                     self.put(out, &tr(name), Font::SmallRight, inset(r, 8.0 * s, 0.0), ink);
@@ -468,7 +561,7 @@ impl Explorer {
                     self.put(out, &name, Font::Small, inset(r, 8.0 * s, 0.0), ink);
                     if now {
                         let x = r.left + 10.0 * s + self.width(&name, Font::Small);
-                        out.push(Cmd::Glyph(if self.desc { "\u{E70D}" } else { "\u{E70E}" }, true, rect(x, r.top, 16.0 * s, r.bottom - r.top), Ink::Accent(1.0)));
+                        out.push(Cmd::Glyph(if desc { "\u{E70D}" } else { "\u{E70E}" }, true, rect(x, r.top, 16.0 * s, r.bottom - r.top), Ink::Accent(1.0)));
                     }
                 }
                 self.hits.push((Hit::Header(by), r));
@@ -476,20 +569,38 @@ impl Explorer {
             out.push(Cmd::Fill(rect(a.left + 10.0 * s, a.top - 1.0, a.right - a.left - 26.0 * s, 1.0), 0.0, Ink::Text(0.08)));
         }
         out.push(Cmd::Clip(a));
-        if self.drop_on.as_ref().is_some_and(|d| d.1 == Hit::List) {
+        let second = self.second;
+        if self.drop_on.as_ref().is_some_and(|d| d.1 == Hit::List && d.2 == second) {
             out.push(Cmd::Stroke(inset(a, 5.0 * s, 4.0 * s), 10.0 * s, 1.5 * s, Ink::Accent(0.8)));
         }
         out.push(Cmd::Alpha(k));
         let mut jobs = Vec::new();
         let moving = (self.target - self.scroll).abs() > 0.5;
         let base = self.dir().map(Path::to_path_buf);
+        // "Hoje", "Ontem"… com quantos são.
+        let titles: Vec<(&'static str, usize, f32)> = self.rows().blocks().zip(&self.groups).map(|((from, to, top), g)| (g.1, to - from, top)).collect();
+        for (name, n, top) in titles {
+            let y = a.top + (4.0 - GROUP_H) * s + top - self.scroll + dy;
+            if y + GROUP_H * s < a.top || y > a.bottom {
+                continue;
+            }
+            let r = rect(a.left + 18.0 * s + dx, y + 7.0 * s, a.right - a.left - 44.0 * s, (GROUP_H - 10.0) * s);
+            let name = tr(name);
+            let w = self.width(&name, Font::Body);
+            self.put(out, &name, Font::Body, r, Ink::Text(0.82));
+            self.put(out, &n.to_string(), Font::Small, D2D_RECT_F { left: r.left + w + 8.0 * s, ..r }, Ink::Text(0.42));
+            let x = r.left + w + 40.0 * s;
+            if x < r.right {
+                out.push(Cmd::Fill(rect(x, (r.top + r.bottom) / 2.0, r.right - x, 1.0), 0.0, Ink::Text(0.07)));
+            }
+        }
         for pos in self.visible_range() {
             let i = self.shown[pos];
             let mut r = self.item_rect(pos);
             r = D2D_RECT_F { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy };
             let sel = self.sel.contains(&i);
             let hover = self.hover == Some(Hit::Item(pos)) && self.press.is_none();
-            let drop = self.drop_on.as_ref().is_some_and(|d| d.1 == Hit::Item(pos));
+            let drop = self.drop_on.as_ref().is_some_and(|d| d.1 == Hit::Item(pos) && d.2 == second);
             let cell = if l == Layout::Details { inset(r, 0.0, 1.0 * s) } else { inset(r, 3.0 * s, 3.0 * s) };
             let level = if moving || k < 1.0 { hover as u8 as f32 } else { hoverfx::level(&cell, hover) };
             let round = if l == Layout::Details { 6.0 } else { 10.0 } * s;
@@ -497,11 +608,11 @@ impl Explorer {
                 out.push(Cmd::Fill(cell, round, Ink::Text(0.045)));
             }
             if drop || sel {
-                out.push(Cmd::Fill(cell, round, Ink::Accent(if drop { 0.5 } else { 0.28 + 0.07 * level })));
+                out.push(Cmd::Fill(cell, round, Ink::Accent(if drop { 0.5 } else if active { 0.28 + 0.07 * level } else { 0.13 + 0.07 * level })));
             } else if level > 0.0 {
                 out.push(Cmd::Fill(cell, round, Ink::Text(0.075 * level)));
             }
-            if self.keys && self.focus == Some(pos) {
+            if self.keys && active && self.focus == Some(pos) {
                 out.push(Cmd::Stroke(inset(cell, 0.75 * s, 0.75 * s), round, 1.5 * s, Ink::Accent(0.95)));
             }
             let e = self.entries[i as usize].clone();
@@ -572,7 +683,7 @@ impl Explorer {
                 }
             }
         }
-        work::want(jobs);
+        self.jobs.append(&mut jobs);
         if self.shown.is_empty() {
             self.frame_empty(out, a);
         }
@@ -605,11 +716,14 @@ impl Explorer {
         let (glyph, title, sub) = match self.error {
             _ if self.loading.is_some() && !slow => return,
             _ if self.loading.is_some() => ("\u{E895}", if self.deep { "Procurando…" } else { "Abrindo a pasta…" }, ""),
+            Some(work::LOCKED) => ("\u{E72E}", "Este compactado tem senha", "Abra no programa que o criou."),
+            Some(work::BROKEN) => ("\u{E783}", "Não deu para abrir este compactado", "Ele está estragado ou é de um tipo que o Windows não lê."),
             Some(5) => ("\u{E72E}", "Sem permissão para abrir esta pasta", "O Windows só deixa o administrador ver o que há aqui."),
             Some(2 | 3) => ("\u{E8B7}", "Esta pasta não existe mais", "Ela foi movida, renomeada ou apagada."),
             Some(_) => ("\u{E783}", "Não deu para abrir esta pasta", "O disco ou a rede não respondeu."),
             None if !self.filter.text.trim().is_empty() && !self.deep => ("\u{E721}", "Nada com esse nome nesta pasta", "Enter procura também nas subpastas."),
             None if self.deep => ("\u{E721}", "Nada encontrado", "Procurei nesta pasta e em todas as subpastas."),
+            None if matches!(self.place(), Place::Zip(..)) => ("\u{E8B7}", "Pasta vazia", ""),
             None => ("\u{E8B7}", "Pasta vazia", "Arraste arquivos para cá ou clique com o botão direito."),
         };
         let y = (a.top + a.bottom) / 2.0 - 50.0 * s;
@@ -626,7 +740,25 @@ impl Explorer {
     fn frame_status(&mut self, out: &mut Vec<Cmd>) {
         let s = self.s();
         let (w, h) = self.win.size_px();
-        let r = rect((SIDE_W + 12.0) * s, h - STATUS_H * s, w - (SIDE_W + 24.0) * s, STATUS_H * s);
+        let left = self.side_w() + 12.0 * s;
+        let mut r = rect(left, h - STATUS_H * s, w - left - 12.0 * s, STATUS_H * s);
+        if let Some((name, k)) = work::unpacking() {
+            // Extraindo: quanto falta e como parar.
+            let x = r.right - 22.0 * s;
+            self.button_small(out, Hit::StopExtract, rect(x, r.top + 4.0 * s, 20.0 * s, 20.0 * s));
+            let bar = rect(x - 128.0 * s, (r.top + r.bottom) / 2.0 - 2.0 * s, 120.0 * s, 4.0 * s);
+            out.push(Cmd::Fill(bar, 2.0 * s, Ink::Text(0.13)));
+            out.push(Cmd::Fill(D2D_RECT_F { right: bar.left + (120.0 * s * k.clamp(0.0, 1.0)).max(4.0 * s), ..bar }, 2.0 * s, Ink::Accent(1.0)));
+            let t = crate::text::trf("Extraindo {}…", &name);
+            let tw = self.width(&t, Font::Small).min(240.0 * s) + 4.0 * s;
+            self.put(out, &t, Font::Small, rect(bar.left - 10.0 * s - tw, r.top, tw, STATUS_H * s), Ink::Text(0.75));
+            r.right = bar.left - 20.0 * s - tw;
+        } else if matches!(self.place(), Place::Zip(..)) && self.error.is_none() && !self.shown.is_empty() {
+            let t = "Extrair tudo";
+            let tw = self.width(&tr(t), Font::Body) + 28.0 * s;
+            self.pill(out, Hit::Extract, t, rect(r.right - tw, r.top - 1.0 * s, tw, 22.0 * s));
+            r.right -= tw + 10.0 * s;
+        }
         let n = self.shown.len();
         let mut t = if n == 1 { tr("1 item").into_owned() } else { crate::text::trf("{} itens", &n.to_string()) };
         let picked: Vec<&Entry> = self.sel.iter().filter_map(|i| self.entries.get(*i as usize)).collect();
@@ -748,6 +880,14 @@ const M_LIST: usize = 18;
 const M_GRID: usize = 19;
 const M_TERMINAL: usize = 20;
 const M_LOOK: usize = 21;
+const M_SPLIT: usize = 22;
+const M_PREVIEW: usize = 23;
+const M_GROUP: usize = 24;
+const M_EXTRACT: usize = 25;
+const M_EXTRACT_OTHER: usize = 26;
+const M_COPY_OTHER: usize = 27;
+const M_MOVE_OTHER: usize = 28;
+const M_DEFAULT: usize = 29;
 const M_SORT: usize = 30;
 const ORDERS: [(By, &str); 4] = [(By::Name, "Nome"), (By::Date, "Modificado em"), (By::Kind, "Tipo"), (By::Size, "Tamanho")];
 
@@ -793,11 +933,28 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
     let mut hwnd = HWND::default();
     let mut files = Vec::new();
     let mut dir = None;
+    let mut beside = None;
     with(|e| {
         hwnd = e.win.hwnd;
         files = e.selected();
         dir = e.dir().map(Path::to_path_buf);
+        beside = e.other_dir();
         let grey = |on: bool| if on { MF_STRING } else { MF_STRING | MF_GRAYED };
+        let zip = matches!(e.place(), Place::Zip(..));
+        if zip {
+            if on_item {
+                if files.len() == 1 {
+                    m.add(M_OPEN, '\u{E8E5}', "Abrir", "Enter");
+                }
+                m.add(M_COPY, '\u{E8C8}', "Copiar", "Ctrl+C");
+                m.line();
+            }
+            m.add(M_EXTRACT, '\u{E896}', if on_item { "Extrair" } else { "Extrair tudo" }, "Ctrl+E");
+            if beside.is_some() {
+                m.add(M_EXTRACT_OTHER, '\u{E72A}', "Extrair para o outro lado", "");
+            }
+            return;
+        }
         if on_item {
             let one = (files.len() == 1).then(|| files[0].clone());
             let folder = e.sel.iter().next().is_some_and(|i| e.entries.get(*i as usize).is_some_and(|x| x.dir));
@@ -811,10 +968,22 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
                 m.add(M_WITH, '\u{E7AC}', "Abrir com…", "");
                 m.add(M_LOOK, '\u{E890}', "Prévia rápida", &tr("Espaço"));
             }
+            if e.packed().is_some() {
+                m.add(M_DEFAULT, '\u{E8A7}', "Abrir no programa de sempre", "");
+                m.line();
+                m.add(M_EXTRACT, '\u{E896}', "Extrair aqui", "Ctrl+E");
+                if beside.is_some() {
+                    m.add(M_EXTRACT_OTHER, '\u{E72A}', "Extrair para o outro lado", "");
+                }
+            }
             if dir.is_some() {
                 m.line();
                 m.add(M_CUT, '\u{E8C6}', "Recortar", "Ctrl+X");
                 m.add(M_COPY, '\u{E8C8}', "Copiar", "Ctrl+C");
+                if beside.is_some() {
+                    m.add(M_COPY_OTHER, '\u{E72A}', "Copiar para o outro lado", "");
+                    m.add(M_MOVE_OTHER, '\u{E8DE}', "Mover para o outro lado", "");
+                }
                 m.line();
                 if one.is_some() {
                     m.add(M_RENAME, '\u{E8AC}', "Renomear", "F2");
@@ -845,9 +1014,12 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
             m.line();
             for (i, (by, name)) in ORDERS.iter().enumerate() {
                 let t = format!("{}: {}", tr("Ordenar por"), tr(name));
-                m.item(M_SORT + i, ' ', &t, "", check(e.by == *by));
+                m.item(M_SORT + i, ' ', &t, "", check(e.order().0 == *by));
             }
+            m.item(M_GROUP, ' ', "Agrupar por data", "", check(e.order().2));
             m.line();
+            m.item(M_SPLIT, ' ', "Dois lados", "Ctrl+D", check(e.other.is_some()));
+            m.item(M_PREVIEW, ' ', "Prévia ao lado", "Alt+P", check(e.preview));
             m.item(M_HIDDEN, ' ', "Mostrar itens ocultos", "Ctrl+H", check(e.hidden));
             m.line();
             m.item(M_PASTE, '\u{E77F}', "Colar", "Ctrl+V", grey(work::can_paste()));
@@ -881,6 +1053,21 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
                 e.start_rename();
             }
             M_DELETE => work::start(Op::Recycle(files)),
+            M_DEFAULT => e.after = files.first().cloned().map(After::Launch),
+            M_EXTRACT => e.unpack_here(!on_item),
+            M_EXTRACT_OTHER => {
+                if let Some(to) = beside {
+                    e.unpack(to, !on_item, Then::Show);
+                }
+            }
+            M_COPY_OTHER => beside.into_iter().for_each(|to| work::start(Op::Copy(files.clone(), to))),
+            M_MOVE_OTHER => beside.into_iter().for_each(|to| work::start(Op::Move(files.clone(), to))),
+            M_SPLIT => e.press_button(Hit::Split, None),
+            M_PREVIEW => e.press_button(Hit::Preview, None),
+            M_GROUP => {
+                let (by, desc, group) = e.order();
+                e.set_order(by, desc, !group);
+            }
             M_PATH => {
                 let list = if on_item { files } else { target.into_iter().collect() };
                 let t: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
