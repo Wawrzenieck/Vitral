@@ -639,3 +639,26 @@ Dentro das metas (40 MB e 0,5%) e sem crescer durante a medida.
 
 A memória dessa medida curta não serve para comparar (o Windows recolheu quase tudo das quatro cópias: 0,3 a 0,6 MB).
 **Falta medir:** 10 minutos da 0.10.1 no uso real, depois de instalada.
+
+## 2026-12-28 — 0.11.0: jogos em tela cheia, widgets, explorador e reuniões
+
+Win 10, build release final, 0.10.1 e 0.11.0 abertas ao mesmo tempo, em demonstração, depois de 14 s:
+
+| Cenário | 0.10.1 | 0.11.0 |
+|---|---|---|
+| Ilha e dock, memória reservada | 24,4 MB | 24,4 MB |
+| Ilha e barra, memória reservada | 25,4 MB | 26,0 MB |
+| Ilha, CPU parado (15 s) | 0,024% | 0,024% |
+| Ilha e barra, CPU parado (15 s) | 0,000% | 0,000% |
+
+A memória reservada não é a da meta (memória privada em uso), mas serve para comparar versões, porque não some quando o Windows recolhe.
+Diferença de até 0,6 MB, uma leitura de cada.
+
+Jogo em tela cheia exclusiva (programa de teste Direct3D 11, `crates/render/examples/jogo_de_mentira.rs`, no monitor do dock e da ilha, 3 idas e voltas):
+
+| Versão | Perdeu a tela cheia |
+|---|---|
+| 0.10.1 | 3 de 3 |
+| 0.11.0 | 0 de 3 |
+
+**Falta medir:** 10 minutos da 0.11.0 no uso real, os widgets soltos ligados e o explorador com dois lados e prévia. **Falta testar** jogos de verdade e o Windows 11.

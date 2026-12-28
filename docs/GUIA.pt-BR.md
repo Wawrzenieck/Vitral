@@ -41,13 +41,15 @@ O que ela faz:
   - **Rodinha do mouse** sobre a ilha muda o volume (2% por clique da rodinha).
   - **Barrinhas que dançam com o som**: desligadas por padrão (gastam ~0,5% de CPU enquanto a música toca); ligue no menu.
 - **Abre com o Windows** (ligado por padrão). Para desligar: botão direito na ilha → "Abrir com o Windows". Se você desativar o Vitral na aba "Inicializar" do Gerenciador de Tarefas, a ilha respeita.
-- **Letras sincronizadas** (LRCLIB): a linha cantada aparece na ilha; aberta, mostra também a próxima linha, apagada. Vêm ligadas e usam a internet; desligue no menu do botão direito. As letras ficam guardadas em `%APPDATA%\Vitral\cache\letras`.
+- **Letras sincronizadas** (LRCLIB): a linha cantada aparece na ilha; aberta, mostra também a próxima linha, apagada. Vêm ligadas e usam a internet; desligue no menu do botão direito. Clique numa linha da letra para a música ir até ela. As letras ficam guardadas em `%APPDATA%\Vitral\cache\letras`.
 - **Capa pela internet** (desligada por padrão): alguns players não mandam a capa do álbum, ou mandam só o ícone deles. Ligada em Configurações → Ilha dinâmica, a opção busca a capa no MusicBrainz e no Cover Art Archive (gratuitos, sem conta). Só nesses casos ela envia o nome da música e do artista. As capas ficam em `%APPDATA%\Vitral\cache\capas`.
 - **Avisos** de volume, brilho (tela do notebook), saída de som/fone (com bateria, se o Bluetooth informar), carregador ligado/desligado e bateria fraca (20% e 10%).
 - **Temporizador**: abra a ilha sem música e escolha 5, 15, 25 ou 45 min. A contagem aparece na pílula (ou como ícone, se houver música); no fim, aviso e um bip.
 - **Câmera e microfone em uso**: bolinhas na pílula enquanto algum app usa.
 - **Agentes de IA** (Claude Code etc.): veja [AGENTES.md](AGENTES.md). Com a ilha aberta, aparece quem está trabalhando e há quanto tempo.
   Clique no indicador do agente, nas linhas de agentes da ilha aberta ou em **Configurações → Vibe Coding → Sessões de agentes** para ver os projetos, estados e tempos. Use as setas ou a rodinha se houver mais de quatro sessões.
+- **Permitir ou negar o Claude Code pela ilha** (desligado por padrão; Configurações → Inteligência artificial): o pedido aparece na ilha com os botões. Comandos longos demais para aparecer inteiros só podem ser respondidos no terminal. Para mudanças em arquivos, a ilha mostra o caminho e quantas linhas entram e saem, não o conteúdo.
+- **Entrar nas reuniões**: quando um compromisso da agenda com chamada de vídeo (Meet, Teams, Zoom, Webex e outros) está para começar, a ilha oferece **Entrar**. O mesmo botão fica no calendário. Desliga em Configurações → Aplicativos.
 - Mouse parado sobre a ilha (ou clique) abre: relógio, data e temporizador, ou o player completo. Ao tirar o mouse, ela espera um instante antes de fechar.
 - Some sozinha em tela cheia e jogos.
 
@@ -65,7 +67,9 @@ Barra de apps de vidro embaixo da tela, junto com a ilha (mesmo programa, `vitra
 - **Ampliação em onda** ao passar o mouse, com o nome do app em cima. Bolinha embaixo = app aberto (mais larga no app em uso, laranja quando ele pede atenção).
 - **Clique**: abre o app; se já está aberto, traz para a frente; clicando de novo, minimiza. Com várias janelas, cada clique vai para a próxima. Botão do meio: nova janela.
 - **Miniaturas**: parando o mouse num app aberto, aparecem as janelas dele ao vivo (desenhadas pelo próprio Windows, quase sem gastar memória). Clique numa miniatura para ir até a janela; o **×** (ou o botão do meio) fecha a janela.
-- **Arrastar** um fixado troca de lugar; arrastar para cima e soltar tira do dock.
+- **Arrastar** um fixado troca de lugar; arrastar para cima e soltar tira do dock. Segurar um ícone em cima de outro junta os dois num grupo.
+- **Número de avisos** no ícone: quantas notificações o app mandou desde a última vez que você o abriu (Configurações → Dock para desligar).
+- **Música na prévia**: a miniatura da janela do player tem os botões anterior, tocar/pausar e próxima.
 - **Botão direito num app**: lista de janelas, nova janela, fixar/tirar do dock, fechar.
 - **Botão direito no dock**: ocultar o dock (nunca / quando uma janela encostar / sempre), tamanho dos ícones, ampliar ao passar o mouse, **esconder a barra de tarefas do Windows**, desligar o dock.
 - Em tela cheia sem bordas, o dock pode virar um mini dock no topo. A última linha da tela, inclusive em outros monitores, é a área de ativação do dock oculto.
@@ -124,11 +128,16 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 
 ## Jogos e navegador rápido
 
+- **Em jogos o Vitral sai da frente**: no monitor do jogo, a ilha, a barra e o dock somem por completo, e nada nosso aparece ou se mexe por cima. O Alt+Tab volta a ser o do Windows. A maioria dos jogos é reconhecida sozinha; se algum escapar, coloque em Configurações → Aplicativos → **Meus jogos**.
 - **Ctrl+Alt+Shift+F** liga ou desliga a faixa de FPS, CPU e GPU. Ela aparece no canto superior direito do monitor da janela em tela cheia sem bordas e deixa os cliques passarem. Também dá para ligar pelo menu **Jogos e sistema** da barra superior.
 - **Ctrl+Alt+Shift+B** abre ou fecha o navegador rápido. Digite o endereço e pressione **Enter**. Use **Ctrl+L** na página para voltar à barra de endereço ou **Esc** para fechar. O WebView2 é carregado ao abrir a janela e encerrado ao fechar. O perfil de navegação fica em `%APPDATA%\Vitral\navegador`.
 - Se o Windows restringir o acesso ao contador de FPS, a faixa informa **FPS sem permissão** e ainda mostra CPU e GPU quando os contadores estão disponíveis. Quando o jogo não envia quadros pelo DirectX monitorado, o FPS aparece como **—**. Jogos em tela cheia exclusiva podem ocultar as duas janelas. Para sobrepor, use o modo janela sem bordas do jogo.
 
 ## Novidades recentes
+
+- **Explorador de arquivos** (`Ctrl+Alt+E`): dois lados na mesma janela (`Ctrl+D`; `Tab` troca de lado), prévia ao lado da lista (`Alt+P`), Downloads agrupada por data, e ZIP, 7z, RAR e TAR abertos como pastas (`Ctrl+E` extrai). De dentro de um compactado dá para copiar, mas ainda não arrastar para fora; arquivos com senha não abrem.
+- **Widgets em qualquer lugar**: Configurações → Widgets → **Arrumar os widgets**. Arraste cada um, com encaixe nas bordas e nos vizinhos, e escolha tamanho e estilo. Quem não mexer continua com a coluna do canto.
+- **Clique no canto mostra a área de trabalho**: Configurações → Área de trabalho; escolha o canto. Vale para as janelas daquele monitor, e outro clique as traz de volta. Desligado por padrão.
 
 - **Dock em qualquer borda** (embaixo, em cima, à esquerda, à direita) e **estilo barra** ocupando a borda toda:
   botão direito no dock → "Posição na tela".

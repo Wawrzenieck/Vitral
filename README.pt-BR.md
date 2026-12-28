@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.10.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.11.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -66,12 +66,12 @@ Fica no topo da tela e cresce quando você precisa.
 ### E o resto
 
 - **Busca rápida:** apps, arquivos, projetos, histórico do que foi copiado, contas e comandos.
-- **Explorador de arquivos:** nativo, com abas e miniaturas (`Ctrl+Alt+E`).
+- **Explorador de arquivos:** nativo, com abas, dois lados, prévia e compactados abertos como pastas (`Ctrl+Alt+E`).
 - **Roda de conversão:** converta imagens, documentos, áudio e vídeo, ou reduza uma foto para 200 KB (`Ctrl+Alt+C`).
 - **Captura:** gravação de tela em MP4 ou GIF, anotação, leitura de texto na imagem, régua e conta-gotas.
-- **Área de trabalho:** papel de parede animado ou em vídeo, widgets e grupos de ícones.
+- **Área de trabalho:** papel de parede animado ou em vídeo, widgets que você arrasta para onde quiser e grupos de ícones.
 - **Celular:** troque arquivos e controle o PC pela rede local, sem app no celular. Vem desligado.
-- **Jogos:** faixa de FPS, CPU e GPU, e um navegador rápido que fica por cima do jogo.
+- **Jogos:** o Vitral some por completo no monitor do jogo; faixa de FPS, CPU e GPU, e um navegador rápido que fica por cima do jogo.
 - **Visual:** Vidro Líquido e outros temas, claro, escuro ou seguindo o sol, temas instaláveis e pacotes de ícones.
 
 | Claro ou escuro | Roda de conversão |

@@ -398,3 +398,14 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 11. Selecione uma foto grande no Explorer, Ctrl+Alt+C › Reduzir › 500 KB: o arquivo novo tem até 500 KB.
 12. Com música tocando e o mouse na ilha aberta: ← e → trocam de música (antes abriam a Central de controle e o Explorador). Depois, Ctrl+Alt+E e Ctrl+Alt+Shift+C continuam funcionando.
 13. Medir: `powershell -ExecutionPolicy Bypass -File scripts\medir.ps1 -Processo vitral -Minutos 10`, uma vez com um dock, uma com os 3 docks e uma com o vidro Leve.
+
+## Versão 0.11.0: jogos, widgets, explorador e reuniões (28/12/2026)
+1. **Jogo:** abra um jogo em tela cheia pelo dock e jogue 5 minutos. Ele não pode minimizar sozinho. Saia com Alt+Tab e volte pelo dock: ele volta uma vez só, sem piscar. Dock, barra e ilha somem no monitor dele.
+2. Se algum jogo não for reconhecido: Configurações › Aplicativos › **Meus jogos** › Colocar.
+3. **Widgets:** Configurações › Widgets › **Arrumar os widgets**. Arraste, encoste nas bordas e em outro widget, mude tamanho e estilo. Feche e abra o Vitral: ficaram no lugar?
+4. **Explorador** (Ctrl+Alt+E): Ctrl+D abre dois lados; arraste um arquivo de teste de um para o outro. Alt+P mostra a prévia. Entre num ZIP e extraia com Ctrl+E.
+5. **Dock:** segure um ícone em cima de outro para juntar os dois; botão direito desfaz. Receba uma notificação: o número aparece no ícone e some ao abrir o app.
+6. **Música:** abra a ilha com a letra e clique numa linha: a música vai até ela. Pare o mouse no player no dock: os botões da prévia funcionam?
+7. **Reunião:** crie um compromisso com link do Meet para daqui a 2 minutos. A ilha oferece Entrar perto da hora (a agenda por link pode demorar até 30 min para atualizar; o calendário também mostra o botão).
+8. **Canto da tela:** Configurações › Área de trabalho › Clique no canto. Escolha um canto e clique nele: as janelas daquele monitor somem; outro clique as traz.
+9. **Claude Code:** Configurações › Inteligência artificial › **Permitir ou negar pela ilha**. Peça algo que precise de permissão e responda pela ilha.

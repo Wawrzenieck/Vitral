@@ -41,6 +41,11 @@ Sits at the top of the main monitor, on Living Glass.
   the song and artist names. Covers are cached in `%APPDATA%\Vitral\cache\capas`.
 - **Alerts** for volume, brightness (laptop screen), audio output and headphones (with battery level, if Bluetooth reports it),
   charger, and low battery at 20% and 10%.
+- **Click a lyric line** to jump the song to it.
+- **Join meetings:** when a calendar event with a video call (Meet, Teams, Zoom, Webex and others) is about to start, the island offers
+  **Join**. The same button is in the calendar. Turn it off in Settings, Apps page.
+- **Allow or deny Claude Code from the island**, off by default (Settings, Artificial intelligence page). Commands too long to show whole
+  can only be answered in the terminal. For file changes the island shows the path and the number of lines, not the content.
 - **Timer:** open the island with no music playing and choose 5, 15, 25 or 45 minutes.
 - **Camera and microphone in use:** small icons while any app is using them. When an app opens the microphone, the island shows its name
   and icon (Settings, Island page, to turn this off).
@@ -64,7 +69,9 @@ A glass app bar, part of the same program and on by default.
 - **Click** opens the app, or brings it forward; click again to minimize. With several windows, each click goes to the next one.
   Middle click opens a new window.
 - **Live thumbnails:** rest the mouse on an open app to see its windows. Click one to go to it; the **×** or a middle click closes it.
-- **Drag** a pinned app to move it. Drag it up and release to remove it.
+- **Drag** a pinned app to move it. Drag it up and release to remove it. Hold one icon over another to group the two.
+- **Notification count** on each icon: how many notifications the app has sent since you last opened it (Settings, Dock, to turn off).
+- **Music in the preview:** a player's window thumbnail has previous, play/pause and next buttons.
 - **Right-click an app:** window list, new window, pin or unpin, close.
 - **Right-click the dock:** when to hide (never, when a window touches it, always), icon size, magnification, the Windows taskbar, and turning the dock off.
 - In borderless full screen, the dock can become a mini dock at the top.
@@ -128,6 +135,9 @@ It is on by default; turn it off in Settings, "Tell me when a new version is out
 
 ## Games and quick browser
 
+- **Vitral gets out of the way in games:** on the game's monitor the island, the bar and the dock disappear completely, and nothing of ours
+  shows up or moves over it. Alt+Tab goes back to Windows' own. Most games are recognized automatically; if one is not, add it in
+  Settings, Apps page, **My games**.
 - `Ctrl+Alt+Shift+F` toggles the FPS, CPU and GPU strip. It sits at the top right of the monitor with the borderless full screen
   window, and clicks pass through it.
 - `Ctrl+Alt+Shift+B` opens or closes the quick browser. `Ctrl+L` goes back to the address box and `Esc` closes it. WebView2 loads when
@@ -137,6 +147,11 @@ It is on by default; turn it off in Settings, "Tell me when a new version is out
 
 ## More features
 
+- **File explorer** (`Ctrl+Alt+E`): two sides in one window (`Ctrl+D`; `Tab` changes side), a preview beside the list (`Alt+P`), Downloads
+  grouped by date, and ZIP, 7z, RAR and TAR opened as folders (`Ctrl+E` extracts). You can copy out of an archive but not drag out of it
+  yet; password-protected archives do not open.
+- **Widgets anywhere:** Settings, Widgets page, **Arrange the widgets**. Drag each one, with snapping, and pick its size and style.
+- **Click a screen corner to show the desktop**, off by default (Settings, Desktop page). Another click brings that monitor's windows back.
 - **Dock on any edge** and a **bar style** that fills the whole edge: right-click the dock → position on screen.
 - **Drag to the dock:** drop shortcuts, programs, folders or files to pin them. Dropped on an app, files open with it; dropped on a
   pinned folder, they are copied there, with Windows' own undo.

@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> **Current version: 0.10.1.** Vitral is constantly updated, with new features and improvements.
+> **Current version: 0.11.0.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 
@@ -66,12 +66,12 @@ System tray icons, network, sound, battery, clock, calendar and weather, with a 
 ### And the rest
 
 - **Quick search:** apps, files, projects, clipboard history, calculations and commands.
-- **File explorer:** native, with tabs and thumbnails (`Ctrl+Alt+E`).
+- **File explorer:** native, with tabs, two sides, a preview and archives opened as folders (`Ctrl+Alt+E`).
 - **Conversion wheel:** convert images, documents, audio and video, or shrink a photo to 200 KB (`Ctrl+Alt+C`).
 - **Capture:** screen recording to MP4 or GIF, annotation, text recognition, ruler and eyedropper.
-- **Desktop:** live and video wallpapers, widgets and icon groups.
+- **Desktop:** live and video wallpapers, widgets you drag anywhere and icon groups.
 - **Phone:** exchange files and control the PC over your local network, with no phone app. Off by default.
-- **Games:** FPS, CPU and GPU strip, plus a quick browser that floats over the game.
+- **Games:** Vitral disappears completely on the game's monitor; FPS, CPU and GPU strip, plus a quick browser that floats over the game.
 - **Looks:** Living Glass and other themes, light, dark or following the sun, installable themes and icon packs.
 
 | Light or dark | Conversion wheel |
