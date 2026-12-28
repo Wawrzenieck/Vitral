@@ -83,6 +83,8 @@ pub struct MediaView<'a> {
     pub line: Option<&'a str>,
     /// Próxima linha da letra (aparece apagada embaixo, na ilha aberta).
     pub next_line: Option<&'a str>,
+    /// Linha da letra sob o mouse (0 a de cima, 1 a de baixo): clicar leva a música até ela.
+    pub lyric_over: Option<usize>,
     /// Altura das três barrinhas (0..1); None = paradas.
     pub levels: Option<[f32; 3]>,
     /// Volume do Windows (nível, mudo).
@@ -945,9 +947,18 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     if let Some(line) = m.line {
         c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
         let t = if line.is_empty() { "♪" } else { line };
+        // Sob o mouse a linha ganha um fundo claro: dá para clicar.
+        for (i, r) in [l.lyric, l.next_lyric].iter().enumerate() {
+            let hv = crate::hoverfx::level(r, m.lyric_over == Some(i));
+            if hv > 0.002 {
+                c.white(0.10 * hv);
+                c.fill_round(*r, c.s(9.0));
+            }
+        }
+        c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
         text::draw(c.d2d, &c.fonts.lyric, c.brush, t, l.lyric);
-        if let Some(next) = m.next_line.filter(|n| !n.is_empty()) {
-            c.white(0.38);
+        if let Some(next) = m.next_line.map(|n| if n.is_empty() { "♪" } else { n }) {
+            c.white(0.38 + 0.4 * crate::hoverfx::peek(&l.next_lyric));
             text::draw(c.d2d, &c.fonts.lyric_next, c.brush, next, l.next_lyric);
         }
     }

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod badges;
 mod musictint;
 mod shellitems;
 mod sunlight;

@@ -68,6 +68,20 @@ impl AppRef {
         }
     }
 
+    /// Os dois são o mesmo app (um pode ser atalho, e o outro o ID da loja ou o programa)?
+    pub fn same_app(&self, o: &AppRef) -> bool {
+        if let (Some(a), Some(b)) = (&self.aumid, &o.aumid) {
+            return a.eq_ignore_ascii_case(b);
+        }
+        if !self.launch.is_empty() && self.launch.eq_ignore_ascii_case(&o.launch) {
+            return true;
+        }
+        match (&self.exe, &o.exe) {
+            (Some(a), Some(b)) => !a.ends_with("applicationframehost.exe") && same_program(a, b),
+            _ => false,
+        }
+    }
+
     /// App a partir de uma janela aberta (não fixado).
     pub fn from_window(w: &Win) -> Self {
         let name = w
@@ -1324,6 +1338,10 @@ mod tests {
         let store = Win { exe: Some("c:\\windows\\system32\\applicationframehost.exe".into()), ..w.clone() };
         let b = AppRef { exe: store.exe.clone(), ..Default::default() };
         assert!(!b.owns(&store), "apps da loja só pelo ID");
+        assert!(a.same_app(&AppRef { launch: "x.lnk".into(), ..a.clone() }));
+        assert!(!b.same_app(&b.clone()));
+        let id = |s: &str| AppRef { aumid: Some(s.into()), exe: a.exe.clone(), ..Default::default() };
+        assert!(id("App!1").same_app(&id("app!1")) && !id("App!1").same_app(&id("App!2")));
         assert_eq!(stem("C:\\x\\Google Chrome.lnk"), "Google Chrome");
         // Apps portáteis: o ID é o atalho e abre direto; os do Windows passam pelo AppsFolder.
         assert!(is_link_id("C:\\Users\\a\\Portable.lnk"));

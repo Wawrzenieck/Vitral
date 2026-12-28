@@ -177,6 +177,8 @@ const TIMER_TOASTS: usize = 14;
 const TIMER_GOOGLE: usize = 15;
 const TIMER_GOOGLE_SCAN: usize = 16;
 const HK_GAME_OVERLAY: i32 = 5;
+/// Depois de passar a letra com a rodinha, quanto tempo ela fica parada ali.
+const LYRIC_BROWSE: Duration = Duration::from_secs(4);
 const HK_BROWSER: i32 = 6;
 const HK_PREFERENCES: i32 = 7;
 const HK_CONVERT: i32 = 8;
@@ -377,6 +379,8 @@ pub struct App {
     brightness: Option<u32>,
     lyrics: Option<Arc<Lyrics>>,
     lyrics_req: Option<vitral_lyrics::Request>,
+    /// Rodinha sobre a letra: primeira linha mostrada, e desde quando (volta sozinha à atual).
+    lyric_browse: Option<(usize, Instant)>,
     lyrics_seq: usize,
     /// Música para a qual a letra já foi pedida (título, artista, álbum).
     /// Música (título, artista) cuja letra já foi pedida.
@@ -782,6 +786,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             settings,
             lyrics: None,
             lyrics_req: None,
+            lyric_browse: None,
             brightness: None,
             lyrics_seq: 0,
             lyrics_for: None,
@@ -988,7 +993,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             return 1;
         }
         // Demonstrações com dados próprios (música de exemplo, temporizador, ilha aberta) não leem a música real.
-        if !app.opts.demo.as_deref().is_some_and(|d| d.starts_with("musica") || d.starts_with("temporizador") || d == "aberta") {
+        if !app.opts.demo.as_deref().is_some_and(|d| d.starts_with("musica") || d.starts_with("dock-musica") || d.starts_with("temporizador") || d == "aberta") {
             app.media = Some(Media::start(hwnd));
         }
         match VolumeWatcher::start(hwnd) {
@@ -1790,6 +1795,16 @@ impl App {
             }
             wait = Some(wait.map_or(t, |w| w.min(t)));
         }
+        // Parou de passar a letra com a rodinha: volta para a linha cantada.
+        if let Some((_, t)) = self.lyric_browse {
+            let t = t + LYRIC_BROWSE;
+            if now >= t || self.island.kind != Kind::Expanded {
+                self.lyric_browse = None;
+                self.dirty = true;
+                return Action::Render;
+            }
+            wait = Some(wait.map_or(t, |w| w.min(t)));
+        }
         // Acorda só quando a letra troca de linha (nada de quadros por segundo).
         if matches!(self.island.kind, Kind::Compact | Kind::Expanded) {
             if let Some((_, Some(d))) = self.lyric_now() {
@@ -1983,8 +1998,14 @@ impl App {
         self.params.corner_radius = self.island.corner_radius();
         let radius_px = self.params.corner_radius * self.scale;
         self.apply_region(shape, radius_px);
-        let line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
-        let next_line: Option<String> = self.lyric_next();
+        let mut line: Option<String> = self.lyric_now().map(|(l, _)| l.to_string());
+        let row_text = |r: Option<usize>| r.and_then(|i| self.lyrics.as_ref()?.lines.get(i).map(|n| n.text.clone()));
+        let rows = self.lyric_rows();
+        if self.lyric_browse.is_some() && self.island.kind == Kind::Expanded {
+            line = row_text(rows[0]);
+        }
+        let next_line: Option<String> = row_text(rows[1]);
+        let lyric_over = self.cursor.and_then(|(x, y)| self.lyric_under(x, y)).filter(|_| self.media_info.as_ref().is_some_and(|i| i.can_seek));
         // Vidro levemente tingido com a cor da capa enquanto mostra a música.
         let base = island_params().tint;
         let accent = self.media_art.as_ref().map(|a| a.accent);
@@ -2122,6 +2143,7 @@ impl App {
                 mini: crate::miniplayer::is_open(),
                 line: line.as_deref(),
                 next_line: next_line.as_deref(),
+                lyric_over,
                 levels,
                 volume: vol_now,
                 info,
@@ -2442,9 +2464,13 @@ impl App {
 
     /// Liga ou desliga as notificações na ilha.
     fn sync_toasts(&mut self) {
-        let on = self.settings.get_bool("notificacoes_ilha", true) && !self.safe_mode;
+        let island = self.settings.get_bool("notificacoes_ilha", true) && !self.safe_mode;
+        let count = self.settings.get_bool("dock_avisos", true) && !self.safe_mode && self.settings.get_bool("dock", true);
+        crate::badges::set_on(count);
+        // O número nos ícones do dock usa os mesmos avisos: observa mesmo sem mostrar na ilha.
+        let on = island || count;
         // Só na ilha: os balões e o aviso de volume do Windows saem da tela.
-        let only = on && self.settings.get_bool("notificacoes_so_ilha", true);
+        let only = island && self.settings.get_bool("notificacoes_so_ilha", true);
         crate::toasts::set_hide_banners(only);
         if only != self.only_island {
             self.only_island = only;
@@ -2518,7 +2544,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.toasts.is_none() || self.game_mode || self.flow_fx.quiet {
+        if self.toasts.is_none() {
             return;
         }
         let key = format!("{}\n{}\n{}", n.app, n.title, n.body);
@@ -2526,6 +2552,15 @@ impl App {
             return;
         }
         self.toast_last = Some((key, Instant::now()));
+        // O número no ícone conta também em jogo e em silêncio: é o que você perdeu.
+        if crate::badges::add(&n.app, n.from.as_ref(), unsafe { GetForegroundWindow() }) {
+            for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
+                d.notified(&n);
+            }
+        }
+        if self.game_mode || self.flow_fx.quiet || !self.settings.get_bool("notificacoes_ilha", true) {
+            return;
+        }
         let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         log::info!("notificação: {}", if n.app.is_empty() { "(sem app)" } else { n.app.as_str() });
         let icon = self.notice_icon(&n);
@@ -4440,6 +4475,7 @@ impl App {
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
         self.players = m.players();
+        self.share_players();
         self.pick_cover();
         self.update_music_tint();
         self.refresh_player_vol(false);
@@ -4447,6 +4483,36 @@ impl App {
         self.request_lyrics();
         self.sync_desktop_info();
         self.dirty = true;
+    }
+
+    /// Conta aos docks quais players estão abertos (botões de música na prévia das janelas).
+    fn share_players(&mut self) {
+        use crate::preview::Playing;
+        let info = self.media_info.as_ref().filter(|i| !i.app_id.is_empty());
+        let mut v: Vec<Playing> = info
+            .map(|i| Playing { app_id: i.app_id.clone(), title: i.title.clone(), artist: i.artist.clone(), playing: i.playing, can_prev: i.can_prev, can_next: i.can_next })
+            .into_iter()
+            .collect();
+        for p in &self.players {
+            if !v.iter().any(|x| x.app_id == p.app_id) {
+                // Só o player da ilha diz o nome da música; os outros mostram o nome do app.
+                v.push(Playing { app_id: p.app_id.clone(), title: p.source.clone(), artist: String::new(), playing: p.playing, can_prev: true, can_next: true });
+            }
+        }
+        if crate::preview::set_players(v) {
+            for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
+                d.on_players();
+            }
+        }
+    }
+
+    /// Botão de música na prévia do dock: a ilha passa a seguir aquele player e obedece.
+    fn player_command(&mut self, app_id: &str, c: Command) {
+        let Some(m) = &self.media else { return };
+        if self.media_info.as_ref().is_none_or(|i| i.app_id != app_id) {
+            m.select(app_id);
+        }
+        m.send(c);
     }
 
     /// O player não mandou a capa, ou mandou o ícone dele: usa a da internet, se a pessoa deixou.
@@ -4504,6 +4570,7 @@ impl App {
         self.lyrics_for = key;
         self.lyrics = None;
         self.lyrics_req = None;
+        self.lyric_browse = None;
         self.island.has_lyrics = false;
         if !self.lyrics_on {
             return;
@@ -4544,12 +4611,52 @@ impl App {
         Some((line, if info.playing { l.next_change(pos) } else { None }))
     }
 
-    /// Próxima linha da letra (para mostrar apagada embaixo da atual).
-    fn lyric_next(&self) -> Option<String> {
-        let (l, info) = (self.lyrics.as_ref()?, self.media_info.as_ref()?);
-        let pos = info.position_now();
-        let next = l.index_at(pos).map(|i| i + 1).unwrap_or(0);
-        l.lines.get(next).map(|n| n.text.clone())
+    /// As duas linhas da letra mostradas na ilha aberta: a cantada agora e a próxima (ou as que
+    /// a rodinha trouxe). O número é a posição na letra.
+    fn lyric_rows(&self) -> [Option<usize>; 2] {
+        let (Some(l), Some(info)) = (&self.lyrics, &self.media_info) else { return [None, None] };
+        let first = match self.lyric_browse {
+            Some((i, _)) => Some(i),
+            None => l.index_at(info.position_now()),
+        };
+        [first, Some(first.map_or(0, |i| i + 1)).filter(|i| *i < l.lines.len())]
+    }
+
+    /// Linha da letra sob o mouse na ilha aberta (0 a de cima, 1 a de baixo).
+    fn lyric_under(&self, x: f32, y: f32) -> Option<usize> {
+        if self.lyrics.is_none() || self.island.kind != Kind::Expanded || self.island.view() != crate::island::Tab::Music {
+            return None;
+        }
+        let l = draw::media_layout(self.body_shape(), self.scale);
+        [l.lyric, l.next_lyric].iter().position(|r| draw::hit(r, x, y))
+    }
+
+    /// Clique numa linha da letra: a música vai para ela.
+    fn click_lyric(&mut self, x: f32, y: f32) -> bool {
+        let Some(row) = self.lyric_under(x, y) else { return false };
+        let at = self.lyric_rows()[row].and_then(|i| self.lyrics.as_ref()?.lines.get(i).map(|n| n.at));
+        let (Some(at), Some(m)) = (at, &self.media) else { return true };
+        let Some(info) = self.media_info.as_mut().filter(|i| i.can_seek && i.duration > at) else { return true };
+        log::info!("música: pulando para a linha da letra em {}s", at.as_secs());
+        m.send(Command::Seek(at));
+        info.position = at;
+        info.position_at = Some(Instant::now());
+        self.shown_pos = Some((at.as_secs_f32(), Instant::now()));
+        self.lyric_browse = None;
+        self.dirty = true;
+        true
+    }
+
+    /// Rodinha sobre a letra: passa as linhas sem mexer na música.
+    fn scroll_lyric(&mut self, down: bool) -> bool {
+        if !self.cursor.is_some_and(|(x, y)| self.lyric_under(x, y).is_some()) {
+            return false;
+        }
+        let last = self.lyrics.as_ref().map_or(0, |l| l.lines.len().saturating_sub(1));
+        let i = self.lyric_rows()[0].unwrap_or(0);
+        self.lyric_browse = Some((if down { (i + 1).min(last) } else { i.saturating_sub(1) }, Instant::now()));
+        self.dirty = true;
+        true
     }
 
     /// Clique na ilha aberta sem música: temporizador.
@@ -5105,6 +5212,9 @@ impl App {
                 self.set_player_vol(Some(((x - l.vol_bar.left) / (l.vol_bar.right - l.vol_bar.left)).clamp(0.0, 1.0)), None);
                 return true;
             }
+        }
+        if self.click_lyric(x, y) {
+            return true;
         }
         if self.click_media_controls(&l, x, y) {
             self.dirty = true;
@@ -5732,6 +5842,21 @@ impl App {
                 }
             }
             "dock-falha" => crate::apps::launch("C:\\Vitral-teste\\nao-existe.exe"),
+            "dock-avisos" => {
+                if let Some(d) = &mut self.dock {
+                    d.demo_badges();
+                }
+            }
+            "dock-juntar" => {
+                if let Some(d) = &mut self.dock {
+                    d.demo_merge();
+                }
+            }
+            "dock-musica" => {
+                if let Some(id) = self.dock.as_mut().and_then(|d| d.demo_player()) {
+                    crate::preview::set_players(vec![crate::preview::Playing { app_id: id, title: "Manhã de Vidro".into(), artist: "Banda Exemplo".into(), playing: true, can_prev: true, can_next: true }]);
+                }
+            }
             "dock-lupa" => {
                 if let Some(d) = &mut self.dock {
                     d.demo_hover(0.42);
@@ -5997,6 +6122,7 @@ impl App {
             CMD_DOCK => {
                 let on = self.dock.is_none();
                 self.settings.set_bool("dock", on);
+                self.sync_toasts();
                 self.save_settings();
                 if on {
                     self.start_dock();
@@ -6176,6 +6302,7 @@ impl App {
             (Action::DemoSearch, "Mostrar"),
             (Action::DemoControl, "Mostrar"),
             (Action::DockKeys, state(flag("dock_alt_numeros", true))),
+            (Action::DockBadges, state(flag("dock_avisos", true))),
             (Action::DockSize, dock_size),
             (Action::DockHide, match self.settings.get("dock_ocultar") { Some("nunca") => "Nunca", Some("sempre") => "Sempre", _ => "Quando encostar" }),
             (Action::DockEdge, {
@@ -6244,7 +6371,7 @@ impl App {
             (Action::GlassPanels, state(flag("vidro_paineis", true))),
             (Action::GlassWidgets, state(flag("vidro_widgets", true))),
             (Action::PrintVisible, state(self.print_visible)),
-            (Action::Notifications, state(self.toasts.is_some())),
+            (Action::Notifications, state(self.toasts.is_some() && flag("notificacoes_ilha", true))),
             (Action::NotifyOnly, state(self.only_island)),
             (Action::Language, match self.settings.get("idioma") {
                 None | Some("auto") => "Do Windows (automático)",
@@ -6706,9 +6833,13 @@ impl App {
                 self.toggle_preference(if action == Contrast { "contraste_alto" } else { "movimento_reduzido" }, false);
                 self.refresh_appearance();
             }
-            Magnify | Mini | DockSize | DockHide | DockEdge | DockKeys => {
+            Magnify | Mini | DockSize | DockHide | DockEdge | DockKeys | DockBadges => {
                 match action {
                     DockKeys => self.toggle_preference("dock_alt_numeros", true),
+                    DockBadges => {
+                        self.toggle_preference("dock_avisos", true);
+                        self.sync_toasts();
+                    }
                     Magnify => self.toggle_preference("dock_ampliacao", true),
                     Mini => self.toggle_preference("dock_mini_sempre", false),
                     DockSize => {
@@ -7098,7 +7229,7 @@ impl App {
                 return;
             }
             Notifications => {
-                let on = self.toasts.is_none();
+                let on = !self.settings.get_bool("notificacoes_ilha", true);
                 self.settings.set_bool("notificacoes_ilha", on);
                 self.save_settings();
                 self.sync_toasts();
@@ -7919,7 +8050,11 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         for d in a.dock.iter_mut().chain(&mut a.extra_docks) {
             if d.preview_hwnd() == Some(hwnd) {
-                return d.handle_preview(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+                let r = d.handle_preview(msg, wp, lp);
+                if let Some((id, c)) = d.media_cmd.take() {
+                    a.player_command(&id, c);
+                }
+                return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
             }
         }
         let Some(b) = a.topbar.as_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
@@ -8170,6 +8305,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if a.island.cycle((((wp.0 >> 16) & 0xffff) as i16) < 0) {
                         a.dirty = true;
                     }
+                    return LRESULT(0);
+                }
+                if a.scroll_lyric((((wp.0 >> 16) & 0xffff) as i16) < 0) {
                     return LRESULT(0);
                 }
                 // Rodinha sobre a barra de progresso: anda 5 s na música.

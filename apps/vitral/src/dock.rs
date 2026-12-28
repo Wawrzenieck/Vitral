@@ -346,6 +346,8 @@ struct Item {
     press: Spring,
     /// Onda que sai do ícone ao abrir o app.
     ripple: Option<Instant>,
+    /// Entrou num grupo: só o espaço dele se fecha, sem desenhar nada.
+    ghost: bool,
 }
 
 impl Item {
@@ -372,6 +374,7 @@ impl Item {
             badge: 0,
             press: Spring::new(1.0, 0.26, 0.5).with_epsilon(0.002),
             ripple: None,
+            ghost: false,
         }
     }
     fn removing(&self) -> bool {
@@ -527,10 +530,26 @@ pub struct Dock {
     tint_rgb: (f32, f32, f32),
     /// Pulso com a música: o app que toca (id do Windows) e o nível do som agora (0..1).
     pulse: Option<(String, f32)>,
+    /// Arrastando um app em cima de outro: qual, desde quando, e se soltar agora já junta.
+    merge: Option<(usize, Instant, bool)>,
+    /// Botão de música apertado na prévia das janelas: o player e o comando (o app manda).
+    pub media_cmd: Option<(String, vitral_media::Command)>,
+}
+
+/// Arrastando um ícone parado em cima de outro por este tempo, soltar junta os dois num grupo.
+const MERGE_DWELL: Duration = Duration::from_millis(280);
+/// Distância do centro do outro ícone (em ícones) que conta como "em cima"; depois de armado,
+/// aguenta uma folga maior para a mão poder tremer.
+const MERGE_ZONE: f32 = 0.30;
+const MERGE_HOLD: f32 = 0.48;
+
+/// O ícone arrastado está em cima de qual vizinho? (`armed`: o que já estava pronto para juntar.)
+fn merge_over(x: f32, dragged: usize, centers: &[f32], icon: f32, armed: Option<usize>) -> Option<usize> {
+    centers.iter().enumerate().find(|(j, c)| *j != dragged && (x - **c).abs() < icon * if armed == Some(*j) { MERGE_HOLD } else { MERGE_ZONE }).map(|(j, _)| j)
 }
 
 /// O id do player (AUMID ou nome do executável) é deste app do dock?
-fn plays_from(app: &AppRef, id: &str) -> bool {
+pub fn plays_from(app: &AppRef, id: &str) -> bool {
     let id = id.to_lowercase();
     if id.is_empty() {
         return false;
@@ -767,6 +786,8 @@ impl Dock {
                 tinted: settings.get_bool("dock_icones_tingidos", false),
                 tint_rgb: crate::appearance::accent(),
                 pulse: None,
+                merge: None,
+                media_cmd: None,
             };
             // Fixados: os salvos; na primeira vez, os da barra do Windows.
             let pins: Vec<String> = match settings.get("dock_fixados") {
@@ -1305,7 +1326,12 @@ impl Dock {
                 }
             }
         }
+        let front = unsafe { GetForegroundWindow() };
         for it in &mut self.items {
+            // O app está na frente: os avisos dele já foram vistos.
+            if it.windows.contains(&front) {
+                crate::badges::clear(&it.app);
+            }
             it.badge = it
                 .windows
                 .iter()
@@ -1342,6 +1368,88 @@ impl Dock {
                 }
             }
         }
+        self.dirty = true;
+    }
+
+    /// Este ícone pode entrar num grupo? (Separador, todos os apps, pastas e grupos não.)
+    fn can_group(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| {
+            it.pinned && !it.removing() && !it.app.launch.is_empty() && !is_all_apps(it) && !is_sep(it) && !is_group(&it.app.launch) && !apps::is_folder(&it.app.launch)
+        })
+    }
+
+    /// Soltar o ícone `i` em cima do `j` junta os dois (ou põe `i` no grupo `j`)?
+    fn can_merge(&self, i: usize, j: usize) -> bool {
+        i != j && self.can_group(i) && (self.can_group(j) || self.items.get(j).is_some_and(|it| it.pinned && !it.removing() && is_group(&it.app.launch)))
+    }
+
+    /// Para onde soltar agora juntaria o ícone arrastado.
+    fn merging(&self) -> Option<usize> {
+        self.merge.filter(|m| m.2 && self.dragging.is_some()).map(|m| m.0)
+    }
+
+    /// Junta o app `i` ao `j`: num grupo que já existe, ou num grupo novo no lugar do `j`.
+    fn merge_items(&mut self, i: usize, j: usize) -> bool {
+        if !self.can_merge(i, j) {
+            return false;
+        }
+        let (a, b) = (self.items[i].app.clone(), self.items[j].app.clone());
+        if is_group(&b.launch) {
+            if !apps::add_to_group(&a, std::path::Path::new(&b.launch)) {
+                return false;
+            }
+        } else {
+            let Some(dir) = new_group_dir() else { return false };
+            if !(apps::add_to_group(&b, &dir) && apps::add_to_group(&a, &dir)) {
+                return false;
+            }
+            let launch = dir.to_string_lossy().to_string();
+            let mut g = Item::new(AppRef::from_launch(&launch), true, self.ic(), true);
+            g.appear.snap(1.0);
+            log::info!("dock: {} e {} juntos no grupo {}", b.name, a.name, g.app.name);
+            let old = std::mem::replace(&mut self.items[j], g);
+            self.keep_open(old);
+        }
+        // O que foi arrastado some dentro do grupo; o espaço dele se fecha aos poucos.
+        let mut gone = Item::new(AppRef::default(), false, self.ic(), true);
+        gone.ghost = true;
+        gone.icon_tried = true;
+        gone.appear.target = 0.0;
+        let old = std::mem::replace(&mut self.items[i], gone);
+        self.keep_open(old);
+        let g = &mut self.items[j];
+        g.icon_tried = false;
+        if !crate::appearance::reduced_motion() {
+            g.press.velocity += 1.8;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Saiu dos fixados, mas tem janela aberta: continua no dock, entre os abertos.
+    fn keep_open(&mut self, mut it: Item) {
+        if !it.windows.is_empty() {
+            it.pinned = false;
+            self.items.push(it);
+        }
+    }
+
+    /// Desfaz o grupo `i`: os apps dele voltam para o dock, no mesmo lugar. A pasta do grupo fica
+    /// guardada (os atalhos continuam morando nela).
+    fn ungroup(&mut self, i: usize) {
+        let Some(dir) = self.items.get(i).filter(|it| is_group(&it.app.launch)).map(|it| it.app.launch.clone()) else { return };
+        let mut files = apps::folder_items(&dir, 40);
+        files.sort_by_key(|f| f.0.to_lowercase());
+        let mut pins = Vec::new();
+        for it in self.items.iter().filter(|it| it.pinned && !it.removing()) {
+            if it.app.launch == dir {
+                pins.extend(files.iter().filter(|f| !f.2).map(|f| f.1.clone()));
+            } else if !it.app.launch.is_empty() {
+                pins.push(it.app.launch.clone());
+            }
+        }
+        log::info!("dock: grupo desfeito ({} apps de volta)", files.len());
+        self.load_pins(&pins);
         self.dirty = true;
     }
 
@@ -1411,6 +1519,17 @@ impl Dock {
         if added > 0 {
             crate::sounds::play(crate::sounds::Sound::Pin);
             self.save_pins(settings);
+            self.dirty = true;
+        }
+    }
+
+    /// Chegou um aviso deste app: o ícone dele dá um "pop" e o número é redesenhado.
+    pub fn notified(&mut self, n: &crate::toasts::Notification) {
+        let hit = |a: &AppRef| n.from.as_ref().is_some_and(|f| f.same_app(a)) || (!n.app.is_empty() && n.app.eq_ignore_ascii_case(&a.name));
+        if let Some(it) = self.items.iter_mut().find(|it| hit(&it.app)) {
+            if !crate::appearance::reduced_motion() {
+                it.press.velocity += 1.6;
+            }
             self.dirty = true;
         }
     }
@@ -1796,6 +1915,16 @@ impl Dock {
                 }
             }
         }
+        // Ícone parado em cima de outro: passado o instante, mostra que soltar junta os dois.
+        if let Some((j, t, false)) = self.merge.filter(|_| self.dragging.is_some()) {
+            let t2 = t + MERGE_DWELL;
+            if now >= t2 {
+                self.merge = Some((j, t, true));
+                self.dirty = true;
+            } else {
+                wake = Some(wake.map_or(t2, |w| w.min(t2)));
+            }
+        }
         // Miniaturas: fecham pouco depois de o mouse sair do dock e delas.
         let inside = self.hovered() || self.preview.as_ref().is_some_and(|p| p.mouse.is_some());
         if inside {
@@ -2001,7 +2130,7 @@ impl Dock {
     /// As miniaturas precisam abrir, trocar ou fechar?
     fn preview_changes(&self, now: Instant) -> bool {
         match (self.preview_target(now), &self.preview) {
-            (Some(i), Some(p)) => p.item != i || self.items.get(i).is_some_and(|it| it.windows != p.windows),
+            (Some(i), Some(p)) => p.item != i || self.items.get(i).is_some_and(|it| it.windows != p.windows || preview::player_of(&it.app) != p.player),
             (Some(_), None) => true,
             (None, Some(_)) => self.preview_blocked(),
             (None, None) => false,
@@ -2022,7 +2151,8 @@ impl Dock {
         match self.preview_target(now) {
             Some(i) => {
                 let wins = self.items[i].windows.clone();
-                if !self.preview.as_ref().is_some_and(|p| p.item == i && p.windows == wins) {
+                let player = preview::player_of(&self.items[i].app);
+                if !self.preview.as_ref().is_some_and(|p| p.item == i && p.windows == wins && p.player == player) {
                     drop(self.preview.take());
                     let (pos, _, _) = self.layout();
                     let s = self.scale;
@@ -2037,7 +2167,7 @@ impl Dock {
                         Edge::Left => crate::preview::Side::Right,
                         Edge::Right => crate::preview::Side::Left,
                     };
-                    match Preview::new(env.gpu, i, &wins, anchor, side, self.hmon, s, self.prints) {
+                    match Preview::new(env.gpu, i, &wins, player, anchor, side, self.hmon, s, self.prints) {
                         Ok(p) => self.preview = Some(p),
                         Err(e) => log::warn!("dock: miniaturas falharam: {e}"),
                     }
@@ -2065,6 +2195,48 @@ impl Dock {
         self.preview.as_ref().map(|p| p.screen_rect())
     }
 
+    /// A música mudou (outra faixa, pausou, outro player): redesenha os botões da prévia aberta.
+    pub fn on_players(&mut self) {
+        if let Some(p) = &mut self.preview {
+            p.dirty = true;
+            self.dirty = true;
+        }
+    }
+
+    /// Demonstração: avisos inventados em alguns ícones.
+    pub fn demo_badges(&mut self) {
+        let apps: Vec<AppRef> = self.items.iter().filter(|it| it.pinned && !is_all_apps(it) && !is_sep(it)).map(|it| it.app.clone()).take(5).collect();
+        for (k, a) in apps.iter().enumerate().filter(|(k, _)| k % 2 == 0) {
+            for _ in 0..[1, 0, 4, 0, 27][k] {
+                crate::badges::add(&a.name, Some(a), HWND::default());
+            }
+        }
+        self.demo_hover(0.9);
+        self.dirty = true;
+    }
+
+    /// Demonstração: um app parado em cima do outro, pronto para virar grupo.
+    pub fn demo_merge(&mut self) {
+        let Some(i) = (1..self.items.len()).find(|&i| self.can_merge(i, i - 1)) else { return };
+        let x = self.base_centers()[i - 1] + self.ic() * 0.12;
+        self.demo_hover(0.5);
+        self.mouse = Some((x, self.body_bottom() - self.body_h() * 0.5 - 14.0));
+        self.dragging = Some(i);
+        self.merge = Some((i - 1, Instant::now(), true));
+    }
+
+    /// Demonstração: a prévia das janelas do primeiro app aberto, com os botões de música dele.
+    pub fn demo_player(&mut self) -> Option<String> {
+        self.refresh_windows();
+        let i = self.items.iter().position(|it| !it.windows.is_empty() && it.app.exe.is_some())?;
+        let id = self.items[i].app.exe.clone();
+        let x = self.base_centers()[i];
+        self.demo_hover(0.5);
+        self.mouse = Some((x, self.body_bottom() - self.body_h() * 0.5));
+        self.hover_item = Some((i, Instant::now()));
+        id
+    }
+
     /// A captura viu mudança atrás do dock ou das miniaturas.
     pub fn on_capture(&mut self) {
         self.bg_dirty = true;
@@ -2084,6 +2256,7 @@ impl Dock {
                 self.suppress_item = self.hover_item.map(|(i, _)| i);
                 drop(self.preview.take());
             }
+            preview::Action::Media(id, c) => self.media_cmd = Some((id, c)),
             preview::Action::Close(h) => {
                 apps::close(h);
                 self.schedule_refresh(300);
@@ -2178,6 +2351,8 @@ impl Dock {
         let pad = self.icon_pad();
         let magnify = self.magnify && !crate::appearance::reduced_motion();
         let pressed = self.pressed.filter(|_| self.dragging.is_none()).map(|p| p.0);
+        let merging = self.merging();
+        let merge_label = merging.and_then(|j| self.items.get(j)).map(|it| if is_group(&it.app.launch) { crate::text::trf("Pôr em {}", &it.app.name) } else { vitral_core::i18n::tr("Juntar num grupo").into_owned() });
         let fade = (1.0 - self.hide.value * 0.5).clamp(0.0, 1.0);
         let map = self.mapper();
         let side = map.edge.side();
@@ -2308,7 +2483,7 @@ impl Dock {
             }
             for i in order {
                 let (it, (cx, size)) = (&self.items[i], &pos[i]);
-                if *size < 1.0 {
+                if *size < 1.0 || it.ghost {
                     continue;
                 }
                 let mut bottom = body_bottom - pad;
@@ -2341,6 +2516,11 @@ impl Dock {
                 let hv = crate::hoverfx::level(&hkey, hover == Some(i) && !dragged);
                 // Sem ampliação: o ícone sob o mouse cresce um pouco, aos poucos.
                 let lift = if (!magnify || mini) && !crate::appearance::reduced_motion() { 1.0 + 0.07 * hv } else { 1.0 };
+                // Soltar aqui junta os dois: o de baixo encolhe dentro de um quadrado de vidro (como
+                // vai ficar no grupo) e o arrastado encolhe para caber.
+                let mk = if self.dragging.is_some() { crate::hoverfx::level(&rect(i as f32 * 3.0, -6000.0 - slot as f32 * 4.0, 1.0, 1.0), merging == Some(i) || (dragged && merging.is_some())) } else { 0.0 };
+                let to_group = mk > 0.002 && !dragged;
+                let lift = lift * if dragged { 1.0 - 0.28 * mk } else if to_group && it.minis.is_empty() && !it.empty_group { 1.0 - 0.24 * mk } else { 1.0 + 0.10 * mk };
                 let sz = size * it.press.value.clamp(0.7, 1.25) * lift;
                 let cy = bottom - size * 0.5;
                 let r = map.px(x - sz * 0.5, cy - sz * 0.5, sz, sz);
@@ -2376,6 +2556,11 @@ impl Dock {
                         let (radius_x, radius_y) = if side { (rb, ra) } else { (ra, rb) };
                         d2d.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: ex, y: ey }, radiusX: radius_x, radiusY: radius_y }, &g.brush);
                     }
+                }
+                if to_group && it.minis.is_empty() && !it.empty_group {
+                    let e = size * (1.0 + 0.10 * mk);
+                    ctx.white(0.26 * mk * fade);
+                    ctx.fill_round(map.px(x - e * 0.5, cy - e * 0.5, e, e), e * 0.24 * s);
                 }
                 // Sem ampliação: um brilho discreto atrás do ícone sob o mouse.
                 if (!magnify || mini) && hv > 0.002 {
@@ -2449,7 +2634,7 @@ impl Dock {
                         ctx.fill_round(r, sz * 0.22 * s);
                         ctx.color(1.0, 1.0, 1.0, 0.92 * bmp_alpha);
                         let letter: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        text::draw(d2d, if mini { &g.fonts.small } else { &g.fonts.title }, &g.brush, &letter, r);
+                        text::draw(d2d, if mini { &g.fonts.small_center } else { &g.fonts.lyric }, &g.brush, &letter, r);
                     }
                 }
                 // Alt segurado: o número do atalho numa plaquinha no canto de cima do ícone.
@@ -2463,9 +2648,11 @@ impl Dock {
                     ctx.color(1.0, 1.0, 1.0, fade);
                     text::draw(d2d, &g.fonts.button, &g.brush, &(n + 1).to_string(), rect(bx, by, d, d));
                 }
-                // Não lidas: bolinha vermelha com o número no canto do ícone.
-                if it.badge > 0 && !dragged {
-                    let label = if it.badge > 99 { "99+".to_string() } else { it.badge.to_string() };
+                // Não lidas: bolinha vermelha com o número no canto do ícone. O número que o próprio
+                // app põe no título vale mais que a contagem de avisos.
+                let unread = if is_all_apps(it) || is_sep(it) { 0 } else if it.badge > 0 { it.badge } else { crate::badges::count(&it.app) };
+                if unread > 0 && !dragged {
+                    let label = if unread > 99 { "99+".to_string() } else { unread.to_string() };
                     // No canto de cima à direita do ícone, já na tela (fica em pé em qualquer borda).
                     let d = (sz * 0.36).clamp(14.0, 22.0) * s;
                     let w = d + (label.chars().count().saturating_sub(1) as f32) * d * 0.38;
@@ -2506,14 +2693,16 @@ impl Dock {
                 }
             }
             // Nome do app sob o mouse (embaixo no mini dock), com a largura real do texto.
-            if let (Some(i), None, false) = (hover, self.dragging, self.menu_open) {
-                if let (Some(it), Some((cx, size))) = (self.items.get(i).filter(|it| !is_sep(it)), pos.get(i)) {
+            let named = if self.dragging.is_some() { merging } else { hover };
+            if let (Some(i), false) = (named, self.menu_open) {
+                if let (Some(it), Some((cx, size))) = (self.items.get(i).filter(|it| !is_sep(it) && !it.ghost), pos.get(i)) {
                     let label = if it.windows.len() > 1 { format!("{} ({})", it.app.name, it.windows.len()) } else { it.app.name.clone() };
                     // Mostra o atalho do app (Alt+1 a Alt+9).
                     let label = match hover_num {
                         Some(n) => format!("{label}   Alt+{}", n + 1),
                         None => label,
                     };
+                    let label = merge_label.clone().unwrap_or(label);
                     let u: Vec<u16> = label.encode_utf16().collect();
                     let text_w = env
                         .gpu
@@ -2868,11 +3057,23 @@ impl Dock {
                     // Troca de lugar com o vizinho quando passa do centro dele (só entre fixados).
                     let base = self.base_centers();
                     let pinned = self.pinned_count();
-                    if i + 1 < pinned && x > base[i + 1] {
+                    let armed = self.merging();
+                    // Parado em cima de outro app: soltar ali junta os dois num grupo.
+                    let level = y > self.body_bottom() - self.body_h() - 12.0;
+                    let over = merge_over(x, i, &base[..pinned.min(base.len())], self.ic(), armed).filter(|&j| level && self.can_merge(i, j));
+                    match (over, self.merge) {
+                        (Some(j), Some((k, _, _))) if j == k => {}
+                        (Some(j), _) => self.merge = Some((j, Instant::now(), false)),
+                        (None, _) => self.merge = None,
+                    }
+                    // Quem pode virar grupo só troca de lugar depois de passar bem do centro.
+                    let past = |d: &Self, j: usize| if d.can_merge(i, j) { d.ic() * MERGE_ZONE } else { 0.0 };
+                    if self.merging().is_some() {
+                    } else if i + 1 < pinned && x > base[i + 1] && x > base[i + 1] + past(self, i + 1) {
                         self.items.swap(i, i + 1);
                         self.dragging = Some(i + 1);
                         self.pressed = self.pressed.map(|(_, a, b)| (i + 1, a, b));
-                    } else if i > 0 && x < base[i - 1] {
+                    } else if i > 0 && x < base[i - 1] && x < base[i - 1] - past(self, i - 1) {
                         self.items.swap(i, i - 1);
                         self.dragging = Some(i - 1);
                         self.pressed = self.pressed.map(|(_, a, b)| (i - 1, a, b));
@@ -2915,7 +3116,15 @@ impl Dock {
                     let _ = ReleaseCapture();
                 }
                 let pressed = self.pressed.take();
-                if let Some(i) = self.dragging.take() {
+                let into = self.merging();
+                self.merge = None;
+                let dragged = self.dragging.take();
+                if let (Some(i), Some(j)) = (dragged, into) {
+                    if self.merge_items(i, j) {
+                        crate::sounds::play(crate::sounds::Sound::Pin);
+                    }
+                    self.save_pins(settings);
+                } else if let Some(i) = dragged {
                     crate::sounds::play(crate::sounds::Sound::Drop);
                     let top = self.body_bottom() - self.body_h();
                     if y < top - REMOVE_ABOVE && !self.items.get(i).is_some_and(is_all_apps) {
@@ -3053,6 +3262,7 @@ impl Dock {
                         self.foreground = h;
                         if let Some(it) = self.items.iter_mut().find(|i| i.windows.contains(&h)) {
                             it.attention = false;
+                            crate::badges::clear(&it.app);
                             // A ativa vai para a frente da lista do app.
                             if let Some(p) = it.windows.iter().position(|x| *x == h) {
                                 let w = it.windows.remove(p);
@@ -3297,6 +3507,8 @@ impl Dock {
         const C_RECENT: usize = 400;
         const C_SEP_ADD: usize = 8;
         const C_SEP_DEL: usize = 9;
+        const C_SEEN: usize = 16;
+        const C_UNGROUP: usize = 17;
         const C_PLACE: usize = 15;
         const C_ALL_MON: usize = 46;
         const C_FOLLOW: usize = 47;
@@ -3343,6 +3555,10 @@ impl Dock {
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     }
                 }
+                if crate::badges::count(&it.app) > 0 {
+                    let _ = AppendMenuW(menu, MF_STRING, C_SEEN, &crate::text::tw("Marcar os avisos como vistos"));
+                    crate::menu::set_icon(menu, C_SEEN, '\u{E73E}');
+                }
                 let new_label = if it.windows.is_empty() { crate::text::trf("Abrir {}", &it.app.name) } else { "Nova janela".to_string() };
                 let _ = AppendMenuW(menu, MF_STRING, C_NEW, &crate::text::tw(&new_label));
                 crate::menu::set_icon(menu, C_NEW, '\u{E710}');
@@ -3374,6 +3590,10 @@ impl Dock {
                         }
                         let _ = AppendMenuW(menu, MF_POPUP, gm.0 as usize, &crate::text::tw("Adicionar a um grupo"));
                     }
+                }
+                if is_group(&it.app.launch) {
+                    let _ = AppendMenuW(menu, MF_STRING, C_UNGROUP, &crate::text::tw("Desfazer o grupo (os apps voltam para o dock)"));
+                    crate::menu::set_icon(menu, C_UNGROUP, '\u{F0E2}');
                 }
                 let _ = AppendMenuW(menu, MF_STRING, C_PIN, &crate::text::tw(if it.pinned { "Tirar do dock" } else { "Fixar no dock" }));
                 if it.pinned {
@@ -3502,6 +3722,17 @@ impl Dock {
                     }
                 }
             }
+            C_UNGROUP => {
+                if let Some(i) = it {
+                    self.ungroup(i);
+                    self.save_pins(settings);
+                }
+            }
+            C_SEEN => {
+                if let Some(i) = it {
+                    crate::badges::clear(&self.items[i].app);
+                }
+            }
             C_SEP_ADD => {
                 if let Some(i) = it {
                     let mut x = sep_item(self.ic());
@@ -3550,18 +3781,14 @@ impl Dock {
                 }
             }
             C_ADD_GROUP => {
-                let base = vitral_core::paths::data_dir().join("grupos");
-                let dir = (1..100).map(|n| base.join(crate::text::trf("Grupo {}", &n.to_string()))).find(|d| !d.exists());
-                if let Some(dir) = dir {
-                    if std::fs::create_dir_all(&dir).is_ok() {
-                        let launch = dir.to_string_lossy().to_string();
-                        let at = self.pinned_count();
-                        let mut x = Item::new(AppRef::from_launch(&launch), true, self.ic(), false);
-                        x.appear.target = 1.0;
-                        log::info!("dock: grupo de apps criado ({})", x.app.name);
-                        self.items.insert(at, x);
-                        self.save_pins(settings);
-                    }
+                if let Some(dir) = new_group_dir() {
+                    let launch = dir.to_string_lossy().to_string();
+                    let at = self.pinned_count();
+                    let mut x = Item::new(AppRef::from_launch(&launch), true, self.ic(), false);
+                    x.appear.target = 1.0;
+                    log::info!("dock: grupo de apps criado ({})", x.app.name);
+                    self.items.insert(at, x);
+                    self.save_pins(settings);
                 }
             }
             C_ADD_FOLDER => {
@@ -3780,6 +4007,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arrastar_em_cima_junta_e_passar_direto_troca() {
+        let c = [100.0, 160.0, 220.0];
+        assert_eq!(merge_over(158.0, 0, &c, 50.0, None), Some(1));
+        assert_eq!(merge_over(130.0, 0, &c, 50.0, None), None, "no meio do caminho ainda não");
+        assert_eq!(merge_over(180.0, 0, &c, 50.0, None), None);
+        assert_eq!(merge_over(180.0, 0, &c, 50.0, Some(1)), Some(1), "armado aguenta a mão tremer");
+        assert_eq!(merge_over(100.0, 0, &c, 50.0, None), None, "em cima do próprio lugar não conta");
+    }
+
+    #[test]
     fn balanco_comeca_e_termina_parado() {
         assert_eq!(shake_offset(0.0), 0.0);
         assert_eq!(shake_offset(SHAKE.as_secs_f32()), 0.0);
@@ -3869,6 +4106,14 @@ mod tests {
         let m = Mapper { edge: Edge::Left, th: 170.0, s: 1.0 };
         assert!(m.to_phys(0.0, 160.0).0 < m.to_phys(0.0, 100.0).0);
     }
+}
+
+/// Cria a pasta de um grupo novo ("Grupo 1", "Grupo 2"…).
+fn new_group_dir() -> Option<std::path::PathBuf> {
+    let base = vitral_core::paths::data_dir().join("grupos");
+    let dir = (1..100).map(|n| base.join(crate::text::trf("Grupo {}", &n.to_string()))).find(|d| !d.exists())?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// Pasta de grupo de apps (criada pelo dock em `%APPDATA%\\Vitral\\grupos`).

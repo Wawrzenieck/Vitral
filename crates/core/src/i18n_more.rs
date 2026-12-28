@@ -1653,4 +1653,10 @@ static MORE: &[(&str, &str, &str, &str, &str)] = &[
     ("Opções da barra…", "Options de la barre…", "Opzioni della barra…", "Параметры панели…", "バーのオプション…"),
     ("Também nas gravações. Enquanto estiver ligado, o vidro fica fixo.", "Dans les enregistrements aussi. Tant que c'est activé, le verre reste fixe.", "Anche nelle registrazioni. Finché è attivo, il vetro resta fisso.", "И на записях. Пока включено, стекло неподвижно.", "録画にも写ります。オンの間、ガラスは固定表示です。"),
     ("Volta aos ícones e à ordem de quando o Vitral foi instalado. Para mudar a ordem, arraste os ícones na própria barra.", "Revient aux icônes et à l'ordre d'origine de Vitral. Pour changer l'ordre, faites glisser les icônes sur la barre.", "Torna alle icone e all'ordine con cui è arrivato Vitral. Per cambiare l'ordine, trascina le icone sulla barra.", "Возвращает значки и порядок, с которыми Vitral был установлен. Чтобы изменить порядок, перетащите значки прямо на панели.", "Vitral をインストールしたときのアイコンと並びに戻します。順番を変えるには、バーの上でアイコンをドラッグしてください。"),
+    ("Número de avisos nos ícones", "Nombre de notifications sur les icônes", "Numero di notifiche sulle icone", "Число уведомлений на значках", "アイコンに通知の数を表示"),
+    ("Conta as notificações de cada app no dock até você abrir o app.", "Compte les notifications de chaque app sur le dock jusqu'à ce que vous l'ouvriez.", "Conta le notifiche di ogni app sul dock finché non apri l'app.", "Считает уведомления каждого приложения в доке, пока вы его не откроете.", "アプリを開くまで、ドックで各アプリの通知を数えます。"),
+    ("Marcar os avisos como vistos", "Marquer les notifications comme vues", "Segna le notifiche come viste", "Отметить уведомления как просмотренные", "通知を既読にする"),
+    ("Desfazer o grupo (os apps voltam para o dock)", "Dissocier le groupe (les apps reviennent dans le dock)", "Separa il gruppo (le app tornano nel dock)", "Разгруппировать (приложения вернутся в док)", "グループを解除（アプリはドックに戻ります）"),
+    ("Juntar num grupo", "Créer un groupe", "Crea un gruppo", "Объединить в группу", "グループにまとめる"),
+    ("Pôr em {}", "Ajouter à {}", "Aggiungi a {}", "Добавить в {}", "{} に入れる"),
 ];

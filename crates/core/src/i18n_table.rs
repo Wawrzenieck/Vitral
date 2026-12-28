@@ -1674,4 +1674,10 @@ static TABLE: &[(&str, &str, &str, &str)] = &[
     ("Opções da barra…", "Bar options…", "Opciones de la barra…", "顶栏选项…"),
     ("Também nas gravações. Enquanto estiver ligado, o vidro fica fixo.", "Recordings too. While this is on, the glass stays static.", "También en las grabaciones. Mientras esté activado, el vidrio queda fijo.", "录屏同样适用。开启期间，玻璃效果保持静态。"),
     ("Volta aos ícones e à ordem de quando o Vitral foi instalado. Para mudar a ordem, arraste os ícones na própria barra.", "Back to the icons and order Vitral came with. To reorder, drag the icons on the bar itself.", "Vuelve a los iconos y al orden con que vino Vitral. Para cambiar el orden, arrastra los iconos en la propia barra.", "恢复 Vitral 安装时的图标和顺序。要调整顺序，请直接在顶栏上拖动图标。"),
+    ("Número de avisos nos ícones", "Notification count on icons", "Número de avisos en los iconos", "图标上的通知数量"),
+    ("Conta as notificações de cada app no dock até você abrir o app.", "Counts each app's notifications on the dock until you open the app.", "Cuenta las notificaciones de cada app en el dock hasta que la abras.", "在程序坞上统计每个应用的通知，直到你打开该应用。"),
+    ("Marcar os avisos como vistos", "Mark notifications as seen", "Marcar los avisos como vistos", "将通知标记为已读"),
+    ("Desfazer o grupo (os apps voltam para o dock)", "Ungroup (the apps go back to the dock)", "Deshacer el grupo (las apps vuelven al dock)", "取消分组（应用回到程序坞）"),
+    ("Juntar num grupo", "Make a group", "Crear un grupo", "合并为一组"),
+    ("Pôr em {}", "Add to {}", "Añadir a {}", "放入 {}"),
 ];
