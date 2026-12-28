@@ -204,7 +204,7 @@ impl App {
         let old = std::mem::replace(&mut self.flow_fx, fx);
         log::info!("flow: efeitos {fx:?}");
         if old.game != fx.game {
-            let want = (self.hidden_fullscreen && self.settings.get_bool("modo_jogo", true)) || fx.game;
+            let want = ((self.hidden_fullscreen || self.game_front) && self.settings.get_bool("modo_jogo", true)) || fx.game;
             if want != self.game_mode {
                 self.set_game_mode(want);
             }

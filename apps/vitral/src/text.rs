@@ -127,6 +127,7 @@ pub fn trf(template: &str, value: &str) -> String {
 /// Glifos da fonte Segoe MDL2 Assets (vem com o Windows 10 e 11).
 pub mod glyph {
     pub const PLAY: &str = "\u{E768}";
+    pub const VIDEO: &str = "\u{E714}";
     pub const PAUSE: &str = "\u{E769}";
     pub const PREV: &str = "\u{E892}";
     pub const NEXT: &str = "\u{E893}";

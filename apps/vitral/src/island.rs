@@ -92,6 +92,8 @@ pub enum Popup {
     Pomodoro { ended: &'static str, next: &'static str, minutes: u32 },
     /// Lembrete na hora marcada (`items`: os textos, para Adiar).
     Reminder { text: String, items: Vec<String> },
+    /// Reunião com chamada de vídeo começando: botões "Entrar" e "Agora não".
+    Meeting { title: String, when: String, link: String },
     /// A tecla do microfone ligou ou desligou o mudo.
     Mic { muted: bool, name: String },
     /// Notificação de outro app (lida do balão do Windows) ou app usando o microfone (`mic`).
@@ -119,7 +121,7 @@ impl Popup {
 
     /// Tem botões: não some nem vira a ilha aberta só porque o mouse passou por cima.
     fn has_buttons(&self) -> bool {
-        matches!(self, Self::Reminder { .. } | Self::Offer { .. } | Self::Ask { .. })
+        matches!(self, Self::Reminder { .. } | Self::Meeting { .. } | Self::Offer { .. } | Self::Ask { .. })
     }
 
     pub fn duration(&self) -> Duration {
@@ -134,6 +136,7 @@ impl Popup {
             Popup::TimerDone { .. } => Duration::from_millis(8000),
             Popup::Pomodoro { .. } => Duration::from_millis(6000),
             Popup::Reminder { .. } => Duration::from_millis(20000),
+            Popup::Meeting { .. } => Duration::from_millis(40000),
             Popup::Mic { .. } => Duration::from_millis(1800),
             Popup::Lock { .. } => Duration::from_millis(1400),
             Popup::Notice { mic: true, .. } => Duration::from_millis(3500),
@@ -477,7 +480,7 @@ impl Island {
             agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
-            notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. } | Popup::Reminder { .. }, _))),
+            notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. } | Popup::Reminder { .. } | Popup::Meeting { .. }, _))),
             ask: match &self.popup {
                 Some((Popup::Ask { lines, .. }, _)) => Some(lines.len()),
                 _ => None,

@@ -55,6 +55,8 @@ struct Item {
     duration: Option<i64>,
     title: String,
     location: String,
+    /// Endereço da chamada de vídeo, se houver.
+    link: Option<String>,
     rule: Option<Rule>,
     exdates: Vec<Stamp>,
     recurrence_id: Option<Stamp>,
@@ -69,6 +71,8 @@ pub struct Occurrence {
     pub all_day: bool,
     pub title: String,
     pub location: String,
+    /// Endereço da chamada de vídeo, se houver.
+    pub link: Option<String>,
 }
 
 #[derive(Default, Clone)]
@@ -119,7 +123,14 @@ impl Calendar {
                     match name.as_str() {
                         "UID" => it.uid = value.to_string(),
                         "SUMMARY" => it.title = unescape(value),
-                        "LOCATION" => it.location = unescape(value),
+                        "LOCATION" => {
+                            it.location = unescape(value);
+                            it.link = crate::meet::find(&it.location).or(it.link.take());
+                        }
+                        // A descrição não fica guardada (pode ser enorme): só o endereço.
+                        "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" | "CONFERENCE" | "URL" | "DESCRIPTION" | "X-ALT-DESC" if it.link.is_none() => {
+                            it.link = crate::meet::find(&unescape(value));
+                        }
                         "DTSTART" => it.start = parse_stamp(value, is_date),
                         "DTEND" => it.end = parse_stamp(value, is_date),
                         "DURATION" => it.duration = parse_duration(value),
@@ -190,7 +201,7 @@ impl Calendar {
                 let e = s + dur;
                 let hits = if dur == 0 { s >= from && s < to } else { s < to && e > from };
                 if hits {
-                    out.push(Occurrence { start: s, end: e, all_day, title: it.title.clone(), location: it.location.clone() });
+                    out.push(Occurrence { start: s, end: e, all_day, title: it.title.clone(), location: it.location.clone(), link: it.link.clone() });
                 }
             };
             if it.cancelled {
@@ -430,6 +441,14 @@ fn parse_rule(v: &str) -> Option<Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_link_survives_folded_lines() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Time\r\nDTSTART:20261228T150000\r\nDTEND:20261228T160000\r\nDESCRIPTION:Pauta\\nEntrar: https://meet.goo\r\n gle.com/abc-defg-hij\\nAté\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let day = to_min(2026, 12, 28, 0, 0);
+        let v = Calendar::parse(ics).between(day, day + 1440, &|m| m);
+        assert_eq!(v[0].link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+    }
 
     const OFF: i64 = -180; // São Paulo (UTC-3)
 

@@ -114,6 +114,11 @@ impl Edge {
 }
 
 /// O mouse está encostado (no último pixel) na borda `edge` do monitor?
+/// Tempo de clique duplo escolhido no Windows.
+fn double_click() -> Duration {
+    Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64)
+}
+
 fn on_edge(monitor: RECT, cursor: POINT, edge: Edge) -> bool {
     let along_x = cursor.x >= monitor.left && cursor.x < monitor.right;
     let along_y = cursor.y >= monitor.top && cursor.y < monitor.bottom;
@@ -446,6 +451,8 @@ pub struct Dock {
     /// Minimizar e restaurar voando para o ícone do dock (animação do próprio Windows).
     pub minimize_to_icon: bool,
     fullscreen: bool,
+    /// Janela que um clique trouxe para a frente, e quando.
+    brought: Option<(isize, Instant)>,
     overlap: bool,
     appbar: bool,
     pub dirty: bool,
@@ -764,6 +771,7 @@ impl Dock {
                 mini: false,
                 mini_always: settings.get_bool("dock_mini_sempre", false),
                 game: false,
+                brought: None,
                 visiting: false,
                 edge_reveal: false,
                 edge_since: None,
@@ -994,7 +1002,9 @@ impl Dock {
             }
             self.win_rect = RECT::default();
         }
-        self.update_appbar();
+        if !self.fullscreen {
+            self.update_appbar();
+        }
     }
 
     /// Tamanho atual dos ícones (pequenininho no mini dock).
@@ -1072,11 +1082,12 @@ impl Dock {
 
     /// Só aparecem as bordas dos monitores onde o dock não está.
     fn show_edges(&self) {
+        let busy = sys::covered_monitor(self.hwnd);
         for (h, mon) in &self.edges {
             unsafe {
                 if *mon == self.hmon {
                     let _ = ShowWindow(*h, SW_HIDE);
-                } else {
+                } else if busy != Some(*mon) {
                     let _ = SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 }
             }
@@ -1188,6 +1199,10 @@ impl Dock {
     /// Mostra o dock pela borda, levando-o para aquele monitor se preciso.
     fn reveal(&mut self, mon: HMONITOR, p: POINT) {
         if mon != self.hmon && (self.slot > 0 || has_extra(mon)) {
+            return;
+        }
+        // Um jogo ocupa aquele monitor: aparecer ali tiraria a tela dele.
+        if crate::games::covers(self.hwnd) == Some(mon) {
             return;
         }
         if mon != self.hmon {
@@ -1620,7 +1635,7 @@ impl Dock {
 
     /// Minimiza com o efeito gênio (ou do jeito comum, se não der).
     pub fn minimize(&self, h: HWND) {
-        let flew = self.minimize_to_icon && self.fly_to(h).is_some_and(|(r, e)| crate::genie::minimize(crate::app::main_hwnd(), h, r, e, self.prints));
+        let flew = self.minimize_to_icon && !crate::games::is_game(h) && self.fly_to(h).is_some_and(|(r, e)| crate::genie::minimize(crate::app::main_hwnd(), h, r, e, self.prints));
         if !flew {
             apps::minimize(h);
         }
@@ -1628,7 +1643,8 @@ impl Dock {
 
     /// Traz a janela: minimizada, sai do ícone com o efeito gênio.
     pub fn bring(&self, h: HWND) {
-        let flew = self.minimize_to_icon && self.fly_to(h).is_some_and(|(r, e)| crate::genie::restore(crate::app::main_hwnd(), h, r, e, self.prints));
+        // Num jogo, a animação ficaria por cima dele na hora em que ele pega a tela.
+        let flew = self.minimize_to_icon && !crate::games::is_game(h) && self.fly_to(h).is_some_and(|(r, e)| crate::genie::restore(crate::app::main_hwnd(), h, r, e, self.prints));
         if !flew {
             apps::activate(h);
         }
@@ -2777,6 +2793,11 @@ impl Dock {
         if fs == self.fullscreen && game == self.game {
             return;
         }
+        if game {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
         self.fullscreen = fs;
         self.game = game;
         let mini = fs && !game;
@@ -2804,7 +2825,10 @@ impl Dock {
         unsafe {
             let _ = ShowWindow(self.hwnd, if game { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
-        self.update_appbar();
+        // O espaço reservado não muda em tela cheia: não faz o Windows recalcular a tela do jogo.
+        if !fs {
+            self.update_appbar();
+        }
         self.dirty = true;
     }
 
@@ -2850,6 +2874,14 @@ impl Dock {
             self.overlap = ov;
             self.dirty = true;
         }
+    }
+
+    pub fn is_mini(&self) -> bool {
+        self.mini
+    }
+
+    pub fn monitor(&self) -> HMONITOR {
+        self.hmon
     }
 
     pub fn raise(&self) {
@@ -2934,7 +2966,10 @@ impl Dock {
             return;
         }
         if it.windows.is_empty() {
-            self.launch(i);
+            // Clique duplo por hábito: abre uma vez só.
+            if !it.launched.is_some_and(|(t, _)| t.elapsed() < double_click()) {
+                self.launch(i);
+            }
             return;
         }
         // Uma janela que acabou de minimizar ainda pode constar como "a da frente": aí o clique
@@ -2950,10 +2985,15 @@ impl Dock {
         match wins.iter().position(|h| *h == fg) {
             // Na frente, mas fora da tela: minimizar não ajudaria ninguém.
             Some(_) if apps::is_offscreen(fg) => apps::activate(fg),
+            // Segundo clique de um clique duplo: a janela acabou de vir, não é para ir embora.
+            Some(_) if wins.len() == 1 && self.brought.is_some_and(|(b, t)| b == fg.0 as isize && t.elapsed() < double_click()) => {}
             Some(_) if wins.len() == 1 => self.minimize(fg),
             // Várias janelas e uma já está na frente: vai para a mais antiga (dá a volta em todas).
             Some(_) => apps::activate(*wins.last().unwrap()),
-            None => self.bring(wins[0]),
+            None => {
+                self.bring(wins[0]);
+                self.brought = Some((wins[0].0 as isize, Instant::now()));
+            }
         }
         if let Some(it) = self.items.get_mut(i) {
             it.attention = false;

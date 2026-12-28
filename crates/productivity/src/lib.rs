@@ -9,6 +9,7 @@ pub mod clips;
 pub mod files;
 pub mod ics;
 pub mod json;
+pub mod meet;
 pub mod pomodoro;
 pub mod projects;
 pub mod search;

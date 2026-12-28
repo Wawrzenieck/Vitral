@@ -1,11 +1,12 @@
-//! Clique duplo num espaço vazio da área de trabalho: esconde ou mostra os ícones.
-//! Desligado por padrão. Liga um gancho de mouse numa thread só dele (o Windows chama o gancho
+//! Dois gestos do mouse, os dois desligados por padrão: clique duplo num espaço vazio da área de
+//! trabalho (esconde ou mostra os ícones) e clique num canto da tela (mostra a área de trabalho).
+//! Liga um gancho de mouse numa thread só dele (o Windows chama o gancho
 //! em cada movimento do mouse; aqui ele só compara um número e devolve na hora). Só os cliques
 //! em cima da lista de ícones do Explorer são avisados ao app, que confere se não foi num ícone.
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -17,7 +18,63 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static LAST: std::sync::Mutex<(u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0));
 
-pub fn start(target: HWND) {
+/// Para o app: clique no canto escolhido (`lparam` = x | y << 32).
+pub const WM_APP_CORNER: u32 = WM_APP + 81;
+
+/// Cantos que dá para escolher: (valor guardado, nome).
+pub const CORNERS: [(&str, &str); 5] = [
+    ("", "Nenhum canto"),
+    ("baixo-direita", "Embaixo, à direita"),
+    ("baixo-esquerda", "Embaixo, à esquerda"),
+    ("cima-direita", "Em cima, à direita"),
+    ("cima-esquerda", "Em cima, à esquerda"),
+];
+
+/// O clique duplo está ligado?
+static DOUBLE: AtomicBool = AtomicBool::new(false);
+/// Posição em `CORNERS` (0 = desligado).
+static CORNER: AtomicU32 = AtomicU32::new(0);
+/// O clique foi no canto: o soltar do botão também não vai para a janela de baixo.
+static EAT_UP: AtomicBool = AtomicBool::new(false);
+
+pub fn corner_index(value: Option<&str>) -> usize {
+    CORNERS.iter().position(|(k, _)| Some(*k) == value).unwrap_or(0)
+}
+
+/// Liga, muda ou desliga os gestos (a thread só existe com algum ligado).
+pub fn apply(target: HWND, double: bool, corner: usize) {
+    DOUBLE.store(double, Ordering::Relaxed);
+    CORNER.store(corner as u32, Ordering::Relaxed);
+    if double || corner > 0 { start(target) } else { stop() }
+}
+
+/// O ponto está nos últimos pixels do canto `which` (posição em `CORNERS`) do monitor?
+fn in_corner(which: u32, m: RECT, p: POINT) -> bool {
+    const REACH: i32 = 4;
+    let (right, bottom) = match which {
+        1 => (true, true),
+        2 => (false, true),
+        3 => (true, false),
+        4 => (false, false),
+        _ => return false,
+    };
+    let x = if right { m.right - 1 - p.x } else { p.x - m.left };
+    let y = if bottom { m.bottom - 1 - p.y } else { p.y - m.top };
+    x < REACH && y < REACH
+}
+
+/// Clique no canto escolhido de um monitor sem programa em tela cheia (jogos usam o canto).
+fn corner_click(p: POINT) -> bool {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let which = CORNER.load(Ordering::Relaxed);
+    if which == 0 {
+        return false;
+    }
+    let mon = unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) };
+    in_corner(which, crate::sys::monitor_info(mon).rcMonitor, p) && crate::sys::covered_monitor(HWND::default()) != Some(mon)
+}
+
+fn start(target: HWND) {
     if THREAD.load(Ordering::Relaxed) != 0 {
         return;
     }
@@ -40,7 +97,7 @@ pub fn start(target: HWND) {
     });
 }
 
-pub fn stop() {
+fn stop() {
     let t = THREAD.load(Ordering::Relaxed);
     if t != 0 {
         unsafe {
@@ -67,7 +124,17 @@ fn on_desktop(pt: POINT) -> bool {
 
 unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if code >= 0 && wp.0 as u32 == WM_LBUTTONDOWN {
+        if code >= 0 && wp.0 as u32 == WM_LBUTTONUP && EAT_UP.swap(false, Ordering::Relaxed) {
+            return LRESULT(1);
+        }
+        if code >= 0 && wp.0 as u32 == WM_LBUTTONDOWN && corner_click((*(lp.0 as *const MSLLHOOKSTRUCT)).pt) {
+            let p = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
+            let packed = (p.x as u32 as u64 | ((p.y as u32 as u64) << 32)) as isize;
+            EAT_UP.store(true, Ordering::Relaxed);
+            let _ = PostMessageW(Some(HWND(TARGET.load(Ordering::Relaxed) as *mut _)), WM_APP_CORNER, WPARAM(0), LPARAM(packed));
+            return LRESULT(1);
+        }
+        if code >= 0 && wp.0 as u32 == WM_LBUTTONDOWN && DOUBLE.load(Ordering::Relaxed) {
             let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
             let (t, x, y) = (m.time, m.pt.x, m.pt.y);
             let mut last = LAST.lock().unwrap();
@@ -84,5 +151,21 @@ unsafe extern "system" fn proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_of_each_monitor() {
+        let m = RECT { left: 2560, top: -141, right: 4480, bottom: 939 };
+        let p = |x, y| POINT { x, y };
+        assert!(in_corner(1, m, p(4479, 938)) && in_corner(1, m, p(4476, 935)));
+        assert!(!in_corner(1, m, p(4475, 938)) && !in_corner(1, m, p(2560, 938)));
+        assert!(in_corner(2, m, p(2560, 938)) && in_corner(3, m, p(4479, -141)) && in_corner(4, m, p(2563, -138)));
+        assert!(!in_corner(0, m, p(4479, 938)));
+        assert_eq!((corner_index(None), corner_index(Some("cima-direita")), corner_index(Some("?"))), (0, 3, 0));
     }
 }

@@ -81,16 +81,31 @@ pub fn is_game_fullscreen() -> bool {
     notification_state() == QUNS_RUNNING_D3D_FULL_SCREEN.0
 }
 
+/// Monitor coberto por um programa em tela cheia que está na frente agora. Nesse monitor
+/// nenhuma janela nossa pode aparecer, subir ou se mexer: um jogo perderia a tela.
+pub fn covered_monitor(ours: HWND) -> Option<HMONITOR> {
+    let mon = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST) };
+    foreground_fullscreen_on(mon, ours).map(|_| mon)
+}
+
 /// Último estado de "não perturbe" do Windows (jogo/apresentação), lido numa thread à parte.
 ///
 /// `SHQueryUserNotificationState` conversa com o Explorer e pode ficar presa por vários
 /// segundos (principalmente com a barra do Windows escondida e a nossa bandeja no lugar),
 /// então a interface nunca chama ela direto: pede uma leitura nova e usa a última que chegou.
 fn notification_state() -> i32 {
-    use std::sync::atomic::{AtomicI32, Ordering};
+    notification_sample().0
+}
+
+/// A última leitura chegou depois de `when`? (uma de antes não sabe do jogo que acabou de abrir)
+pub fn notification_after(when: std::time::Instant) -> bool {
+    notification_sample().1.is_some_and(|t| t > when)
+}
+
+fn notification_sample() -> (i32, Option<std::time::Instant>) {
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Mutex, OnceLock};
-    static STATE: AtomicI32 = AtomicI32::new(0);
+    static STATE: Mutex<(i32, Option<std::time::Instant>)> = Mutex::new((0, None));
     static ASK: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
     let tx = ASK.get_or_init(|| {
         let (tx, rx) = channel::<()>();
@@ -98,8 +113,15 @@ fn notification_state() -> i32 {
             while rx.recv().is_ok() {
                 // Junta pedidos acumulados numa leitura só.
                 while rx.try_recv().is_ok() {}
-                let v = unsafe { SHQueryUserNotificationState() }.map(|s| s.0).unwrap_or(0);
-                STATE.store(v, Ordering::Relaxed);
+                let asked = std::time::Instant::now();
+                let mut v = unsafe { SHQueryUserNotificationState() }.map(|s| s.0).unwrap_or(0);
+                if v == 0 {
+                    // Outro programa no lugar da barra de tarefas respondeu por ela: pergunta ao Explorer.
+                    v = crate::tray::explorer_notification_state().unwrap_or(0);
+                }
+                if let Ok(mut s) = STATE.lock() {
+                    *s = (v, Some(asked));
+                }
             }
         });
         Mutex::new(tx)
@@ -107,16 +129,15 @@ fn notification_state() -> i32 {
     if let Ok(t) = tx.lock() {
         let _ = t.send(());
     }
-    STATE.load(Ordering::Relaxed)
+    STATE.lock().map(|s| *s).unwrap_or((0, None))
 }
 
 /// Há um jogo, vídeo ou apresentação em tela cheia no monitor `hmon`?
 /// Janelas apenas maximizadas (com barra de título) não contam.
 pub fn is_fullscreen_on(hmon: HMONITOR, ours: HWND) -> bool {
-    let state = notification_state();
-    state == QUNS_RUNNING_D3D_FULL_SCREEN.0
-        || state == QUNS_PRESENTATION_MODE.0
-        || foreground_fullscreen_on(hmon, ours).is_some()
+    // O estado de "jogo" do Windows não entra: vale para o PC inteiro (o jogo pode estar em outro
+    // monitor) e chega atrasado. Um jogo em tela cheia sempre cobre o monitor dele.
+    notification_state() == QUNS_PRESENTATION_MODE.0 || foreground_fullscreen_on(hmon, ours).is_some()
 }
 
 /// O que fez o Vitral achar que há tela cheia (para o registro; sem o título da janela).
@@ -217,6 +238,28 @@ pub fn choose_icon(owner: HWND) -> Option<String> {
         let filters = [COMDLG_FILTERSPEC { pszName: w!("Ícones e imagens"), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.exe;*.dll;*.lnk") }];
         d.SetFileTypes(&filters).ok()?;
         let _ = d.SetTitle(&crate::text::tw("Escolha o novo ícone"));
+        let options = d.GetOptions().ok()?;
+        let _ = d.SetOptions(options | FOS_FILEMUSTEXIST);
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+}
+
+/// Janela "Abrir" para escolher um programa.
+pub fn choose_program(owner: HWND, title: &str) -> Option<String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows_core::w;
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let name = crate::text::tw("Programas");
+        let filters = [COMDLG_FILTERSPEC { pszName: windows_core::PCWSTR(name.as_ptr()), pszSpec: w!("*.exe") }];
+        d.SetFileTypes(&filters).ok()?;
+        let _ = d.SetTitle(&crate::text::tw(title));
         let options = d.GetOptions().ok()?;
         let _ = d.SetOptions(options | FOS_FILEMUSTEXIST);
         d.Show(Some(owner)).ok()?;
@@ -446,14 +489,11 @@ mod keyboard_tests {
     }
 }
 
-/// Mostra a área de trabalho só deste monitor (as janelas dos outros ficam como estão);
-/// clicar de novo traz de volta as janelas que estavam nele.
-pub fn toggle_desktop(hmon: HMONITOR) {
-    // Feito pela própria Vitral: o "mostrar a área de trabalho" do Windows passa pela barra de
-    // tarefas e não funciona com ela escondida. 1º clique minimiza as janelas; 2º traz de volta.
-    use std::sync::Mutex;
-    // Janelas minimizadas por monitor: (monitor, janelas).
-    static HIDDEN: Mutex<Vec<(isize, Vec<isize>)>> = Mutex::new(Vec::new());
+/// Janelas minimizadas pelo "mostrar a área de trabalho", por monitor: (monitor, janelas).
+static HIDDEN: std::sync::Mutex<Vec<(isize, Vec<isize>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Janelas de programas à mostra neste monitor, da de cima para a de baixo.
+fn windows_on(hmon: HMONITOR) -> Vec<HWND> {
     struct S {
         own: u32,
         out: Vec<HWND>,
@@ -469,45 +509,64 @@ pub fn toggle_desktop(hmon: HMONITOR) {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize));
     }
-    // Da de cima para a de baixo; só as que estão à mostra neste monitor.
-    let shown: Vec<HWND> = s.out.into_iter().filter(|h| unsafe { !IsIconic(*h).as_bool() && MonitorFromWindow(*h, MONITOR_DEFAULTTONEAREST) == hmon }).collect();
-    let mut all = HIDDEN.lock().unwrap();
-    let key = hmon.0 as isize;
-    let k = match all.iter().position(|(m, _)| *m == key) {
-        Some(k) => k,
-        None => {
-            all.push((key, Vec::new()));
-            all.len() - 1
-        }
-    };
-    let hidden = &mut all[k].1;
-    if shown.is_empty() && !hidden.is_empty() {
-        // Área de trabalho à mostra: devolve as janelas, a de baixo primeiro (a de cima fica na frente).
-        let list = std::mem::take(hidden);
-        let mut top = None;
-        for h in list.iter().rev().map(|h| HWND(*h as *mut _)) {
-            if unsafe { IsWindow(Some(h)).as_bool() && IsIconic(h).as_bool() } {
-                unsafe {
-                    let _ = ShowWindowAsync(h, SW_RESTORE);
-                }
-                top = Some(h);
-            }
-        }
-        if let Some(h) = top {
-            unsafe {
-                let _ = SetForegroundWindow(h);
-            }
-        }
-        log::info!("área de trabalho: {} janela(s) de volta", list.len());
-        return;
+    s.out.into_iter().filter(|h| unsafe { !IsIconic(*h).as_bool() && MonitorFromWindow(*h, MONITOR_DEFAULTTONEAREST) == hmon }).collect()
+}
+
+/// Mostra a área de trabalho só deste monitor (as janelas dos outros ficam como estão);
+/// clicar de novo traz de volta as janelas que estavam nele.
+pub fn toggle_desktop(hmon: HMONITOR) {
+    // Feito pela própria Vitral: o "mostrar a área de trabalho" do Windows passa pela barra de
+    // tarefas e não funciona com ela escondida. 1º clique minimiza as janelas; 2º traz de volta.
+    if !clear_desktop(hmon) {
+        restore_desktop(hmon);
     }
-    *hidden = shown.iter().map(|h| h.0 as isize).collect();
+}
+
+/// Minimiza as janelas à mostra neste monitor. Falso se já não havia nenhuma.
+pub fn clear_desktop(hmon: HMONITOR) -> bool {
+    let shown = windows_on(hmon);
+    if shown.is_empty() {
+        return false;
+    }
+    let key = hmon.0 as isize;
+    let mut all = HIDDEN.lock().unwrap();
+    all.retain(|(m, _)| *m != key);
+    all.push((key, shown.iter().map(|h| h.0 as isize).collect()));
+    drop(all);
     for h in &shown {
         unsafe {
             let _ = ShowWindowAsync(*h, SW_MINIMIZE);
         }
     }
     log::info!("área de trabalho: {} janela(s) minimizada(s)", shown.len());
+    true
+}
+
+/// Devolve as janelas que `clear_desktop` minimizou, a de baixo primeiro (a de cima fica na frente).
+pub fn restore_desktop(hmon: HMONITOR) {
+    let key = hmon.0 as isize;
+    let list = {
+        let mut all = HIDDEN.lock().unwrap();
+        match all.iter().position(|(m, _)| *m == key) {
+            Some(i) => all.swap_remove(i).1,
+            None => return,
+        }
+    };
+    let mut top = None;
+    for h in list.iter().rev().map(|h| HWND(*h as *mut _)) {
+        if unsafe { IsWindow(Some(h)).as_bool() && IsIconic(h).as_bool() } {
+            unsafe {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
+            top = Some(h);
+        }
+    }
+    if let Some(h) = top {
+        unsafe {
+            let _ = SetForegroundWindow(h);
+        }
+    }
+    log::info!("área de trabalho: {} janela(s) de volta", list.len());
 }
 
 /// Janela "Abrir" para escolher programas (um ou vários) e pô-los nos apps do Vitral.

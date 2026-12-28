@@ -19,6 +19,7 @@ use windows_core::{BOOL, HSTRING, Interface, PCWSTR, w};
 use windows_numerics::Matrix3x2;
 
 use crate::Scene;
+use crate::cards::{Card, Content, Want};
 
 const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper_vs.cso"));
 
@@ -37,7 +38,7 @@ const CLASS: PCWSTR = w!("VitralPapelDeParede");
 /// Bytes das imagens de tela do papel de parede (para o monitor de consumo).
 pub static BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn chain_bytes(w: u32, h: u32) -> usize {
+pub fn chain_bytes(w: u32, h: u32) -> usize {
     w.max(1) as usize * h.max(1) as usize * 4 * 2
 }
 
@@ -58,8 +59,10 @@ pub struct Gfx {
     ctx: ID3D11DeviceContext,
     factory: IDXGIFactory2,
     pub d2d: ID2D1DeviceContext,
-    dwrite: IDWriteFactory,
-    dcomp: IDCompositionDevice,
+    pub dwrite: IDWriteFactory,
+    pub dcomp: IDCompositionDevice,
+    /// A fonte variável do Windows 11 está instalada?
+    pub variable: bool,
     vs: ID3D11VertexShader,
     ps: std::cell::RefCell<Option<(Scene, ID3D11PixelShader)>>,
     cb: ID3D11Buffer,
@@ -87,6 +90,12 @@ impl Gfx {
             let d2d = d2f.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let variable = {
+                let (mut fonts, mut i, mut found) = (None, 0, BOOL(0));
+                dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
+                    && fonts.is_some_and(|f| f.FindFamilyName(w!("Segoe UI Variable Display"), &mut i, &mut found).is_ok())
+                    && found.as_bool()
+            };
             let (mut vs, mut cb) = (None, None);
             device.CreateVertexShader(VS, None, Some(&mut vs))?;
             let desc = D3D11_BUFFER_DESC {
@@ -96,7 +105,7 @@ impl Gfx {
                 ..Default::default()
             };
             device.CreateBuffer(&desc, None, Some(&mut cb))?;
-            Ok(Self { device, ctx, factory, d2d, dwrite, dcomp, vs: vs.unwrap(), ps: Default::default(), cb: cb.unwrap() })
+            Ok(Self { device, ctx, factory, d2d, dwrite, dcomp, variable, vs: vs.unwrap(), ps: Default::default(), cb: cb.unwrap() })
         }
     }
 
@@ -115,7 +124,7 @@ impl Gfx {
     }
 
     /// Cadeia de troca para composição: o tamanho do buffer não precisa ser o da tela.
-    fn chain(&self, w: u32, h: u32, alpha: bool) -> windows_core::Result<(IDXGISwapChain1, ID2D1Bitmap1)> {
+    pub fn chain(&self, w: u32, h: u32, alpha: bool) -> windows_core::Result<(IDXGISwapChain1, ID2D1Bitmap1)> {
         unsafe {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: w.max(1),
@@ -224,6 +233,17 @@ fn paint_scene(gfx: &Gfx, scene: Scene, rtv: &ID3D11RenderTargetView, size: (u32
     }
 }
 
+/// Nome curto do monitor ("DISPLAY2"), para lembrar onde cada widget ficou.
+pub fn monitor_name(h: HMONITOR) -> String {
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe { GetMonitorInfoW(h, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+        return String::new();
+    }
+    let end = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
+    String::from_utf16_lossy(&mi.szDevice[..end]).trim_start_matches(r"\\.\").to_string()
+}
+
 /// Camada transparente dos widgets: só o tamanho do canto onde eles ficam, em resolução cheia.
 struct Layer {
     swap: IDXGISwapChain1,
@@ -238,8 +258,15 @@ pub struct Screen {
     pub hwnd: HWND,
     pub rect: RECT,
     pub primary: bool,
+    pub name: String,
     /// Pixels por DIP da tela (para os widgets).
-    dpi: f32,
+    pub dpi: f32,
+    /// Os widgets soltos deste monitor.
+    cards: Vec<Card>,
+    /// O papel de parede mudou depois do último desenho dos cartões (o vidro mostra o fundo).
+    pub cards_fresh: bool,
+    /// O fundo na composição: os cartões entram logo acima dele.
+    bg: IDCompositionVisual,
     swap: IDXGISwapChain1,
     rtv: ID3D11RenderTargetView,
     target: ID2D1Bitmap1,
@@ -262,21 +289,25 @@ impl Screen {
     pub fn new(gfx: &Gfx, parent: HWND, rect: RECT, primary: bool, hmon: HMONITOR, buffer: (u32, u32), widgets: Option<f32>) -> windows_core::Result<Self> {
         register();
         let mut pt = [POINT { x: rect.left, y: rect.top }];
-        unsafe {
-            MapWindowPoints(None, Some(parent), &mut pt);
+        let front = crate::FRONT.load(std::sync::atomic::Ordering::Relaxed);
+        if !front {
+            unsafe {
+                MapWindowPoints(None, Some(parent), &mut pt);
+            }
         }
+        let (ex, style) = if front { (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_VISIBLE | WS_DISABLED) } else { (WS_EX_NOACTIVATE, WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS) };
         let (sw, sh) = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                ex,
                 CLASS,
                 w!("Vitral papel de parede"),
-                WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS,
+                style,
                 pt[0].x,
                 pt[0].y,
                 sw as i32,
                 sh as i32,
-                Some(parent),
+                (!front).then_some(parent),
                 None,
                 Some(GetModuleHandleW(None)?.into()),
                 None,
@@ -319,9 +350,9 @@ impl Screen {
             };
             comp.SetRoot(&root)?;
             gfx.dcomp.Commit()?;
-            windows_core::Result::Ok((swap, rtv.unwrap(), target, (comp, root), layer))
+            windows_core::Result::Ok((swap, rtv.unwrap(), target, (comp, root), layer, bg))
         })();
-        let (swap, rtv, target, comp, layer) = match made {
+        let (swap, rtv, target, comp, layer, bg) = match made {
             Ok(x) => x,
             Err(e) => {
                 unsafe {
@@ -333,7 +364,7 @@ impl Screen {
         let layer_bytes = layer.as_ref().map_or(0, |l| unsafe { l.swap.GetDesc1() }.map_or(0, |d| chain_bytes(d.Width, d.Height)));
         let bytes = chain_bytes(w, h) + layer_bytes;
         BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-        Ok(Self { hwnd, rect, primary, dpi, swap, rtv, target, _comp: comp, layer, w, h, dirty: true, widgets_dirty: true, image: None, photo: None, bytes })
+        Ok(Self { hwnd, rect, primary, name: monitor_name(hmon), dpi, cards: Vec::new(), cards_fresh: true, bg, swap, rtv, target, _comp: comp, layer, w, h, dirty: true, widgets_dirty: true, image: None, photo: None, bytes })
     }
 
     pub fn alive(&self) -> bool {
@@ -382,6 +413,64 @@ impl Screen {
 
     pub fn forget_image(&mut self) {
         self.image = None;
+    }
+
+    /// Deixa os widgets soltos como pedido: cria, move, redesenha ou tira só o que mudou.
+    pub fn sync_cards(&mut self, gfx: &Gfx, wanted: Vec<Want>) {
+        let fresh = std::mem::take(&mut self.cards_fresh);
+        let root = self._comp.1.clone();
+        let mut changed = false;
+        // A imagem fica no meio da tela: o que sobra dela para os lados desloca o vidro.
+        let image = self.image.clone();
+        let behind = image.as_ref().map(|b| {
+            let s = unsafe { b.GetSize() };
+            (b, ((s.width - self.w as f32) / 2.0, (s.height - self.h as f32) / 2.0))
+        });
+        self.cards.retain(|c| {
+            let keep = wanted.iter().any(|w| w.item == c.want.item && c.same_size(&w.rect));
+            if !keep {
+                changed = true;
+                unsafe {
+                    let _ = root.RemoveVisual(&c.visual);
+                }
+            }
+            keep
+        });
+        for w in wanted {
+            // O vidro depende do lugar; os outros estilos só deslizam.
+            let glass = matches!(w.style, crate::Style::Glass | crate::Style::Hands) && behind.is_some() && !matches!(w.content, Content::Photo(_));
+            match self.cards.iter_mut().find(|c| c.want.item == w.item) {
+                Some(c) if c.want == w && !(fresh && glass) => {}
+                Some(c) => {
+                    let moved = c.want.rect != w.rect;
+                    let same = Want { rect: w.rect, ..c.want.clone() } == w;
+                    c.want = w;
+                    if !same || glass {
+                        c.draw(gfx, behind);
+                    }
+                    if moved {
+                        c.place();
+                        changed = true;
+                    }
+                }
+                None => match Card::new(gfx, w) {
+                    Ok(mut c) => {
+                        c.draw(gfx, behind);
+                        unsafe {
+                            let _ = root.AddVisual(&c.visual, true, &self.bg);
+                        }
+                        self.cards.push(c);
+                        changed = true;
+                    }
+                    Err(e) => log::warn!("widgets: cartão não criado ({e})"),
+                },
+            }
+        }
+        if changed {
+            unsafe {
+                let _ = gfx.dcomp.Commit();
+            }
+        }
     }
 
     /// Widgets por cima (relógio, data, linhas do cartão e foto), no canto direito do principal.
@@ -520,7 +609,7 @@ pub struct Lines {
 }
 
 /// `part`: (x, y, largura total, altura total, largura do monitor, altura do monitor) no panorâmico.
-fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32, part: Option<(i32, i32, i32, i32, i32, i32)>) -> windows_core::Result<ID2D1Bitmap1> {
+pub fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32, part: Option<(i32, i32, i32, i32, i32, i32)>) -> windows_core::Result<ID2D1Bitmap1> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
@@ -560,6 +649,34 @@ fn load_image(gfx: &Gfx, path: &std::path::Path, w: u32, h: u32, part: Option<(i
     }
 }
 
+/// Grava uma textura em BMP (só nos testes que desenham para olhar).
+#[cfg(test)]
+pub fn save_bmp(gfx: &Gfx, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC, path: &std::path::Path) {
+    let (w, h) = (desc.Width, desc.Height);
+    unsafe {
+        let read = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..*desc };
+        let mut copy = None;
+        gfx.device.CreateTexture2D(&read, None, Some(&mut copy)).unwrap();
+        let copy = copy.unwrap();
+        gfx.ctx.CopyResource(&copy, tex);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        gfx.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54 + w * h * 4).to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+        out.extend_from_slice(&[1, 0, 32, 0]);
+        out.extend_from_slice(&[0; 24]);
+        for y in 0..h {
+            out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), w as usize * 4));
+        }
+        gfx.ctx.Unmap(&copy, 0);
+        std::fs::write(path, out).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,27 +709,8 @@ mod tests {
                     gfx.device.CreateRenderTargetView(&tex, None, Some(&mut rtv)).unwrap();
                     let started = std::time::Instant::now();
                     paint_scene(&gfx, scene, &rtv.unwrap(), (w, h), [0.0, 0.0], [1.92, 1.08], time);
-                    let read = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc };
-                    let mut copy = None;
-                    gfx.device.CreateTexture2D(&read, None, Some(&mut copy)).unwrap();
-                    let copy = copy.unwrap();
-                    gfx.ctx.CopyResource(&copy, &tex);
-                    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                    gfx.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
                     println!("{scene:?}: {:.1} ms", started.elapsed().as_secs_f32() * 1000.0);
-                    let mut out = Vec::new();
-                    out.extend_from_slice(b"BM");
-                    out.extend_from_slice(&(54 + w * h * 4).to_le_bytes());
-                    out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
-                    out.extend_from_slice(&w.to_le_bytes());
-                    out.extend_from_slice(&(-(h as i32)).to_le_bytes());
-                    out.extend_from_slice(&[1, 0, 32, 0]);
-                    out.extend_from_slice(&[0; 24]);
-                    for y in 0..h {
-                        out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), w as usize * 4));
-                    }
-                    gfx.ctx.Unmap(&copy, 0);
-                    std::fs::write(dir.join(format!("{}-{n}.bmp", scene.info().0)), out).unwrap();
+                    save_bmp(&gfx, &tex, &desc, &dir.join(format!("{}-{n}.bmp", scene.info().0)));
                 }
             }
         }

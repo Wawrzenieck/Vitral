@@ -59,6 +59,7 @@ mod prefundo;
 mod flowapp;
 mod explorerapp;
 mod extrasapp;
+mod arrangeapp;
 use flowapp::Payload;
 
 pub const CLASS_NAME: PCWSTR = w!("VitralIsland");
@@ -151,6 +152,10 @@ const TIMER_DESK_NEW: usize = 52;
 /// Monitores mudando: espera os avisos do Windows sossegarem para arrumar tudo uma vez só.
 const TIMER_DISPLAY: usize = 65;
 const DISPLAY_SETTLE_MS: u32 = 350;
+/// Um programa acabou de cobrir a tela: confere mais rápido até saber se é um jogo.
+const TIMER_SETTLE: usize = 70;
+/// Quanto esperar, depois que um programa cobre a tela, para saber se é um jogo.
+const FULLSCREEN_SETTLE: Duration = Duration::from_millis(1500);
 /// O PC acordou: espera monitores, rede e Explorer voltarem e confere tudo.
 const TIMER_RESUME: usize = 66;
 const RESUME_MS: u32 = 2500;
@@ -412,6 +417,12 @@ pub struct App {
     user_hidden: bool,
     print_visible: bool,
     hidden_fullscreen: bool,
+    /// Reuniões que já tiveram o "Entrar" oferecido: (começo, endereço).
+    meetings_offered: Vec<(i64, String)>,
+    /// Programa em tela cheia na frente e desde quando.
+    fullscreen_since: Option<(isize, Instant)>,
+    /// Um jogo na frente sem cobrir o monitor da ilha (em janela, ou em outro monitor).
+    game_front: bool,
     /// Modo jogo ativo (algo em tela cheia e o modo ligado no menu).
     game_mode: bool,
     game_overlay: crate::game_overlay::GameOverlay,
@@ -756,6 +767,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let r = place_on(hmon, scale, island::Pos::Center, 0);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         let mut settings = Settings::load();
+        crate::games::load(settings.get(crate::games::KEY).unwrap_or(""));
         sys::guard_capture(hwnd, opts.prints || settings.get_bool("aparecer_nos_prints", false));
         let recovered = settings.take_recovered();
         if let Some(c) = &recovered {
@@ -822,6 +834,9 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             tracking: false,
             user_hidden: ilha_escondida,
             hidden_fullscreen: false,
+            meetings_offered: Vec::new(),
+            fullscreen_since: None,
+            game_front: false,
             game_mode: false,
             game_overlay: Default::default(),
             game_overlay_timer: false,
@@ -1295,6 +1310,9 @@ fn main_loop() -> i32 {
                             crate::welcome::frame(&g.gpu, app.capture.as_ref(), app.quality);
                         }
                     }
+                    if crate::arrange::dirty() {
+                        app.arrange_frame();
+                    }
                     if crate::explorer::dirty() {
                         if let Some(g) = &app.gfx {
                             let t0 = Instant::now();
@@ -1405,6 +1423,7 @@ impl App {
         crate::welcome::close();
         crate::genie::clear();
         crate::overview::close();
+        self.finish_arrange();
         crate::dockweather::close();
         crate::dockcard::drop_now();
         self.island_light = Default::default();
@@ -1715,7 +1734,7 @@ impl App {
         if self.extra_due.contains(&true) || self.want_fall || crate::genie::busy() || crate::overview::dirty() || crate::dockcard::dirty() {
             return Action::Render;
         }
-        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() || crate::explorer::dirty() {
+        if self.want_island || self.want_dock || self.want_bar || self.launcher.as_ref().is_some_and(|l| l.dirty) || switch_now || crate::preferences::dirty() || crate::convwheel::dirty() || crate::assistant::dirty() || crate::quicklook::dirty() || crate::welcome::dirty() || crate::miniplayer::dirty() || crate::explorer::dirty() || crate::arrange::dirty() {
             return Action::Render;
         }
         let mut ms = match island {
@@ -2251,17 +2270,22 @@ impl App {
     }
 
     /// Volta a ficar por cima de tudo (avisos do Windows às vezes passam na frente).
+    /// Nunca no monitor de um programa em tela cheia: um jogo perderia a tela e se minimizaria.
     fn raise(&self) {
         if let Some(t) = &self.tray {
-            t.reassert();
+            if !t.is_first() {
+                t.reassert();
+            }
         }
-        if let Some(b) = &self.topbar {
+        let busy = sys::covered_monitor(self.hwnd);
+        let free = busy != Some(self.hmon);
+        if let Some(b) = self.topbar.as_ref().filter(|_| free) {
             b.raise();
         }
-        for d in self.dock.iter().chain(&self.extra_docks) {
+        for d in self.dock.iter().chain(&self.extra_docks).filter(|d| busy != Some(d.monitor())) {
             d.raise();
         }
-        if self.visible() && !self.menu_open {
+        if free && self.visible() && !self.menu_open {
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
             }
@@ -2274,15 +2298,37 @@ impl App {
             self.update_game_overlay();
             return;
         }
+        let front = unsafe { GetForegroundWindow() };
+        // Trocando de modo de tela, um jogo fica um instante sem janela na frente. Voltar a mostrar
+        // o dock e a barra nessa hora tiraria a tela dele: espera a próxima olhada.
+        let covered = sys::covered_monitor(self.hwnd);
+        if self.fullscreen_since.is_some() && front.is_invalid() {
+            return;
+        }
         let fs = sys::is_fullscreen_on(self.hmon, self.hwnd);
-        let game = fs && sys::is_game_fullscreen();
+        let kind = crate::games::kind(front);
+        let game = covered.is_some() && (kind.game || sys::is_game_fullscreen());
         crate::keyhook::set_paused(game);
+        // Ainda não dá para saber se é um jogo pegando a tela: nos primeiros instantes o dock só
+        // some. Depois, se for um vídeo ou outro programa, ele vira o mini dock.
+        if self.fullscreen_since.map(|(w, _)| w) != covered.map(|_| front.0 as isize) {
+            self.fullscreen_since = covered.map(|_| (front.0 as isize, Instant::now()));
+            if covered.is_some() {
+                unsafe { SetTimer(Some(self.hwnd), TIMER_SETTLE, 700, None) };
+            }
+        }
+        let settling = self.fullscreen_settling();
+        if !settling {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
+            }
+        }
         if let Some(d) = &mut self.dock {
-            d.set_fullscreen(fs, game);
+            d.set_fullscreen(sys::is_fullscreen_on(d.home(), d.hwnd), game || (settling && !d.is_mini()));
         }
         for d in &mut self.extra_docks {
             // Cada dock extra cuida só da tela dele.
-            d.set_fullscreen(sys::foreground_fullscreen_on(d.home(), d.hwnd).is_some(), game);
+            d.set_fullscreen(sys::foreground_fullscreen_on(d.home(), d.hwnd).is_some(), game || (settling && !d.is_mini()));
         }
         if let Some(b) = &mut self.topbar {
             // Sempre igual à ilha (não faz nada se já estiver certo).
@@ -2297,11 +2343,13 @@ impl App {
             self.hidden_fullscreen = fs;
             self.set_visible_state();
         }
-        let want = (fs && self.settings.get_bool("modo_jogo", true)) || self.flow_fx.game;
+        // Os programas da lista do usuário valem mesmo em janela.
+        self.game_front = kind.listed || (game && covered != Some(self.hmon));
+        let want = ((fs || self.game_front) && self.settings.get_bool("modo_jogo", true)) || self.flow_fx.game;
         if want != self.game_mode {
             self.set_game_mode(want);
         }
-        self.flow_game(game);
+        self.flow_game(game || kind.listed);
         self.update_game_overlay();
     }
 
@@ -2394,9 +2442,27 @@ impl App {
     }
 
     fn desktop_info(&self) -> vitral_desktop::Info {
+        let mut detail = vitral_desktop::Detail::default();
         let weather = self.prod.as_ref().and_then(|p| {
             let s = p.shared.lock().unwrap();
             s.weather.as_ref().map(|w| {
+                use vitral_productivity::weather::Sky as S;
+                detail.weather = Some(vitral_desktop::WeatherNow {
+                    temp: w.temp.round() as i32,
+                    sky: match vitral_productivity::weather::sky(w.code) {
+                        S::Clear if w.is_day => vitral_desktop::Sky::Sun,
+                        S::Clear => vitral_desktop::Sky::Moon,
+                        S::PartlyCloudy if w.is_day => vitral_desktop::Sky::Partly,
+                        S::PartlyCloudy | S::Cloudy => vitral_desktop::Sky::Cloud,
+                        S::Fog => vitral_desktop::Sky::Fog,
+                        S::Rain => vitral_desktop::Sky::Rain,
+                        S::Snow => vitral_desktop::Sky::Snow,
+                        S::Storm => vitral_desktop::Sky::Storm,
+                    },
+                    desc: vitral_core::i18n::tr(vitral_productivity::weather::describe(w.code)).into_owned(),
+                    place: s.place.split(',').next().map(str::trim).filter(|p| *p != "Sua localização").unwrap_or("").to_string(),
+                    range: w.days.first().map(|d| (d.max.round() as i32, d.min.round() as i32)),
+                });
                 let desc = vitral_core::i18n::tr(vitral_productivity::weather::describe(w.code));
                 let place = s.place.split(',').next().unwrap_or("").trim();
                 if place.is_empty() || place == "Sua localização" {
@@ -2409,13 +2475,19 @@ impl App {
         let music = self.media_info.as_ref().filter(|m| m.playing).map(|m| {
             if m.artist.is_empty() { format!("♪  {}", m.title) } else { format!("♪  {}  —  {}", m.title, m.artist) }
         });
+        detail.music = self.media_info.as_ref().filter(|m| m.playing).map(|m| (m.title.clone(), m.artist.clone()));
         let now = crate::prod::now_min();
         let tr = |s: &str| vitral_core::i18n::tr(s).into_owned();
         let (reminder, tasks) = match &self.prod {
             Some(p) => {
                 let next = p.store.reminders.iter().filter(|r| !r.done).min_by_key(|r| r.at);
                 let reminder = next.map(|r| format!("{}  {}  ·  {}", tr("Lembrete"), tr(&vitral_productivity::time::describe(r.at, now)), r.text));
-                let open: Vec<&vitral_productivity::store::Task> = p.store.tasks.iter().filter(|t| t.col < 2).collect();
+                detail.reminder = next.map(|r| (tr(&vitral_productivity::time::describe(r.at, now)), r.text.clone()));
+                let mut open: Vec<&vitral_productivity::store::Task> = p.store.tasks.iter().filter(|t| t.col < 2).collect();
+                // A que está sendo feita primeiro.
+                open.sort_by_key(|t| t.col != 1);
+                detail.open_tasks = open.len();
+                detail.tasks = open.iter().take(4).map(|t| t.text.clone()).collect();
                 let tasks = (!open.is_empty()).then(|| {
                     let first = open.iter().find(|t| t.col == 1).or(open.first()).map(|t| t.text.as_str()).unwrap_or("");
                     format!("{}: {}  ·  {first}", tr("Tarefas"), open.len())
@@ -2427,6 +2499,7 @@ impl App {
         let timer = self.island.timer_left(Instant::now()).map(|left| {
             let end = now * 60 + unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wSecond as i64 + left.as_secs() as i64;
             let (h, m) = ((end / 3600).rem_euclid(24), (end / 60).rem_euclid(60));
+            detail.timer = Some(format!("{h:02}:{m:02}"));
             format!("{} {h:02}:{m:02}", tr("Temporizador até"))
         });
         let mut parts: Vec<String> = Vec::new();
@@ -2434,10 +2507,12 @@ impl App {
         if unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut ps) }.is_ok() && ps.BatteryFlag != 128 && ps.BatteryLifePercent <= 100 {
             let plug = if ps.ACLineStatus == 1 { " ⚡" } else { "" };
             parts.push(format!("{} {}%{plug}", tr("Bateria"), ps.BatteryLifePercent));
+            detail.batteries.push((tr("Bateria"), ps.BatteryLifePercent, ps.ACLineStatus == 1));
         }
+        detail.batteries.extend(self.peripheral_batteries.iter().map(|(n, b)| (n.clone(), *b, false)));
         parts.extend(self.peripheral_batteries.iter().map(|(n, b)| format!("{n} {b}%")));
         let batteries = (!parts.is_empty()).then(|| parts.join("  ·  "));
-        vitral_desktop::Info { weather, music, reminder, tasks, timer, batteries }
+        vitral_desktop::Info { weather, music, reminder, tasks, timer, batteries, detail }
     }
 
     /// Cidades do relógio mundial dos widgets (até 4).
@@ -2457,13 +2532,14 @@ impl App {
             }
             return;
         }
-        let info = self.desktop_info();
+        let (info, free) = (self.desktop_info(), self.desktop_free());
         match &mut self.desktop {
             Some(d) => {
+                d.set_free(free);
                 d.set_config(config);
                 d.set_info(info);
             }
-            None => self.desktop = vitral_desktop::Desktop::start(config, info),
+            None => self.desktop = vitral_desktop::Desktop::start(config, info, free),
         }
     }
 
@@ -2805,8 +2881,15 @@ impl App {
         }
     }
 
+    /// Um programa acabou de cobrir a tela e ainda não dá para saber se é um jogo. A resposta do
+    /// Windows também tem de ser de depois que ele pegou a tela.
+    fn fullscreen_settling(&self) -> bool {
+        self.fullscreen_since.is_some_and(|(_, t)| t.elapsed() < FULLSCREEN_SETTLE || !sys::notification_after(t + FULLSCREEN_SETTLE / 2))
+    }
+
     fn update_game_overlay(&mut self) {
-        let target = if !self.safe_mode && self.settings.get_bool("faixa_fps", false) && !sys::is_game_fullscreen() {
+        let settling = self.fullscreen_settling();
+        let target = if !self.safe_mode && self.settings.get_bool("faixa_fps", false) && !settling && !sys::is_game_fullscreen() {
             let foreground = unsafe { GetForegroundWindow() };
             let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
             sys::foreground_fullscreen_on(monitor, self.hwnd).map(|hwnd| (hwnd, monitor, None)).or_else(|| self.pinned_game_target(foreground))
@@ -3556,10 +3639,10 @@ impl App {
         } else {
             crate::netmon::stop();
         }
-        if self.settings.get_bool("icones_clique_duplo", false) && !self.safe_mode {
-            crate::deskclick::start(h);
+        if !self.safe_mode {
+            crate::deskclick::apply(h, self.settings.get_bool("icones_clique_duplo", false), crate::deskclick::corner_index(self.settings.get("canto_mesa")));
         } else {
-            crate::deskclick::stop();
+            crate::deskclick::apply(h, false, 0);
         }
         let want = self.settings.get_bool("janelas_teclado", true);
         if want == self.tile_keys {
@@ -4153,11 +4236,16 @@ impl App {
             return;
         }
         self.event_checked = Some(now);
+        let mut meeting = None;
         let ev = self.prod.as_ref().and_then(|p| {
             let m = crate::prod::now_min();
             let mut list = p.events(m - 5, m + 15);
             list.retain(|o| !o.all_day && o.start >= m - 5 && o.start <= m + 15);
             list.sort_by_key(|o| o.start);
+            // Começando (ou começou há pouco) e com chamada de vídeo: oferece entrar, uma vez só.
+            if let Some((o, link)) = list.iter().find_map(|o| o.link.clone().filter(|_| (m - 3..=m + 1).contains(&o.start)).map(|l| (o, l))) {
+                meeting = Some((o.start, o.title.clone(), link, o.start - m));
+            }
             list.into_iter().next().map(|o| {
                 let left = o.start - m;
                 let when = if left <= 0 { "Agora".to_string() } else { format!("Em {left} min") };
@@ -4169,6 +4257,100 @@ impl App {
             self.island.event = ev;
             self.dirty = true;
         }
+        if let Some((start, title, link, left)) = meeting.filter(|_| self.settings.get_bool("reuniao_entrar", true)) {
+            if !self.meetings_offered.iter().any(|(s, l)| *s == start && *l == link) {
+                if self.meetings_offered.len() >= 16 {
+                    self.meetings_offered.remove(0);
+                }
+                self.meetings_offered.push((start, link.clone()));
+                let title = if title.trim().is_empty() { vitral_core::i18n::tr("Reunião").into_owned() } else { title };
+                let when = vitral_core::i18n::tr(if left > 0 { "Começa em 1 min" } else { "Começando agora" }).into_owned();
+                log::info!("agenda: reunião com chamada de vídeo começando");
+                self.island.show_popup(Popup::Meeting { title, when, link }, now);
+                self.raise();
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Lista no mouse: devolve a posição escolhida. `checked` ganha o visto; os itens com `true`
+    /// ganham uma linha separadora antes.
+    fn pick_from(&self, items: &[(String, bool)], checked: usize) -> Option<usize> {
+        unsafe {
+            let menu = CreatePopupMenu().ok()?;
+            for (i, (name, sep)) in items.iter().enumerate() {
+                if *sep {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let _ = AppendMenuW(menu, if i == checked { MF_STRING | MF_CHECKED } else { MF_STRING }, 1 + i, &windows::core::HSTRING::from(name.as_str()));
+            }
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
+            let _ = SetForegroundWindow(owner);
+            let cmd = crate::menu::track(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, owner);
+            let _ = DestroyMenu(menu);
+            cmd.checked_sub(1)
+        }
+    }
+
+    /// "Meus jogos": tira os que estão na lista, põe um programa aberto ou escolhe um arquivo.
+    fn pick_games(&mut self) {
+        use vitral_core::i18n::tr;
+        let listed = crate::games::list();
+        // Programas com janela aberta que ainda não estão na lista.
+        let mut open: Vec<(String, String)> = Vec::new();
+        for w in crate::switcher::windows_now() {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+            let Some(path) = crate::apps::process_exe(pid) else { continue };
+            let exe = crate::games::file_name(&path).to_string();
+            if exe == "explorer.exe" || listed.contains(&exe) || open.iter().any(|(e, _)| *e == exe) {
+                continue;
+            }
+            let name = crate::apps::AppRef::from_window(&crate::apps::describe(w)).name;
+            open.push((exe.clone(), if name.is_empty() { exe } else { name }));
+        }
+        open.truncate(14);
+        let mut items: Vec<(String, bool)> = listed.iter().map(|e| (crate::text::trf("Tirar {}", e), false)).collect();
+        items.extend(open.iter().enumerate().map(|(i, (_, name))| (crate::text::trf("Colocar {}", name), i == 0 && !listed.is_empty())));
+        items.push((tr("Escolher um programa…").into_owned(), !items.is_empty()));
+        let Some(i) = self.pick_from(&items, usize::MAX) else { return };
+        let exe = if let Some(e) = listed.get(i) {
+            e.clone()
+        } else if let Some((e, _)) = open.get(i - listed.len()) {
+            e.clone()
+        } else {
+            let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
+            let Some(p) = crate::sys::choose_program(owner, "Escolha o jogo") else { return };
+            let e = crate::games::file_name(&p).to_lowercase();
+            if listed.contains(&e) {
+                return;
+            }
+            e
+        };
+        let value = crate::games::toggled(&exe);
+        self.settings.set(crate::games::KEY, &value);
+        crate::games::load(&value);
+        log::info!("jogos: {} na lista", crate::games::list().len());
+        self.check_fullscreen();
+    }
+
+    /// Botões da reunião: "Entrar" abre a chamada; "Agora não" só fecha.
+    fn click_meeting_popup(&mut self, x: f32, y: f32) -> bool {
+        let Some((Popup::Meeting { link, .. }, _)) = &self.island.popup else { return false };
+        let link = link.clone();
+        let (w, _) = self.win_size();
+        let [later, join] = crate::draw::meeting_buttons(self.island.visible(w, self.scale), self.scale);
+        if crate::draw::hit(&join, x, y) {
+            log::info!("agenda: entrando na chamada");
+            topbar::open_uri(&link);
+        } else if !crate::draw::hit(&later, x, y) {
+            return false;
+        }
+        self.island.popup = None;
+        self.dirty = true;
+        true
     }
 
     /// Pendrive ou disco externo entrou ou saiu.
@@ -4328,6 +4510,7 @@ impl App {
         }
         self.reposition();
         crate::overview::close();
+        self.finish_arrange();
         crate::dockweather::close();
         for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.apply_display();
@@ -4358,7 +4541,7 @@ impl App {
             let _ = GetCursorPos(&mut pt);
         }
         let h = unsafe { windows::Win32::Graphics::Gdi::MonitorFromPoint(pt, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
-        if h != self.hmon && !h.is_invalid() {
+        if h != self.hmon && !h.is_invalid() && sys::covered_monitor(self.hwnd) != Some(h) {
             self.move_to_monitor(h);
         }
     }
@@ -5813,10 +5996,37 @@ impl App {
                 crate::welcome::show_step(3);
             }
             "aberta" => self.island.pinned = true,
+            // Num monitor secundário, sem tocar nas janelas de quem está usando o PC.
+            "widgets-soltos" | "widgets-arrumar" | "widgets-cor" => {
+                vitral_desktop::FRONT.store(true, std::sync::atomic::Ordering::Relaxed);
+                let style = if what == "widgets-cor" { "cor" } else { "vidro" };
+                let hands = if what == "widgets-cor" { "cor" } else { "ponteiros" };
+                self.settings.set("widgets_mesa", "sim");
+                for i in vitral_desktop::Item::ALL {
+                    use vitral_desktop::Item::*;
+                    self.settings.set_bool(i.setting().0, matches!(i, Clock | Date | World | Batteries | System | Music | Tasks));
+                }
+                self.settings.set("widgets_lugares", &format!("relogio::0.05,0.12:g:{hands};data::0.33,0.12:m:limpo;sistema::0.34,0.42:m:{style};mundial::0.05,0.62:m:{style};baterias::0.66,0.42:p:cor"));
+                self.sync_desktop();
+                if what == "widgets-arrumar" {
+                    // As molduras têm de nascer depois (por cima) da janela do fundo.
+                    std::thread::sleep(Duration::from_millis(1500));
+                    self.toggle_arrange();
+                    crate::arrange::demo();
+                }
+            }
             "configuracoes" => self.open_preferences(),
             "configuracoes-barra" => {
                 self.open_preferences();
                 crate::preferences::show_page("Barra superior");
+            }
+            "configuracoes-apps" => {
+                self.open_preferences();
+                crate::preferences::show_page("Aplicativos");
+            }
+            "configuracoes-mesa" => {
+                self.open_preferences();
+                crate::preferences::show_page("Área de trabalho");
             }
             "configuracoes-diagnostico" => {
                 self.open_preferences();
@@ -5986,6 +6196,7 @@ impl App {
                 let (lines, cut) = crate::ask::layout(&text);
                 self.island.show_popup(Popup::Ask { id: 1, name: "Claude Code".into(), project: "C:\\Projetos\\Loja".into(), kind: crate::ask::Kind::Shell, lines, cut }, now);
             }
+            "reuniao" => self.island.show_popup(Popup::Meeting { title: "Alinhamento da semana".into(), when: vitral_core::i18n::tr("Começa em 1 min").into_owned(), link: "https://meet.google.com/abc-defg-hij".into() }, now),
             "lembrete" => self.island.show_popup(Popup::Reminder { text: "Tomar o remédio".into(), items: vec!["Tomar o remédio".into()] }, now),
             "microfone-mudo" => {
                 self.island.mic_muted = true;
@@ -6346,6 +6557,10 @@ impl App {
         let hook = |on| if present { state(on) } else { "Indisponível" };
         let dock_size = dock::ICON_SIZES.iter().find(|x| Some(x.2) == self.settings.get("dock_tamanho")).map_or("Médios", |x| x.0);
         let island_size = SIZES.iter().find(|x| (x.1 - self.size_k).abs() < 0.001).map_or("Normal", |x| x.0);
+        let games_label = match crate::games::list().len() {
+            0 => "Automático".to_string(),
+            n => crate::text::trf("{} na lista", &n.to_string()),
+        };
         let cities_label = {
             let c: Vec<String> = self.widget_cities().iter().map(|c| vitral_core::i18n::tr(c).into_owned()).collect();
             if c.is_empty() { vitral_core::i18n::tr("Escolher").into_owned() } else { c.join(", ") }
@@ -6457,6 +6672,7 @@ impl App {
             (Action::Wallpaper, match self.settings.get("papel_de_parede") { Some("video") => "Vídeo", k => k.and_then(vitral_desktop::Scene::from_key).map_or("Do Windows", |s| s.info().1) }),
             (Action::WallpaperVideo, video_name.as_str()),
             (Action::Widgets, state(flag("widgets_mesa", false))),
+            (Action::WidgetArrange, "Arrumar"),
             (Action::WidgetClock, state(witem(vitral_desktop::Item::Clock))),
             (Action::WidgetDate, state(witem(vitral_desktop::Item::Date))),
             (Action::WidgetWeather, state(witem(vitral_desktop::Item::Weather))),
@@ -6495,6 +6711,9 @@ impl App {
             (Action::Import, "Importar"),
             (Action::RestoreSettings, "Restaurar"),
             (Action::DeskOrganize, "Organizar"),
+            (Action::CornerDesktop, crate::deskclick::CORNERS[crate::deskclick::corner_index(self.settings.get("canto_mesa"))].1),
+            (Action::Games, games_label.as_str()),
+            (Action::MeetingJoin, state(flag("reuniao_entrar", true))),
             (Action::DeskDoubleClick, state(flag("icones_clique_duplo", false))),
             (Action::DeskMonitors, state(flag("icones_voltar_monitores", true))),
             (Action::DeskRules, state(flag("regras_novos_arquivos", false))),
@@ -7393,6 +7612,10 @@ impl App {
                 self.sync_preferences();
                 return;
             }
+            WidgetArrange => {
+                self.toggle_arrange();
+                return;
+            }
             Widgets => {
                 self.toggle_preference("widgets_mesa", false);
                 self.save_settings();
@@ -7463,6 +7686,16 @@ impl App {
                 self.sync_preferences();
                 return;
             }
+            CornerDesktop => {
+                let now = crate::deskclick::corner_index(self.settings.get("canto_mesa"));
+                let pick = self.pick_from(&crate::deskclick::CORNERS.map(|(_, name)| (vitral_core::i18n::tr(name).into_owned(), false)), now);
+                if let Some((key, _)) = pick.and_then(|i| crate::deskclick::CORNERS.get(i)) {
+                    self.settings.set("canto_mesa", key);
+                    self.apply_window_keys();
+                }
+            }
+            MeetingJoin => self.toggle_preference("reuniao_entrar", true),
+            Games => self.pick_games(),
             WidgetPhotoFolder => {
                 let owner = crate::preferences::hwnd().unwrap_or(self.hwnd);
                 if let Some(p) = crate::sys::choose_folder(owner, "Escolha a pasta das fotos") {
@@ -7961,6 +8194,7 @@ unsafe fn create_ambient(gpu: &Gpu, a: &Artwork) -> windows_core::Result<ID2D1Bi
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     if let Some(a) = app() {
         a.check_fullscreen();
+        a.arrange_foreground();
         a.flow_windows_moved(Instant::now());
         crate::reading::follow(unsafe { GetForegroundWindow() });
         watchdog::busy(watchdog::Ui::Foreground);
@@ -8088,8 +8322,17 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             crate::welcome::invalidate();
             crate::miniplayer::invalidate();
             crate::explorer::invalidate();
+            crate::arrange::invalidate();
             crate::overview::invalidate();
             return LRESULT(0);
+        }
+        if crate::arrange::owns(hwnd) {
+            let gpu = a.gfx.as_ref().map(|g| &g.gpu);
+            let (r, out) = crate::arrange::handle(hwnd, msg, wp, lp, gpu);
+            if let Some(o) = out {
+                a.on_arrange(o);
+            }
+            return r.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
         }
         if crate::overview::owns(hwnd) {
             return crate::overview::handle(hwnd, msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
@@ -8381,7 +8624,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.seek_to_frac(f);
                     return LRESULT(0);
                 }
-                if a.click_ask(x, y) || a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_ask(x, y) || a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_meeting_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {
@@ -8820,9 +9063,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                         }
                     }
+                    TIMER_SETTLE => a.check_fullscreen(),
                     TIMER_DISPLAY => {
                         let _ = KillTimer(Some(hwnd), TIMER_DISPLAY);
                         a.display_since = None;
+                        // Foi um jogo que trocou a resolução: arruma tudo quando ele sair da tela.
+                        if crate::games::covers(hwnd).is_some() {
+                            let _ = SetTimer(Some(hwnd), TIMER_DISPLAY, 3000, None);
+                            return LRESULT(0);
+                        }
                         a.display_settled();
                     }
                     TIMER_RESUME => {
@@ -9225,7 +9474,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.cmd_popup(format!("{} {hex}", vitral_core::i18n::tr("Cor copiada:")), rgb);
                 }
                 LRESULT(0)
-            }            m if m == crate::deskclick::WM_APP_DESK_DBLCLICK => {
+            }
+            m if m == crate::deskclick::WM_APP_CORNER => {
+                let p = POINT { x: lp.0 as u64 as u32 as i32, y: ((lp.0 as u64) >> 32) as u32 as i32 };
+                sys::toggle_desktop(windows::Win32::Graphics::Gdi::MonitorFromPoint(p, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST));
+                LRESULT(0)
+            }
+            m if m == crate::deskclick::WM_APP_DESK_DBLCLICK => {
                 let (x, y) = ((lp.0 as u64 & 0xffff_ffff) as u32 as i32, ((lp.0 as u64) >> 32) as u32 as i32);
                 // Só em espaço vazio: confere se não caiu em cima de um ícone.
                 let (cw, ch) = crate::deskicons::spacing();

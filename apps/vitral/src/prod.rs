@@ -362,6 +362,7 @@ impl Prod {
         let ics = format!(
             "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:{d}T093000\r\nDTEND:{d}T100000\r\nRRULE:FREQ=DAILY;COUNT=20\r\nSUMMARY:Reunião diária\r\nEND:VEVENT\r\n\
              BEGIN:VEVENT\r\nUID:2\r\nDTSTART:{d}T143000\r\nDTEND:{d}T153000\r\nSUMMARY:Dentista\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:4\r\nDTSTART:{d}T233000\r\nDTEND:{d}T235900\r\nLOCATION:https://meet.google.com/abc-defg-hij\r\nSUMMARY:Alinhamento da semana com o time todo\r\nEND:VEVENT\r\n\
              BEGIN:VEVENT\r\nUID:3\r\nDTSTART;VALUE=DATE:{d}\r\nSUMMARY:Aniversário da Ana\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             d = {
                 let (y, m, d) = time::civil_from_days(today);

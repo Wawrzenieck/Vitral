@@ -1318,6 +1318,14 @@ fn pill_button(c: &Ctx, r: D2D_RECT_F, label: &str) {
     text::draw(c.d2d, &c.fonts.button, c.brush, label, r);
 }
 
+/// O botão principal, na cor de destaque.
+fn strong_button(c: &Ctx, r: D2D_RECT_F, label: &str) {
+    c.accent(0.95);
+    c.fill_round(r, (r.bottom - r.top) * 0.5);
+    c.on_accent(1.0);
+    text::draw(c.d2d, &c.fonts.button, c.brush, label, r);
+}
+
 /// Ilha aberta sem música: relógio, data, temporizador e agentes de IA.
 fn home(c: &Ctx, island: &Island, e: &Extra, shape: ShapeRect) {
     let l = home_layout(shape, c.scale, island.timer.is_some());
@@ -1585,6 +1593,13 @@ pub fn reminder_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
     [rect(right - bw1 - gap - bw0, y, bw0, bh), rect(right - bw1, y, bw1, bh)]
 }
 
+/// Botões "Agora não" e "Entrar" da reunião.
+pub fn meeting_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
+    let [a, b] = reminder_buttons(shape, scale);
+    let extra = 12.0 * scale;
+    [D2D_RECT_F { left: a.left, right: a.right - extra, ..a }, D2D_RECT_F { left: b.left - extra, ..b }]
+}
+
 /// Botões do pedido de permissão: "Ver no terminal", "Negar" e "Permitir". Quando o pedido não
 /// coube (`cut`), não há "Permitir" e o "Ver no terminal" fica no lugar dele.
 pub fn ask_buttons(shape: ShapeRect, scale: f32, cut: bool) -> (D2D_RECT_F, D2D_RECT_F, Option<D2D_RECT_F>) {
@@ -1752,6 +1767,21 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect, icons: &[(String, ID2D1Bitmap1)])
             }
         }
         Popup::Ask { name, project, kind, lines, cut, .. } => ask_card(c, name, project, *kind, lines, *cut, shape),
+        Popup::Meeting { title, when, .. } => {
+            c.vivid((0.45, 0.88, 0.62), 1.0);
+            text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::VIDEO, rect(x0, y0, icon_w, h));
+            let tx = x0 + icon_w + c.s(10.0);
+            let [later, join] = meeting_buttons(shape, c.scale);
+            let line = h * 0.5 - c.s(4.0);
+            let top = y0 + c.s(6.0);
+            let tw = later.left - tx - c.s(6.0);
+            c.white(0.95);
+            text::draw(c.d2d, &c.fonts.title, c.brush, title, rect(tx, top, tw, line));
+            c.white(0.7);
+            text::draw(c.d2d, &c.fonts.body, c.brush, when, rect(tx, top + line, tw, line));
+            pill_button(c, later, "Agora não");
+            strong_button(c, join, "Entrar");
+        }
         Popup::Reminder { text: msg, .. } => {
             c.color(1.0, 0.78, 0.35, 1.0);
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));

@@ -2,11 +2,14 @@
 //! ícones. Uma thread própria, que só existe enquanto o módulo está ligado e que dorme quando
 //! nada aparece (janela maximizada por cima, tela cheia, economia de bateria).
 
+mod cards;
 mod host;
+mod place;
 mod scene;
 mod video;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -19,7 +22,8 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatus
 use windows::Win32::System::Threading::{CreateEventW, GetSystemTimes, SetEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub use scene::Lines;
+pub use place::{Place, Size, Style, complete, find_spot, load as load_places, save as save_places, snap};
+pub use scene::{Lines, monitor_name};
 /// Janela do Explorer atrás dos ícones (para desenhar como filha dela).
 pub use host::worker;
 
@@ -63,6 +67,23 @@ impl Item {
         Item::Music,
         Item::Photo,
     ];
+
+    /// Nome mostrado.
+    pub fn name(self) -> &'static str {
+        match self {
+            Item::Clock => "Relógio",
+            Item::Date => "Data",
+            Item::Weather => "Clima",
+            Item::World => "Relógio mundial",
+            Item::Reminder => "Próximo lembrete",
+            Item::Tasks => "Tarefas",
+            Item::Timer => "Temporizador",
+            Item::Batteries => "Baterias",
+            Item::System => "Sistema",
+            Item::Music => "Música",
+            Item::Photo => "Foto",
+        }
+    }
 
     /// Chave nas configurações e se vem ligado.
     pub fn setting(self) -> (&'static str, bool) {
@@ -171,10 +192,64 @@ pub struct Info {
     pub tasks: Option<String>,
     pub timer: Option<String>,
     pub batteries: Option<String>,
+    pub detail: Detail,
+}
+
+/// Só nas demonstrações: num monitor secundário e na frente das janelas, para tirar a foto.
+pub static FRONT: AtomicBool = AtomicBool::new(false);
+
+/// O desenho do céu no widget do clima.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sky {
+    Sun,
+    Moon,
+    Partly,
+    Cloud,
+    Fog,
+    Rain,
+    Snow,
+    Storm,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherNow {
+    pub temp: i32,
+    pub sky: Sky,
+    pub desc: String,
+    pub place: String,
+    /// Máxima e mínima de hoje.
+    pub range: Option<(i32, i32)>,
+}
+
+/// As mesmas informações em partes, para os widgets soltos (cada um tem o próprio desenho).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    pub weather: Option<WeatherNow>,
+    /// Título e artista.
+    pub music: Option<(String, String)>,
+    /// Quando e o quê.
+    pub reminder: Option<(String, String)>,
+    pub open_tasks: usize,
+    pub tasks: Vec<String>,
+    /// Hora em que o temporizador termina.
+    pub timer: Option<String>,
+    /// Nome, porcentagem e se está carregando.
+    pub batteries: Vec<(String, u8, bool)>,
+}
+
+/// Os widgets soltos: onde ficam, a cor de destaque e se a pessoa está arrumando agora.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Free {
+    /// Vazio: juntos no canto direito.
+    pub places: Vec<Place>,
+    pub accent: [f32; 3],
+    /// Arrumando: os que não têm nada a mostrar aparecem mesmo assim.
+    pub arranging: bool,
 }
 
 #[derive(Default)]
 struct Inbox {
+    free: Option<Free>,
     config: Option<Config>,
     info: Option<Info>,
     rebuild: bool,
@@ -205,13 +280,14 @@ pub struct Desktop {
     thread: Option<JoinHandle<()>>,
     config: Config,
     info: Info,
+    free: Free,
 }
 
 impl Desktop {
-    pub fn start(config: Config, info: Info) -> Option<Self> {
+    pub fn start(config: Config, info: Info, free: Free) -> Option<Self> {
         let event = unsafe { CreateEventW(None, false, false, None).ok()? };
         let shared = Arc::new(Shared {
-            inbox: Mutex::new(Inbox { config: Some(config.clone()), info: Some(info.clone()), ..Default::default() }),
+            inbox: Mutex::new(Inbox { config: Some(config.clone()), info: Some(info.clone()), free: Some(free.clone()), ..Default::default() }),
             event: event.0 as usize,
         });
         let s = shared.clone();
@@ -221,7 +297,7 @@ impl Desktop {
             .spawn(move || run(s))
             .ok()?;
         log::info!("papel de parede: ligado ({config:?})");
-        Some(Self { shared, thread: Some(thread), config, info })
+        Some(Self { shared, thread: Some(thread), config, info, free })
     }
 
     pub fn config(&self) -> &Config {
@@ -232,6 +308,14 @@ impl Desktop {
         if config != self.config {
             self.config = config.clone();
             self.shared.inbox.lock().unwrap().config = Some(config);
+            self.shared.wake();
+        }
+    }
+
+    pub fn set_free(&mut self, free: Free) {
+        if free != self.free {
+            self.free = free.clone();
+            self.shared.inbox.lock().unwrap().free = Some(free);
             self.shared.wake();
         }
     }
@@ -276,6 +360,8 @@ fn now_lines() -> (String, String, u32) {
 /// Uso de CPU e memória (para o widget de sistema).
 struct Stats {
     last: Option<(u64, u64)>,
+    /// Últimas porcentagens de processador e memória.
+    now: Option<(u32, u32)>,
 }
 
 impl Stats {
@@ -290,12 +376,13 @@ impl Stats {
         })?;
         let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         unsafe { GlobalMemoryStatusEx(&mut mem).ok()? };
+        self.now = Some((cpu, mem.dwMemoryLoad));
         Some(format!("Processador {cpu}%  ·  Memória {}%", mem.dwMemoryLoad))
     }
 }
 
-/// Hora de uma cidade ("Tóquio  03:05 +1"), pelo fuso do Windows.
-fn world_line(name: &str, tz_key: &str) -> Option<String> {
+/// Nome e hora de uma cidade ("Tóquio", "03:05 +1"), pelo fuso do Windows.
+fn world_line(name: &str, tz_key: &str) -> Option<(String, String)> {
     use windows::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx};
     unsafe {
         for i in 0..400 {
@@ -303,8 +390,9 @@ fn world_line(name: &str, tz_key: &str) -> Option<String> {
             if EnumDynamicTimeZoneInformation(i, &mut z) != 0 {
                 return None;
             }
-            let key = String::from_utf16_lossy(&z.TimeZoneKeyName);
-            if key.trim_end_matches('\0') != tz_key {
+            let end = z.TimeZoneKeyName.iter().position(|c| *c == 0).unwrap_or(z.TimeZoneKeyName.len());
+            let key = String::from_utf16_lossy(&z.TimeZoneKeyName[..end]);
+            if key != tz_key {
                 continue;
             }
             let utc = windows::Win32::System::SystemInformation::GetSystemTime();
@@ -317,10 +405,31 @@ fn world_line(name: &str, tz_key: &str) -> Option<String> {
                 -1 => " −1",
                 _ => "",
             };
-            return Some(format!("{}  {:02}:{:02}{mark}", vitral_core::i18n::tr(name), t.wHour, t.wMinute));
+            return Some((vitral_core::i18n::tr(name).into_owned(), format!("{:02}:{:02}{mark}", t.wHour, t.wMinute)));
         }
         None
     }
+}
+
+/// O que um widget solto mostra agora (`None`: nada, e ele some até ter o que mostrar).
+fn content(item: Item, info: &Info, lines: &Lines, world: &[(String, String)], usage: Option<(u32, u32)>, arranging: bool) -> Option<cards::Content> {
+    use cards::Content as C;
+    let t = unsafe { GetLocalTime() };
+    let d = &info.detail;
+    let c = match item {
+        Item::Clock => Some(C::Clock(t.wHour as u32, t.wMinute as u32)),
+        Item::Date => Some(C::Date(t.wDayOfWeek as usize, t.wDay as u32, t.wMonth as u32)),
+        Item::Weather => d.weather.clone().map(C::Weather),
+        Item::World => (!world.is_empty()).then(|| C::World(world.to_vec())),
+        Item::Reminder => d.reminder.clone().map(|(when, what)| C::Reminder(what, when)),
+        Item::Tasks => (d.open_tasks > 0).then(|| C::Tasks(d.open_tasks, d.tasks.clone())),
+        Item::Timer => d.timer.clone().map(C::Timer),
+        Item::Batteries => (!d.batteries.is_empty()).then(|| C::Batteries(d.batteries.clone())),
+        Item::System => usage.map(|(cpu, mem)| C::System(cpu, mem)),
+        Item::Music => d.music.clone().map(|(title, artist)| C::Music(title, artist)),
+        Item::Photo => lines.photo.clone().map(C::Photo),
+    };
+    c.or_else(|| arranging.then_some(C::Empty(item)))
 }
 
 /// Uma foto qualquer da pasta (diferente da atual, se houver outra).
@@ -416,6 +525,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn world_clock_finds_the_zones() {
+        for (city, zone) in [("Nova York", "Eastern Standard Time"), ("Londres", "GMT Standard Time"), ("Tóquio", "Tokyo Standard Time")] {
+            assert!(world_line(city, zone).is_some_and(|(_, t)| t.contains(':')), "{zone}");
+        }
+        assert!(world_line("x", "Fuso que não existe").is_none());
+    }
+
+    #[test]
     fn buffers_never_bigger_than_needed() {
         let video = Config { mode: Mode::Video("v.mp4".into()), widgets: false, items: Vec::new(), cities: Vec::new(), photos: None, card: true, pause_on_battery: true };
         // Vídeo 1920×1080 numa tela 2560×1080: usa 1920×810 do vídeo.
@@ -449,8 +566,11 @@ fn run(shared: Arc<Shared>) {
     let mut photo: Option<PathBuf> = None;
     let mut next_photo = Instant::now();
     // Relógio mundial: refeito só quando o minuto muda.
-    let mut world: (String, Vec<String>) = (String::new(), Vec::new());
+    let mut world: (String, Vec<(String, String)>) = (String::new(), Vec::new());
     let mut info = Info::default();
+    let mut free = Free::default();
+    // Há algo a conferir nos widgets soltos.
+    let mut cards_dirty = true;
     let mut screens: Vec<scene::Screen> = Vec::new();
     let mut parent: Option<HWND> = None;
     let mut origin = (0, 0);
@@ -463,7 +583,7 @@ fn run(shared: Arc<Shared>) {
     let mut last_cover = Instant::now() - Duration::from_secs(60);
     let mut saver = false;
     let mut last_saver = last_cover;
-    let mut stats = Stats { last: None };
+    let mut stats = Stats { last: None, now: None };
     let mut last_stats = last_cover;
     let mut lines = Lines::default();
     let mut retry_at: Option<Instant> = None;
@@ -493,6 +613,7 @@ fn run(shared: Arc<Shared>) {
                 screens.iter_mut().for_each(|s| s.widgets_dirty = true);
             }
             world.0.clear();
+            cards_dirty = true;
             if c.photos != config.photos || !c.items.contains(&Item::Photo) {
                 photo = None;
                 next_photo = now;
@@ -514,10 +635,18 @@ fn run(shared: Arc<Shared>) {
             for s in &mut screens {
                 s.forget_image();
                 s.dirty = true;
+                s.cards_fresh = true;
             }
         }
         if let Some(i) = inbox.info {
             info = i;
+            cards_dirty = true;
+        }
+        if let Some(f) = inbox.free {
+            // Juntos no canto ou soltos: a camada do canto só existe no primeiro caso.
+            need_build |= f.places.is_empty() != free.places.is_empty();
+            free = f;
+            cards_dirty = true;
         }
         if inbox.rebuild && config.mode == Mode::Windows {
             // O papel de parede do Windows pode ter mudado (por monitor ou panorâmico).
@@ -530,14 +659,18 @@ fn run(shared: Arc<Shared>) {
             parent = host::worker();
             match parent {
                 Some(p) => {
-                    let mons = scene::monitors();
+                    let mut mons = scene::monitors();
+                    if FRONT.load(Ordering::Relaxed) {
+                        mons.retain(|m| !m.1 && m.0.right - m.0.left > m.0.bottom - m.0.top);
+                        mons.iter_mut().for_each(|m| m.1 = true);
+                    }
                     origin = (mons.iter().map(|m| m.0.left).min().unwrap_or(0), mons.iter().map(|m| m.0.top).min().unwrap_or(0));
                     virtual_size = (mons.iter().map(|m| m.0.right).max().unwrap_or(0) - origin.0, mons.iter().map(|m| m.0.bottom).max().unwrap_or(0) - origin.1);
                     let video_size = video.as_ref().and_then(|v| v.size());
                     for (rect, primary, hmon) in mons {
                         let full = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
                         let buffer = buffer_size(&config, primary, full, video_size);
-                        let layer = (config.widgets && primary).then(|| layer_height(&config.items, config.cities.len()));
+                        let layer = (config.widgets && primary && free.places.is_empty()).then(|| layer_height(&config.items, config.cities.len()));
                         match scene::Screen::new(&gfx, p, rect, primary, hmon, buffer, layer) {
                             Ok(s) => screens.push(s),
                             Err(e) => log::warn!("papel de parede: monitor sem janela ({e})"),
@@ -545,6 +678,7 @@ fn run(shared: Arc<Shared>) {
                     }
                     log::info!("papel de parede: {} monitor(es) atrás dos ícones", screens.len());
                     covered = vec![false; screens.len()];
+                    cards_dirty = true;
                     last_cover = now - Duration::from_secs(60);
                     need_build = false;
                     retry_at = None;
@@ -557,10 +691,11 @@ fn run(shared: Arc<Shared>) {
         if now.duration_since(last_cover) >= Duration::from_millis(if animated { 700 } else { 1500 }) {
             last_cover = now;
             let rects: Vec<_> = screens.iter().map(|s| s.rect).collect();
-            let fresh = host::covered(&rects);
+            let fresh = if FRONT.load(Ordering::Relaxed) { vec![false; rects.len()] } else { host::covered(&rects) };
             for (i, s) in screens.iter_mut().enumerate() {
                 if covered.get(i) == Some(&true) && !fresh[i] {
                     s.dirty = true;
+                    cards_dirty = true;
                 }
             }
             covered = fresh;
@@ -577,7 +712,9 @@ fn run(shared: Arc<Shared>) {
         if config.widgets {
             let (time, date, _) = now_lines();
             let has = |i: Item| config.items.contains(&i);
-            if has(Item::System) && now.duration_since(last_stats) >= Duration::from_secs(5) {
+            // A primeira leitura precisa de duas amostras: não faz esperar 10 s por ela.
+            let every = Duration::from_secs(if lines.system.is_some() { 5 } else { 1 });
+            if has(Item::System) && now.duration_since(last_stats) >= every {
                 last_stats = now;
                 lines.system = stats.line().or(lines.system.take());
             }
@@ -593,7 +730,7 @@ fn run(shared: Arc<Shared>) {
                         if world.0 != time {
                             world = (time.clone(), config.cities.iter().filter_map(|(name, tz)| world_line(name, tz)).collect());
                         }
-                        rows.extend(world.1.iter().cloned());
+                        rows.extend(world.1.iter().map(|(n, t)| format!("{n}  {t}")));
                     }
                     Item::Reminder => rows.extend(info.reminder.clone()),
                     Item::Tasks => rows.extend(info.tasks.clone()),
@@ -613,6 +750,7 @@ fn run(shared: Arc<Shared>) {
             };
             if fresh != lines {
                 lines = fresh;
+                cards_dirty = true;
                 screens.iter_mut().filter(|s| s.primary).for_each(|s| s.widgets_dirty = true);
             }
         }
@@ -672,6 +810,28 @@ fn run(shared: Arc<Shared>) {
             }
             s.present();
             s.dirty = false;
+        }
+        // Depois do fundo: o vidro dos cartões mostra o papel de parede que já foi desenhado.
+        if cards_dirty && !screens.is_empty() {
+            cards_dirty = false;
+            let on = if config.widgets { &free.places[..] } else { &[] };
+            let mut wants: Vec<Vec<cards::Want>> = screens.iter().map(|_| Vec::new()).collect();
+            let main = screens.iter().position(|s| s.primary).unwrap_or(0);
+            for p in on.iter().filter(|p| config.items.contains(&p.item)) {
+                // O monitor saiu: o widget espera no principal e volta quando ele voltar.
+                let i = screens.iter().position(|s| !p.monitor.is_empty() && s.name == p.monitor).unwrap_or(main);
+                let Some(content) = content(p.item, &info, &lines, &world.1, stats.now, free.arranging) else { continue };
+                let s = &screens[i];
+                let rect = p.rect((s.rect.right - s.rect.left, s.rect.bottom - s.rect.top), s.dpi, config.cities.len());
+                wants[i].push(cards::Want { item: p.item, style: p.style, rect, k: s.dpi * p.size.k(), content, accent: free.accent });
+            }
+            for ((i, s), w) in screens.iter_mut().enumerate().zip(wants) {
+                if covered.get(i).copied().unwrap_or(false) {
+                    // Ninguém vê: confere quando a janela que cobre sair.
+                    continue;
+                }
+                s.sync_cards(&gfx, w);
+            }
         }
         // Dormir até o próximo quadro, a próxima checagem ou um aviso do app.
         let timeout = if !visible || saver {

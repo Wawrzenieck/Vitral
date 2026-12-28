@@ -38,6 +38,8 @@ pub fn upcoming(now_utc_min: i64, days: i64, to_local: &dyn Fn(i64) -> i64) -> O
             AppointmentProperties::StartTime(),
             AppointmentProperties::Duration(),
             AppointmentProperties::AllDay(),
+            AppointmentProperties::Details(),
+            AppointmentProperties::OnlineMeetingLink(),
         ]
         .into_iter()
         .flatten()
@@ -56,7 +58,10 @@ pub fn upcoming(now_utc_min: i64, days: i64, to_local: &dyn Fn(i64) -> i64) -> O
         let e = s + dur.duration / 600_000_000;
         // Eventos de dia inteiro já vêm na meia-noite local; os outros, em UTC.
         let (start, end) = if all_day { (to_local(s), to_local(s) + (e - s).max(1440)) } else { (to_local(s), to_local(e)) };
+        let text = |s: windows_core::Result<windows_core::HSTRING>| s.map(|s| s.to_string_lossy()).unwrap_or_default();
+        let link = [a.OnlineMeetingLink(), a.Location(), a.Details()].into_iter().find_map(|s| vitral_productivity::meet::find(&text(s)));
         out.push(Occurrence {
+            link,
             start,
             end,
             all_day,

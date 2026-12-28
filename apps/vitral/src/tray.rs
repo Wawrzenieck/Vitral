@@ -649,6 +649,34 @@ unsafe fn forward_icon(wp: WPARAM, lp: LPARAM) -> Option<isize> {
     }
 }
 
+/// Repassa ao Explorer uma pergunta feita à barra de tarefas. Com ele lento, desiste logo.
+unsafe fn ask_explorer(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<isize> {
+    let now = std::time::Instant::now();
+    if EXPLORER_SLOW_UNTIL.lock().ok().and_then(|g| *g).is_some_and(|t| now < t) {
+        return None;
+    }
+    let explorer = vitral_shell::taskbar::explorer_tray()?;
+    let mut res = 0usize;
+    unsafe {
+        let ok = SendMessageTimeoutW(explorer, msg, wp, lp, SMTO_ABORTIFHUNG, 400, Some(&mut res));
+        if ok.0 == 0 {
+            if let Ok(mut g) = EXPLORER_SLOW_UNTIL.lock() {
+                *g = Some(now + std::time::Duration::from_secs(3));
+            }
+            return None;
+        }
+    }
+    Some(res as isize)
+}
+
+/// O estado de `SHQueryUserNotificationState` pedido direto à barra de tarefas do Explorer.
+pub fn explorer_notification_state() -> Option<i32> {
+    /// Mensagem que o próprio Windows usa para essa pergunta.
+    const ASK_STATE: u32 = WM_USER + 0xEF;
+    let v = unsafe { ask_explorer(ASK_STATE, WPARAM(0), LPARAM(0)) }? as i32;
+    (1..=7).contains(&v).then_some(v)
+}
+
 /// Repassa ao Explorer o resto (barras de app, posição de ícone): espera mais, sem pausa.
 unsafe fn forward(wp: WPARAM, lp: LPARAM) -> Option<isize> {
     let explorer = vitral_shell::taskbar::explorer_tray()?;
@@ -661,6 +689,12 @@ unsafe fn forward(wp: WPARAM, lp: LPARAM) -> Option<isize> {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        // Perguntas de outros programas (e do próprio Windows) à barra de tarefas, como "há um jogo
+        // em tela cheia?": quem sabe responder é o Explorer. Sem repassar, a resposta era sempre
+        // "não sei", e ninguém, nem o Vitral, percebia os jogos.
+        if (WM_USER..WM_APP).contains(&msg) {
+            return LRESULT(ask_explorer(msg, wp, lp).unwrap_or(0));
+        }
         if msg != WM_COPYDATA || lp.0 == 0 {
             return DefWindowProcW(hwnd, msg, wp, lp);
         }

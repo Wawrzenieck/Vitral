@@ -1110,6 +1110,9 @@ static ACTIVATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 pub fn activate(h: HWND) {
     use std::sync::atomic::Ordering;
     let turn = ACTIVATION.fetch_add(1, Ordering::Relaxed) + 1;
+    if crate::games::is_game(h) {
+        return activate_game(h, turn);
+    }
     let before = unsafe { GetForegroundWindow() };
     rescue(h);
     unsafe {
@@ -1163,6 +1166,36 @@ pub fn activate(h: HWND) {
                     SwitchToThisWindow(h, true);
                 }
             }
+        }
+    });
+}
+
+/// Jogos levam segundos para voltar à tela cheia, e insistir no meio disso os faz se minimizar
+/// de novo. Pede uma vez, com calma, e só repete se nada tiver acontecido.
+fn activate_game(h: HWND, turn: u32) {
+    use std::sync::atomic::Ordering;
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let _ = AllowSetForegroundWindow(pid);
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+    }
+    if !in_front(h) {
+        crate::keyhook::send_dummy();
+        in_front(h);
+    }
+    let (raw, before) = (h.0 as isize, unsafe { GetForegroundWindow() }.0 as isize);
+    std::thread::spawn(move || unsafe {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let h = HWND(raw as *mut _);
+        let fg = GetForegroundWindow();
+        let idle = IsWindow(Some(h)).as_bool() && IsIconic(h).as_bool();
+        if idle && ACTIVATION.load(Ordering::Relaxed) == turn && (fg.0 as isize == before || is_front(fg, h)) {
+            log::info!("dock: o jogo não voltou sozinho; pedindo mais uma vez ({:?})", exe_of(h));
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+            in_front(h);
         }
     });
 }

@@ -144,6 +144,9 @@ pub enum Action {
     RestoreSettings,
     DeskOrganize,
     DeskDoubleClick,
+    CornerDesktop,
+    Games,
+    MeetingJoin,
     DeskMonitors,
     DeskRules,
     WinMonitors,
@@ -165,6 +168,7 @@ pub enum Action {
     TextExpanderEdit,
     RestartPart,
     UpdateCheck,
+    WidgetArrange,
     WidgetClock,
     WidgetDate,
     WidgetWeather,
@@ -284,6 +288,7 @@ const ROW_PRINT: Row = Row(Action::PrintVisible, "Aparecer nos prints", "A barra
 const ROW_SEARCH_KEY: Row = Row(Action::SearchKey, "Busca rápida", "Cada clique troca a combinação. As que outro programa já usa são puladas.");
 const ROW_ALT_TAB: Row = Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de janela com miniaturas ao vivo.");
 const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as setas para posicionar janelas.");
+const ROW_GAMES: Row = Row(Action::Games, "Meus jogos", "O Vitral já reconhece a maioria e sai da frente deles. Se algum escapar, coloque aqui.");
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
 const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
 const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse. O atalho aparece ao parar o mouse na bolinha da barra.");
@@ -475,6 +480,7 @@ const PAGES: [Page; 22] = [
             ROW_WIDGETS,
             Row(Action::DeskOrganize, "Organizar os ícones por tipo", "Pastas, atalhos, documentos, imagens... em colunas. \"voltar ícones\" na busca desfaz."),
             Row(Action::DeskDoubleClick, "Clique duplo esconde os ícones", "Num espaço vazio da área de trabalho; outro clique duplo mostra de novo."),
+            Row(Action::CornerDesktop, "Clique no canto mostra a área de trabalho", "Só as janelas daquele monitor; outro clique traz todas de volta. Não vale em tela cheia."),
             Row(Action::DeskRules, "Arquivos novos vão para o grupo do tipo deles", "Um .pdf novo vai para Documentos, uma foto para Imagens. Precisa dos grupos (organizar)."),
             Row(Action::DeskTemp, "Área temporária", "Pasta na área de trabalho: o que ficar lá mais de 7 dias vai para a Lixeira."),
             Row(Action::DeskEditGroups, "Mover ou mudar o tamanho dos grupos", "Arraste os grupos e as bordas; os ícones de dentro vão junto. Esc termina."),
@@ -489,6 +495,7 @@ const PAGES: [Page; 22] = [
         top: Top::None,
         rows: &[
             ROW_WIDGETS,
+            Row(Action::WidgetArrange, "Arrumar os widgets", "Arraste cada um para onde quiser e escolha o tamanho e o estilo."),
             Row(Action::WidgetClock, "Relógio", "A hora grande no alto."),
             Row(Action::WidgetDate, "Data", "O dia da semana e a data."),
             Row(Action::WidgetWeather, "Clima", "Temperatura e tempo agora (precisa do clima ligado na barra)."),
@@ -594,7 +601,9 @@ const PAGES: [Page; 22] = [
         top: Top::None,
         rows: &[
             ROW_BROWSER,
+            ROW_GAMES,
             ROW_GAME,
+            Row(Action::MeetingJoin, "Botão Entrar nas reuniões", "Quando um compromisso da agenda tem chamada de vídeo, a ilha oferece entrar na hora."),
             Row(Action::Google, "App do Google no centro", "Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download."),
             ROW_LYRICS,
             ROW_COVER,
@@ -661,7 +670,7 @@ fn impact(a: Action) -> u8 {
         Wallpaper | WallpaperVideo | Browser => 3,
         Dock | Bar | Quality | GlassDock | GlassBar | GlassIsland | GlassPanels | Google | DockAll => 2,
         Magnify | Mini | Stats | Tray | IslandActivities | Lyrics | Notifications | AltTab | GameOverlay | AgentBoard | AiUsage | Phone | Widgets
-        | GlassWidgets | Flow | Genie | DockFall | ClipImages | DeskRules | DeskVirtual | TextExpander | NetMonitor => 1,
+        | GlassWidgets | Flow | Genie | CornerDesktop | DockFall | ClipImages | DeskRules | DeskVirtual | TextExpander | NetMonitor => 1,
         _ => 0,
     }
 }

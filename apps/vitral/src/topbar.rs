@@ -347,6 +347,8 @@ struct PanelData {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PHit {
+    /// Entrar na chamada do compromisso que começa neste minuto (o n-ésimo com link).
+    Join(i64, u8),
     /// Conectar o Claude (ligar a consulta ou abrir o Claude Code para renovar o login).
     AiConnect(u8),
     Wifi,
@@ -702,7 +704,7 @@ fn weekday(y: i32, m: i32, d: i32) -> i32 {
     (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d).rem_euclid(7)
 }
 
-fn open_uri(uri: &str) {
+pub(crate) fn open_uri(uri: &str) {
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(uri), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
@@ -1072,7 +1074,10 @@ impl TopBar {
         unsafe {
             let _ = ShowWindow(self.hwnd, if fs { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
-        self.update_appbar();
+        // Entrando em tela cheia a reserva continua igual: não mexe na tela na hora do jogo.
+        if !fs {
+            self.update_appbar();
+        }
         self.dirty = true;
     }
 
@@ -2550,7 +2555,7 @@ impl TopBar {
                 let v = CalView { prod, day: day.unwrap_or(today), setup: *setup, weather_on, focus_edit: *focus_edit, weather_only: false };
                 prodpanel::draw_cal_extra(c, &dw, lw, y, &mut hits, hover, &v, edits);
                 if pw > 400.0 {
-                    prodpanel::draw_upcoming(c, lw, pw - lw, today, prod);
+                    prodpanel::draw_upcoming(c, lw, pw - lw, today, prod, &mut hits, hover);
                 }
             }
             PanelKind::Weather if *setup => {
@@ -3834,6 +3839,14 @@ impl TopBar {
                         p.day = None;
                     }
                     Some(PHit::Day(d)) => p.day = Some(d),
+                    Some(PHit::Join(start, n)) => {
+                        let link = prod.as_deref_mut().and_then(|p| p.events(start, start + 1).into_iter().filter(|o| o.start == start).filter_map(|o| o.link).nth(n as usize));
+                        if let Some(l) = link {
+                            log::info!("agenda: entrando na chamada");
+                            open_uri(&l);
+                            close = true;
+                        }
+                    }
                     Some(PHit::AgendaSetup) => {
                         p.setup = true;
                         if p.edits.len() >= 2 {

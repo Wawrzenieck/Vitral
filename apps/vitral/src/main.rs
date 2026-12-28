@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod arrange;
 mod badges;
 mod musictint;
 mod shellitems;
@@ -70,6 +71,7 @@ mod genie;
 mod glasswin;
 mod fullbackup;
 mod game_overlay;
+mod games;
 mod googlebar;
 mod island;
 mod launcher;

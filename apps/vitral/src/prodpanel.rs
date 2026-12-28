@@ -630,7 +630,9 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
         };
         text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(pad + 12.0, y, 58.0, 26.0)));
         c.white(0.95);
-        text::draw(c.d2d, &c.fonts.body, c.brush, &o.title, sr(c, rect(pad + 72.0, y, pw - pad * 2.0 - 72.0, 26.0)));
+        let bw = join_button(c, pw - pad, y, 26.0, o, &events, hits, hover);
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &o.title, sr(c, rect(pad + 72.0, y, pw - pad * 2.0 - 72.0 - bw, 26.0)));
         y += 26.0;
     }
     if events.len() > shown {
@@ -641,8 +643,26 @@ pub fn draw_cal_extra(c: &Ctx, dw: &IDWriteFactory, pw: f32, y: f32, hits: &mut 
     y
 }
 
+/// Botão "Entrar" de um compromisso com chamada de vídeo que ainda não acabou, encostado em
+/// `right`. Devolve a largura que ele tomou do título.
+#[allow(clippy::too_many_arguments)]
+fn join_button(c: &Ctx, right: f32, y: f32, h: f32, o: &Occurrence, all: &[Occurrence], hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>) -> f32 {
+    if o.link.is_none() || o.end <= now_min() {
+        return 0.0;
+    }
+    let n = all.iter().filter(|x| x.start == o.start && x.link.is_some()).position(|x| std::ptr::eq(x, o)).unwrap_or(0);
+    let hit = PHit::Join(o.start, n as u8);
+    let r = rect(right - 62.0, y + (h - 22.0) * 0.5, 62.0, 22.0);
+    c.accent(if hover == Some(hit) { 1.0 } else { 0.85 });
+    c.fill_round(sr(c, r), c.s(11.0));
+    c.on_accent(1.0);
+    text::draw(c.d2d, &c.fonts.small_center, c.brush, "Entrar", sr(c, r));
+    hits.push((hit, r));
+    70.0
+}
+
 /// Calendário ampliado: os próximos 14 dias, à direita do mês (coluna de `x` com largura `w`).
-pub fn draw_upcoming(c: &Ctx, x: f32, w: f32, today: i64, prod: Option<&Prod>) {
+pub fn draw_upcoming(c: &Ctx, x: f32, w: f32, today: i64, prod: Option<&Prod>, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Option<PHit>) {
     let pad = 14.0;
     c.white(0.12);
     c.fill_round(sr(c, rect(x, pad, 1.0, 540.0)), 0.0);
@@ -684,7 +704,9 @@ pub fn draw_upcoming(c: &Ctx, x: f32, w: f32, today: i64, prod: Option<&Prod>) {
         };
         text::draw(c.d2d, &c.fonts.small, c.brush, &when, sr(c, rect(x + 12.0, y, 58.0, 24.0)));
         c.white(0.95);
-        text::draw(c.d2d, &c.fonts.body, c.brush, &o.title, sr(c, rect(x + 72.0, y, w - 72.0, 24.0)));
+        let bw = join_button(c, x + w, y, 24.0, o, &events, hits, hover);
+        c.white(0.95);
+        text::draw(c.d2d, &c.fonts.body, c.brush, &o.title, sr(c, rect(x + 72.0, y, w - 72.0 - bw, 24.0)));
         y += 24.0;
     }
 }
