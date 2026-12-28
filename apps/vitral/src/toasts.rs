@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -179,19 +178,25 @@ pub fn read_async(owner: HWND, toast: HWND) {
     in_background(owner, move || {
         // O conteúdo do balão chega um instante depois da janela, e às vezes em partes (o texto
         // antes do nome de quem mandou): sem título, espera mais um pouco e lê de novo.
-        let mut last = None;
+        let mut last: Option<Notification> = None;
+        let mut fields = String::new();
         for wait in [250, 200, 350] {
             std::thread::sleep(std::time::Duration::from_millis(wait));
-            let texts = texts(HWND(toast as *mut _));
+            let (texts, spoken) = read(HWND(toast as *mut _));
             let whole = texts.iter().any(|(i, _)| i == "TitleText");
-            if let Some(n) = parse(texts) {
+            // Só o nome e o tamanho de cada campo: o texto do aviso nunca vai para o registro.
+            fields = texts.iter().map(|(i, t)| format!("{}:{}", if i.is_empty() { "?" } else { i }, t.chars().count())).collect::<Vec<_>>().join(" ");
+            if let Some(n) = parse(texts, &spoken) {
                 last = Some(n);
             }
-            if whole {
+            if whole && last.as_ref().is_some_and(|n| !n.body.is_empty()) {
                 break;
             }
         }
         let mut n = last?;
+        if n.body.is_empty() {
+            log::info!("notificação: veio uma linha só (campos: {fields})");
+        }
         n.from = find_app(&n.app);
         Some(n)
     });
@@ -266,27 +271,61 @@ fn best_match<'a>(name: &str, all: &'a [(String, String)]) -> Option<&'a str> {
         .map(|(_, id)| id.as_str())
 }
 
-fn texts(toast: HWND) -> Vec<(String, String)> {
+/// O que o balão mostra: os textos (nome do campo, texto) e as frases que o Windows prepara
+/// para o leitor de telas ("Nova notificação de WhatsApp, Ana, Chego já").
+fn read(toast: HWND) -> (Vec<(String, String)>, Vec<String>) {
     unsafe {
         (|| {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let root = uia.ElementFromHandle(toast).ok()?;
-            let cond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0)).ok()?;
-            let all = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+            let all = root.FindAll(TreeScope_Subtree, &uia.CreateTrueCondition().ok()?).ok()?;
             let mut texts: Vec<(String, String)> = Vec::new();
-            for i in 0..all.Length().unwrap_or(0).min(16) {
+            let mut spoken: Vec<String> = Vec::new();
+            for i in 0..all.Length().unwrap_or(0).min(48) {
                 let Ok(el) = all.GetElement(i) else { continue };
                 let Ok(name) = el.CurrentName() else { continue };
-                let id = el.CurrentAutomationId().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default();
                 let t = String::from_utf16_lossy(&name).trim().to_string();
-                if !t.is_empty() && !texts.iter().any(|(_, x)| *x == t) {
-                    texts.push((id, t));
+                if t.is_empty() {
+                    continue;
+                }
+                if el.CurrentControlType().is_ok_and(|c| c == UIA_TextControlTypeId) {
+                    let id = el.CurrentAutomationId().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default();
+                    if texts.len() < 16 && !texts.iter().any(|(_, x)| *x == t) {
+                        texts.push((id, t));
+                    }
+                } else if !spoken.contains(&t) {
+                    spoken.push(t);
                 }
             }
-            Some(texts)
+            Some((texts, spoken))
         })()
         .unwrap_or_default()
     }
+}
+
+/// Quem mandou, quando o balão só tem uma linha nos campos conhecidos (`line`): alguns apps, no
+/// Windows 11, põem o nome da pessoa num campo sem nome, ou ele só aparece na frase do leitor.
+fn sender(texts: &[(String, String)], spoken: &[String], app: &str, line: &str) -> Option<String> {
+    let ok = |t: &str| {
+        let n = t.chars().count();
+        (1..=80).contains(&n) && t.chars().any(char::is_alphanumeric) && !t.eq_ignore_ascii_case(app) && t != line
+    };
+    // Um texto antes da mensagem que não é o nome do app nem a hora.
+    let at = texts.iter().position(|(_, t)| t == line).unwrap_or(0);
+    let known = |id: &str| ["SenderName", "Time", "App", "Attribution"].iter().any(|k| id.contains(k));
+    if let Some((_, t)) = texts[..at].iter().find(|(i, t)| !known(i) && ok(t)) {
+        return Some(t.clone());
+    }
+    // Na frase: o que está entre o nome do app e a mensagem.
+    if app.is_empty() {
+        return None;
+    }
+    spoken.iter().find_map(|s| {
+        let from = s.find(app)? + app.len();
+        let to = from + s[from..].find(line)?;
+        let who = s[from..to].trim_matches(|c: char| c.is_whitespace() || ",.:;·|-–—、。，：".contains(c));
+        ok(who).then(|| who.to_string())
+    })
 }
 
 fn plain(app: String, title: String, body: String) -> Notification {
@@ -296,11 +335,18 @@ fn plain(app: String, title: String, body: String) -> Notification {
 /// Textos do balão com o nome de cada campo (SenderName, TitleText, MessageText no Windows 10
 /// e 11). Sem esses nomes, vale a ordem: app, título, corpo. A central de notificações e
 /// outros painéis do mesmo processo não têm título: ficam de fora.
-fn parse(texts: Vec<(String, String)>) -> Option<Notification> {
+fn parse(texts: Vec<(String, String)>, spoken: &[String]) -> Option<Notification> {
     let field = |id: &str| texts.iter().filter(|(i, _)| i == id).map(|(_, t)| t.clone()).collect::<Vec<_>>();
     let (app, title, body) = (field("SenderName"), field("TitleText"), field("MessageText"));
     if !title.is_empty() || !body.is_empty() {
         let (mut title, mut body) = (title, body);
+        let app_name = app.join(" ");
+        if title.len() + body.len() == 1 {
+            let line = title.first().or(body.first()).cloned().unwrap_or_default();
+            if let Some(who) = sender(&texts, spoken, &app_name, &line) {
+                return Some(plain(app_name, who, line));
+            }
+        }
         if title.is_empty() {
             // Sem o campo do título: o cabeçalho da conversa, ou a primeira linha do texto.
             let other = texts.iter().find(|(i, t)| i.contains("Header") && !app.contains(t));
@@ -309,7 +355,7 @@ fn parse(texts: Vec<(String, String)>) -> Option<Notification> {
                 None => body.remove(0),
             });
         }
-        return Some(plain(app.join(" "), title.join(" · "), body.join(" · ")));
+        return Some(plain(app_name, title.join(" · "), body.join(" · ")));
     }
     if texts.iter().any(|(i, _)| !i.is_empty()) {
         return None;
@@ -330,12 +376,12 @@ mod tests {
     use super::*;
 
     fn n(v: &[&str]) -> Option<Notification> {
-        parse(v.iter().map(|s| (String::new(), s.to_string())).collect())
+        parse(v.iter().map(|s| (String::new(), s.to_string())).collect(), &[])
     }
 
     #[test]
     fn toast_fields_by_name() {
-        let f = |v: &[(&str, &str)]| parse(v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+        let f = |v: &[(&str, &str)]| parse(v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), &[]);
         let a = f(&[("SenderName", "Windows PowerShell"), ("TitleText", "Teste 7"), ("MessageText", "Corpo")]).unwrap();
         assert_eq!((a.app.as_str(), a.title.as_str(), a.body.as_str()), ("Windows PowerShell", "Teste 7", "Corpo"));
         let b = f(&[("SenderName", "App"), ("MessageText", "Só o texto")]).unwrap();
@@ -347,6 +393,26 @@ mod tests {
         assert_eq!((d.title.as_str(), d.body.as_str()), ("Família", "Oi"));
         // Painel sem campos de balão (central de notificações): ignora.
         assert!(f(&[("HeaderText", "Central de ações"), ("Clear", "Limpar tudo")]).is_none());
+    }
+
+    #[test]
+    fn sender_outside_the_known_fields() {
+        let f = |v: &[(&str, &str)], spoken: &[&str]| {
+            let n = parse(v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), &spoken.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+            (n.app, n.title, n.body)
+        };
+        let want = ("WhatsApp".to_string(), "Ana".to_string(), "Check again".to_string());
+        // Num campo sem nome, antes da mensagem.
+        assert_eq!(f(&[("SenderName", "WhatsApp"), ("", "Ana"), ("MessageText", "Check again"), ("", "Reply")], &[]), want);
+        // Só na frase do leitor de telas, em qualquer idioma.
+        let only = [("SenderName", "WhatsApp"), ("MessageText", "Check again")];
+        assert_eq!(f(&only, &["Dismiss", "New notification from WhatsApp, Ana, Check again."]), want);
+        assert_eq!(f(&only, &["Nova notificação de WhatsApp. Ana. Check again"]), want);
+        assert_eq!(f(&[("SenderName", "WhatsApp"), ("TitleText", "Check again")], &["WhatsApp: Ana: Check again"]), want);
+        // Sem ninguém no meio (ou só a hora e os botões): fica como veio.
+        let alone = ("WhatsApp".to_string(), "Check again".to_string(), String::new());
+        assert_eq!(f(&only, &["New notification from WhatsApp, Check again"]), alone);
+        assert_eq!(f(&[("SenderName", "WhatsApp"), ("TimeText", "10:20"), ("MessageText", "Check again"), ("", "Reply")], &[]), alone);
     }
 
     #[test]

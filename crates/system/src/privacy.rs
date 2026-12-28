@@ -24,10 +24,16 @@ const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessM
 pub struct PrivacyState {
     /// App usando a câmera (nome curto), se houver.
     pub camera: Option<String>,
-    /// App usando o microfone, se houver.
-    pub mic: Option<String>,
-    /// Quem é esse app: caminho do programa, ou o nome do pacote (apps da loja).
-    pub mic_id: Option<String>,
+    /// Apps usando o microfone, o que começou por último primeiro: (nome curto, caminho do
+    /// programa ou nome do pacote).
+    pub mics: Vec<(String, String)>,
+}
+
+impl PrivacyState {
+    /// O app que começou a usar o microfone por último, se houver.
+    pub fn mic(&self) -> Option<&str> {
+        self.mics.first().map(|m| m.0.as_str())
+    }
 }
 
 pub struct PrivacyWatcher {
@@ -199,26 +205,36 @@ fn family_of(pid: u32) -> Option<String> {
     }
 }
 
-/// Quem está usando agora: (nome curto, caminho ou pacote).
-fn in_use(key: HKEY) -> Option<(String, String)> {
-    let in_use = |k: HKEY, sub: &str| qword(k, sub, "LastUsedTimeStop") == Some(0) && qword(k, sub, "LastUsedTimeStart").unwrap_or(0) != 0;
+/// Quem está usando agora, o mais recente primeiro: (nome curto, caminho ou pacote). São todos,
+/// e não só um: um programa que nunca larga o microfone (placa de som virtual, ditado) não pode
+/// esconder os outros.
+fn in_use(key: HKEY) -> Vec<(String, String)> {
+    // Começo do uso, se ainda não terminou.
+    let since = |k: HKEY, sub: &str| (qword(k, sub, "LastUsedTimeStop") == Some(0)).then(|| qword(k, sub, "LastUsedTimeStart").unwrap_or(0)).filter(|t| *t != 0);
+    let mut out: Vec<(u64, String, String)> = Vec::new();
     for sub in subkeys(key) {
         if sub == "NonPackaged" {
             let mut np = HKEY::default();
             if unsafe { RegOpenKeyExW(key, &HSTRING::from("NonPackaged"), None, KEY_READ, &mut np) }.is_ok() {
-                let found = subkeys(np).into_iter().find(|s| in_use(np, s) && running(&exe_path(s), false));
+                for s in subkeys(np) {
+                    if let Some(t) = since(np, &s).filter(|_| running(&exe_path(&s), false)) {
+                        out.push((t, app_name(&s), exe_path(&s)));
+                    }
+                }
                 unsafe {
                     let _ = RegCloseKey(np);
                 }
-                if let Some(s) = found {
-                    return Some((app_name(&s), exe_path(&s)));
-                }
             }
-        } else if in_use(key, &sub) && running(&sub, true) {
-            return Some((app_name(&sub), sub));
+        } else if let Some(t) = since(key, &sub).filter(|_| running(&sub, true)) {
+            out.push((t, app_name(&sub), sub));
         }
     }
-    None
+    newest_first(out)
+}
+
+fn newest_first(mut v: Vec<(u64, String, String)>) -> Vec<(String, String)> {
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().map(|(_, name, id)| (name, id)).collect()
 }
 
 fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDLE, hwnd: isize) {
@@ -229,8 +245,10 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
         return;
     }
     loop {
-        let (mic_name, mic_id) = mic.as_ref().and_then(|w| in_use(w.key)).unzip();
-        let now = PrivacyState { camera: cam.as_ref().and_then(|w| in_use(w.key)).map(|c| c.0), mic: mic_name, mic_id };
+        let now = PrivacyState {
+            camera: cam.as_ref().and_then(|w| in_use(w.key).into_iter().next()).map(|c| c.0),
+            mics: mic.as_ref().map(|w| in_use(w.key)).unwrap_or_default(),
+        };
         let changed = {
             let mut s = state.lock().unwrap();
             let c = *s != now;
@@ -238,7 +256,7 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
             c
         };
         if changed {
-            log::info!("câmera: {:?}, microfone: {:?}", now.camera, now.mic);
+            log::info!("câmera: {:?}, microfone: {:?}", now.camera, now.mics.iter().map(|m| m.0.as_str()).collect::<Vec<_>>());
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_PRIVACY, WPARAM(0), LPARAM(0));
             }
@@ -247,7 +265,7 @@ fn run(state: Arc<Mutex<PrivacyState>>, stop: Arc<AtomicBool>, stop_event: HANDL
         handles.extend(cam.as_ref().map(|w| w.event));
         handles.extend(mic.as_ref().map(|w| w.event));
         // Em uso: confere de vez em quando se o app não caiu sem avisar. Sem uso: dorme.
-        let wait = if now.camera.is_some() || now.mic.is_some() { 15_000 } else { INFINITE };
+        let wait = if now.camera.is_some() || !now.mics.is_empty() { 15_000 } else { INFINITE };
         let r = unsafe { WaitForMultipleObjects(&handles, false, wait) };
         if stop.load(Relaxed) || r == WAIT_OBJECT_0 {
             break;
@@ -272,6 +290,14 @@ mod tests {
         assert!(!running("C:\\Teste\\nao-existe-mesmo.exe", false));
         assert!(!running("Empresa.AppQueNaoExiste_123456789abcd", true));
         assert_eq!(exe_path("C:#Program Files#Zoom#bin#Zoom.exe"), "C:\\Program Files\\Zoom\\bin\\Zoom.exe");
+    }
+
+    #[test]
+    fn newest_mic_user_comes_first() {
+        let v = [(5, "Voz", "a"), (9, "Zoom", "b"), (7, "OBS", "c")].map(|(t, n, i)| (t, n.to_string(), i.to_string())).to_vec();
+        let mics = newest_first(v);
+        assert_eq!(mics.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["Zoom", "OBS", "Voz"]);
+        assert_eq!(PrivacyState { camera: None, mics }.mic(), Some("Zoom"));
     }
 
     #[test]

@@ -151,6 +151,35 @@ pub fn of_window(fg: HWND) -> Option<Picked> {
     None
 }
 
+/// Janela do Explorer que está mostrando uma pasta especial (`is` recebe o nome interno dela,
+/// como "::{645FF040-…}"). Conversa com o Explorer: chamar fora da thread da interface.
+pub fn window_showing(is: impl Fn(&str) -> bool) -> Option<HWND> {
+    use windows::Win32::UI::Shell::{IShellItem, SIGDN_DESKTOPABSOLUTEPARSING};
+    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()? };
+    let n = unsafe { windows.Count().ok()? };
+    for i in 0..n {
+        let Ok(disp) = (unsafe { windows.Item(&VARIANT::from(i)) }) else { continue };
+        let Ok(app) = disp.cast::<IWebBrowserApp>() else { continue };
+        let Ok(h) = (unsafe { app.HWND() }) else { continue };
+        let Some((fv, view)) = browser_of(&disp).and_then(|b| view_of(&b)) else { continue };
+        // Abas do Windows 11: só vale a que está à mostra.
+        if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(view) }.as_bool() {
+            continue;
+        }
+        let name = unsafe {
+            let Ok(item) = fv.GetFolder::<IShellItem>() else { continue };
+            let Ok(p) = item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) else { continue };
+            let name = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            name
+        };
+        if is(&name) {
+            return Some(HWND(h.0 as *mut _));
+        }
+    }
+    None
+}
+
 /// Pasta aberta no Explorer desta janela (a aba visível). `None` se não for o Explorer.
 pub fn folder_of(fg: HWND) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::IShellItem;

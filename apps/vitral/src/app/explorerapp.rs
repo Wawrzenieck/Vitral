@@ -53,7 +53,7 @@ impl App {
         match o {
             Out::QuickLook(files) => {
                 if let Some(g) = &self.gfx {
-                    if let Err(e) = crate::quicklook::open(&g.gpu, self.hwnd, self.opts.prints, files) {
+                    if let Err(e) = crate::quicklook::open(&g.gpu, self.hwnd, self.print_visible, files) {
                         log::warn!("prévia rápida: não deu para abrir ({e})");
                     }
                 }

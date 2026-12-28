@@ -381,6 +381,7 @@ pub struct App {
     /// Música para a qual a letra já foi pedida (título, artista, álbum).
     /// Música (título, artista) cuja letra já foi pedida.
     lyrics_for: Option<(String, String)>,
+    cover: CoverHelp,
     media_art: Option<Arc<Artwork>>,
     /// Players de música abertos (os pontinhos da ilha).
     players: Vec<vitral_media::Player>,
@@ -438,8 +439,8 @@ pub struct App {
     toast_read_at: Option<Instant>,
     toast_last: Option<(String, Instant)>,
     /// App com o microfone aberto agora e o último já avisado.
-    mic_app: Option<String>,
-    mic_told: Option<(String, Instant)>,
+    mic_apps: Vec<String>,
+    mic_told: Vec<(String, Instant)>,
     born: Instant,
     /// Atalhos de links da ilha (None = ainda não lidos de `links.txt`).
     links: Option<Vec<String>>,
@@ -629,6 +630,31 @@ pub struct App {
     bg_updates: u64,
 }
 
+/// Capa pela internet (opção desligada de fábrica): o que já foi pedido e o que já se aprendeu.
+#[derive(Default)]
+struct CoverHelp {
+    /// Música pedida (título, artista) e a capa que chegou.
+    song: Option<(String, String)>,
+    art: Option<Arc<Artwork>>,
+    req: Option<vitral_media::cover::Request>,
+    seq: usize,
+    /// Última imagem que o player mandou: impressão digital, música e álbum.
+    last: Option<(u64, (String, String), String)>,
+    /// Imagens que são o ícone do player, e não capas.
+    icons: Vec<u64>,
+}
+
+impl CoverHelp {
+    fn remember_icon(&mut self, print: u64) {
+        if !self.icons.contains(&print) {
+            if self.icons.len() >= 8 {
+                self.icons.remove(0);
+            }
+            self.icons.push(print);
+        }
+    }
+}
+
 fn island_params() -> GlassParams {
     let mut p = GlassParams::default();
     // Ilha mais escura que o dock para o texto branco ficar legível sobre qualquer fundo.
@@ -721,13 +747,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let r = place_on(hmon, scale, island::Pos::Center, 0);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
-        if !opts.prints {
-            if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
-                log::warn!("WDA_EXCLUDEFROMCAPTURE indisponível: {e}");
-            }
-        }
-
         let mut settings = Settings::load();
+        sys::guard_capture(hwnd, opts.prints || settings.get_bool("aparecer_nos_prints", false));
         let recovered = settings.take_recovered();
         if let Some(c) = &recovered {
             log::warn!("configurações estragadas ou sumidas: voltando da cópia {}", c.display());
@@ -764,6 +785,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             brightness: None,
             lyrics_seq: 0,
             lyrics_for: None,
+            cover: CoverHelp::default(),
             opts,
             gfx: None,
             capture: None,
@@ -800,8 +822,8 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             google: None,
             toast_read_at: None,
             toast_last: None,
-            mic_app: None,
-            mic_told: None,
+            mic_apps: Vec::new(),
+            mic_told: Vec::new(),
             born: Instant::now(),
             links: None,
             note_edit: None,
@@ -2488,9 +2510,8 @@ impl App {
         }
         let n = unsafe { Box::from_raw(lp.0 as *mut crate::toasts::Notification) };
         if n.mic {
-            if self.game_mode || self.flow_fx.quiet {
-                return;
-            }
+            // Se podia avisar foi decidido no pedido: uma regra de "em reunião" liga o silêncio
+            // justamente porque o microfone abriu, e engoliria o próprio aviso.
             let icon = self.notice_icon(&n);
             self.island.show_popup(Popup::Notice { app: String::new(), title: crate::text::trf("{} está usando o microfone", &n.app), body: String::new(), mic: true, icon }, Instant::now());
             self.set_visible_state();
@@ -2534,21 +2555,31 @@ impl App {
         app.launch.clone()
     }
 
-    /// Um app começou a usar o microfone (ou parou): avisa uma vez por app.
-    fn on_mic_use(&mut self, app: Option<String>, id: Option<String>) {
-        let before = std::mem::replace(&mut self.mic_app, app.clone());
-        let Some(app) = app.filter(|a| before.as_ref() != Some(a)) else { return };
+    /// Mudou quem usa o microfone: avisa cada app que acabou de começar, uma vez.
+    fn on_mic_use(&mut self, now: Vec<(String, String)>) {
+        let before = std::mem::replace(&mut self.mic_apps, now.iter().map(|m| m.1.clone()).collect());
         // Ao abrir o Vitral, quem já estava usando não é novidade.
         if self.born.elapsed() < Duration::from_secs(5) || self.opts.demo.is_some() || self.opts.quit_after.is_some() {
             return;
         }
-        // Programas que ligam e desligam o microfone sem parar avisam no máximo uma vez por minuto.
-        if self.mic_told.as_ref().is_some_and(|(a, t)| *a == app && t.elapsed() < Duration::from_secs(60)) {
-            return;
-        }
-        self.mic_told = Some((app.clone(), Instant::now()));
-        if self.settings.get_bool("aviso_microfone", true) && !self.game_mode && !self.flow_fx.quiet {
-            crate::toasts::mic_async(self.hwnd, app, id);
+        self.mic_told.retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
+        for (app, id) in now {
+            // Programas que ligam e desligam o microfone sem parar avisam no máximo uma vez por minuto.
+            if before.contains(&id) || self.mic_told.iter().any(|(i, _)| *i == id) {
+                continue;
+            }
+            let why = if !self.settings.get_bool("aviso_microfone", true) {
+                "a opção está desligada"
+            } else if self.game_mode {
+                "modo jogo"
+            } else if self.flow_fx.quiet {
+                "uma regra do Flow pediu silêncio"
+            } else {
+                self.mic_told.push((id.clone(), Instant::now()));
+                crate::toasts::mic_async(self.hwnd, app, Some(id));
+                continue;
+            };
+            log::info!("microfone: {app} começou a usar; sem aviso na ilha ({why})");
         }
     }
 
@@ -2839,7 +2870,7 @@ impl App {
             return;
         }
         let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
-        match Dock::create(hinst, self.hmon, 0, &self.settings, self.opts.prints, self.taskbar_hidden) {
+        match Dock::create(hinst, self.hmon, 0, &self.settings, self.print_visible, self.taskbar_hidden) {
             Ok(mut d) => {
                 if let Some(g) = &self.gfx {
                     if let Err(e) = d.init_graphics(&g.gpu) {
@@ -3143,7 +3174,7 @@ impl App {
             return;
         }
         let Some(g) = &self.gfx else { return };
-        match TopBar::create(&g.gpu, self.hmon, &self.settings, self.opts.prints, self.hwnd) {
+        match TopBar::create(&g.gpu, self.hmon, &self.settings, self.print_visible, self.hwnd) {
             Ok(mut b) => {
                 b.battery = self.power;
                 b.volume = self.volume.as_ref().and_then(|v| v.get());
@@ -3325,7 +3356,7 @@ impl App {
             return;
         }
         let (Some(g), Some(d)) = (&self.gfx, &mut self.search) else { return };
-        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.opts.prints, mode) {
+        match crate::launcher::Launcher::open(&g.gpu, d, self.hwnd, self.print_visible, mode) {
             Ok(l) => self.launcher = Some(l),
             Err(e) => log::warn!("busca rápida: não abriu ({e})"),
         }
@@ -3559,7 +3590,7 @@ impl App {
                 if self.launcher.is_some() {
                     self.toggle_launcher(crate::launcher::Mode::Search);
                 }
-                self.switcher = crate::switcher::Switcher::new(self.hmon, self.opts.prints, cmd == CMD_PREV);
+                self.switcher = crate::switcher::Switcher::new(self.hmon, self.print_visible, cmd == CMD_PREV);
                 if self.switcher.is_none() {
                     end_switching();
                 }
@@ -3651,7 +3682,7 @@ impl App {
     /// Abre a roda de conversão com estes arquivos em volta de `at`.
     fn open_converter(&mut self, files: Vec<PathBuf>, at: POINT, shelf: bool, batch: bool) {
         let Some(g) = &self.gfx else { return };
-        if let Err(e) = crate::convwheel::open(&g.gpu, self.hwnd, self.opts.prints, files, at, shelf, batch) {
+        if let Err(e) = crate::convwheel::open(&g.gpu, self.hwnd, self.print_visible, files, at, shelf, batch) {
             log::warn!("conversor: não deu para abrir a roda ({e})");
         }
         self.sync_regions();
@@ -3667,7 +3698,7 @@ impl App {
         match crate::selection::foreground() {
             Some(p) => {
                 let Some(g) = &self.gfx else { return };
-                if let Err(e) = crate::quicklook::open(&g.gpu, self.hwnd, self.opts.prints, p.files) {
+                if let Err(e) = crate::quicklook::open(&g.gpu, self.hwnd, self.print_visible, p.files) {
                     log::warn!("prévia rápida: não deu para abrir ({e})");
                 }
             }
@@ -3701,7 +3732,7 @@ impl App {
         let theme = self.settings.get("tema").unwrap_or("vidro_liquido").to_string();
         let mode = self.settings.get("modo").unwrap_or("escuro").to_string();
         let edge = self.settings.get("dock_borda").unwrap_or("baixo").to_string();
-        if let Err(e) = crate::welcome::open(&g.gpu, self.opts.prints, &theme, &mode, &edge) {
+        if let Err(e) = crate::welcome::open(&g.gpu, self.print_visible, &theme, &mode, &edge, topbar::BarMode::from_setting(self.settings.get(topbar::BarMode::KEY))) {
             log::warn!("boas-vindas: não deu para abrir ({e})");
         }
         self.settings.set_bool("boas_vindas_vistas", true);
@@ -3738,6 +3769,18 @@ impl App {
                 for dock in self.dock.iter_mut().chain(&mut self.extra_docks) {
                     dock.apply_preferences(&self.settings);
                 }
+            }
+            Out::Bar(m) => {
+                self.settings.set(topbar::BarMode::KEY, m.key());
+                if let Some(bar) = &mut self.topbar {
+                    bar.apply_preferences(&self.settings);
+                }
+            }
+            Out::Prints(on) => {
+                if on != self.print_visible {
+                    self.on_command(CMD_PRINT);
+                }
+                crate::welcome::mark_bg_dirty();
             }
             Out::Done => log::info!("boas-vindas: concluídas"),
         }
@@ -3917,7 +3960,7 @@ impl App {
             }
             topbar::Request::Browser => self.toggle_browser(),
             topbar::Request::Phone => self.pair_phone(),
-            topbar::Request::Preferences => self.open_preferences(),
+            topbar::Request::Preferences => self.toggle_preferences(),
             topbar::Request::Assistant => self.toggle_assistant(),
             topbar::Request::TrayOverflow(owner, id, guid, button, point) => {
                 if let Some(tray) = &self.tray
@@ -4397,12 +4440,59 @@ impl App {
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
         self.players = m.players();
+        self.pick_cover();
         self.update_music_tint();
         self.refresh_player_vol(false);
         crate::miniplayer::invalidate();
         self.request_lyrics();
         self.sync_desktop_info();
         self.dirty = true;
+    }
+
+    /// O player não mandou a capa, ou mandou o ícone dele: usa a da internet, se a pessoa deixou.
+    fn pick_cover(&mut self) {
+        let Some(info) = &self.media_info else {
+            self.cover.req = None;
+            return;
+        };
+        let song = (info.title.clone(), info.artist.clone());
+        // A mesma imagem em músicas de álbuns diferentes é o ícone do player.
+        if let Some(art) = &self.media_art {
+            let print = art.fingerprint();
+            if art.looks_like_icon() {
+                self.cover.remember_icon(print);
+            }
+            match &self.cover.last {
+                Some((p, s, album)) if *p == print && *s != song && (info.album.is_empty() || *album != info.album) => self.cover.remember_icon(print),
+                _ => {}
+            }
+            self.cover.last = Some((print, song.clone(), info.album.clone()));
+            if !self.cover.icons.contains(&print) {
+                self.cover.req = None;
+                return;
+            }
+        }
+        if !self.settings.get_bool("capa_internet", false) {
+            return;
+        }
+        if self.cover.song.as_ref() != Some(&song) {
+            self.cover.song = Some(song.clone());
+            self.cover.art = None;
+            self.cover.seq += 1;
+            self.cover.req = Some(vitral_media::cover::fetch(&song.0, &song.1, self.cover.seq, self.hwnd));
+        }
+        if let Some(a) = &self.cover.art {
+            self.media_art = Some(a.clone());
+        }
+    }
+
+    fn on_cover(&mut self, id: usize) {
+        let Some(art) = self.cover.req.as_ref().filter(|r| r.id == id).map(|r| r.take()) else { return };
+        self.cover.req = None;
+        if let Some(a) = art {
+            self.cover.art = Some(Arc::new(a));
+            self.on_media();
+        }
     }
 
     /// Pede a letra quando a música muda (se as letras estiverem ligadas).
@@ -5390,7 +5480,7 @@ impl App {
             }
             POINT { x: p.x, y: p.y + 140 }
         });
-        if let Err(e) = crate::miniplayer::open(&g.gpu, self.hwnd, self.opts.prints, at, saved) {
+        if let Err(e) = crate::miniplayer::open(&g.gpu, self.hwnd, self.print_visible, at, saved) {
             log::warn!("mini player: não deu para abrir ({e})");
         }
         self.sync_regions();
@@ -5509,9 +5599,26 @@ impl App {
     /// Estados forçados para demonstração e fotos de tela.
     fn demo(&mut self, what: &str) {
         let now = Instant::now() + Duration::from_secs(3600);
+        // "-claro" no fim: a mesma cena no modo claro (sem guardar a escolha).
+        let what = match what.strip_suffix("-claro") {
+            Some(w) => {
+                crate::appearance::force_light();
+                w
+            }
+            None => what,
+        };
         match what {
+            "boas-vindas" => self.open_welcome(),
+            "boas-vindas-barra" => {
+                self.open_welcome();
+                crate::welcome::show_step(3);
+            }
             "aberta" => self.island.pinned = true,
             "configuracoes" => self.open_preferences(),
+            "configuracoes-barra" => {
+                self.open_preferences();
+                crate::preferences::show_page("Barra superior");
+            }
             "configuracoes-diagnostico" => {
                 self.open_preferences();
                 crate::preferences::show_page("Diagnóstico");
@@ -5863,11 +5970,16 @@ impl App {
                 self.print_visible = !self.print_visible;
                 self.settings.set_bool("aparecer_nos_prints", self.print_visible);
                 self.save_settings();
-                let aff = if self.print_visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-                unsafe {
-                    let _ = SetWindowDisplayAffinity(self.hwnd, aff);
+                // Vale para tudo do Vitral que está aberto: ilha, barra, dock, painéis e janelas.
+                sys::show_in_captures(self.print_visible);
+                for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
+                    d.set_prints(self.print_visible);
+                }
+                if let Some(b) = &mut self.topbar {
+                    b.set_prints(self.print_visible);
                 }
                 self.update_capture();
+                self.redraw_everything();
             }
             CMD_LYRICS => {
                 self.lyrics_on = !self.lyrics_on;
@@ -6046,6 +6158,7 @@ impl App {
             (Action::IslandActivities, state(self.island_activities)),
             (Action::IslandPriority, self.island.priority.label()),
             (Action::Lyrics, state(self.lyrics_on)),
+            (Action::CoverOnline, state(flag("capa_internet", false))),
             (Action::Dock, state(self.dock.is_some())),
             (Action::Magnify, state(flag("dock_ampliacao", true))),
             (Action::MagnifyStyle, if self.settings.get("dock_ampliacao_estilo") == Some("lugar") { "No lugar" } else { "Em onda" }),
@@ -6231,7 +6344,7 @@ impl App {
     fn open_assistant(&mut self, pinned: bool) {
         let Some(g) = &self.gfx else { return };
         let target = self.settings.get(crate::assistant::KEY_TARGET).and_then(|v| v.parse().ok()).unwrap_or(0);
-        if let Err(e) = crate::assistant::open(&g.gpu, self.opts.prints, target, pinned) {
+        if let Err(e) = crate::assistant::open(&g.gpu, self.print_visible, target, pinned) {
             log::warn!("assistente: não abriu ({e})");
         }
         self.sync_regions();
@@ -6308,10 +6421,20 @@ impl App {
 
     fn open_preferences(&mut self) {
         let Some(g) = &self.gfx else { return };
-        if let Err(error) = crate::preferences::open(&g.gpu, self.hwnd, self.opts.prints, self.preferences_snapshot()) {
+        if let Err(error) = crate::preferences::open(&g.gpu, self.hwnd, self.print_visible, self.preferences_snapshot()) {
             log::warn!("não deu para abrir as configurações: {error}");
         }
         self.sync_regions();
+    }
+
+    /// Engrenagem da barra: se as Configurações já estão na frente, o clique fecha.
+    fn toggle_preferences(&mut self) {
+        if crate::preferences::hwnd().is_some_and(|h| h == unsafe { GetForegroundWindow() }) {
+            crate::preferences::close();
+            self.sync_regions();
+        } else {
+            self.open_preferences();
+        }
     }
 
     fn sync_preferences(&self) {
@@ -6657,7 +6780,7 @@ impl App {
                     let m = topbar::BarMode::from_setting(self.settings.get(topbar::BarMode::KEY)).next();
                     self.settings.set(topbar::BarMode::KEY, m.key());
                 } else {
-                    self.settings.set(topbar::Item::HIDDEN, "");
+                    self.settings.set(topbar::Item::HIDDEN, topbar::Item::FACTORY_HIDDEN);
                     self.settings.set(topbar::Item::ORDER, "");
                 }
                 if let Some(bar) = &mut self.topbar {
@@ -6673,6 +6796,12 @@ impl App {
                 }
             }
             MicNotice => self.toggle_preference("aviso_microfone", true),
+            CoverOnline => {
+                self.toggle_preference("capa_internet", false);
+                self.cover.song = None;
+                self.cover.art = None;
+                self.on_media();
+            }
             Tray => {
                 self.toggle_preference("barra_bandeja", true);
                 if self.settings.get_bool("barra_bandeja", true) && self.topbar.is_some() {
@@ -8648,14 +8777,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(p) = &a.privacy {
                     let st = p.state();
                     a.island.camera = st.camera.is_some();
-                    a.island.mic = st.mic.is_some();
-                    a.island.set_call(st.mic.as_deref(), Instant::now());
+                    a.island.mic = !st.mics.is_empty();
+                    a.island.set_call(st.mic(), Instant::now());
                     a.island.mic_muted = vitral_system::mic::is_muted().unwrap_or(false);
                     a.dirty = true;
-                    a.on_mic_use(st.mic, st.mic_id);
+                    a.on_mic_use(st.mics);
                     let meeting = a.island.camera || a.island.mic;
                     a.flow_meeting(meeting);
                 }
+                LRESULT(0)
+            }
+            m if m == vitral_media::cover::WM_APP_COVER => {
+                a.on_cover(wp.0);
                 LRESULT(0)
             }
             m if m == WM_APP_LYRICS => {

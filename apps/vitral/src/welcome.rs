@@ -1,5 +1,6 @@
-//! Boas-vindas do primeiro uso: o vidro "se forma" na tela e, em 3 passos, a pessoa escolhe
-//! o tema (e claro ou escuro), o idioma e o lugar do dock. Cada escolha vale na hora.
+//! Boas-vindas do primeiro uso: o vidro "se forma" na tela e, em 4 passos, a pessoa escolhe
+//! o tema (e claro ou escuro), o idioma, o lugar do dock e como a barra divide a tela (e se o
+//! Vitral aparece nos prints). Cada escolha vale na hora.
 //! Esc pula; dá para rever pelas Configurações › Diagnóstico.
 
 use std::cell::RefCell;
@@ -19,6 +20,7 @@ use vitral_render::Gpu;
 use crate::draw::{Ctx, hit, rect};
 use crate::glasswin::{GlassWin, panel_params};
 use crate::text;
+use crate::topbar::BarMode;
 
 const TIMER: usize = 1;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
@@ -27,6 +29,8 @@ const W: f32 = 640.0;
 const H: f32 = 430.0;
 /// Quanto tempo o vidro leva para "se formar" ao abrir (s).
 const FORM_S: f32 = 0.75;
+/// Último passo (contando do zero).
+const LAST: usize = 3;
 
 /// O que a pessoa escolheu (a janela principal aplica).
 pub enum Out {
@@ -35,6 +39,10 @@ pub enum Out {
     Lang(&'static str),
     /// Borda do dock (`dock::Edge::key`).
     Edge(&'static str),
+    /// Como a barra divide a tela.
+    Bar(BarMode),
+    /// Aparecer nos prints.
+    Prints(bool),
     Done,
 }
 
@@ -48,6 +56,8 @@ enum Hit {
     Mode(usize),
     Lang(usize),
     Edge(usize),
+    Bar(usize),
+    Prints,
     Back,
     Next,
     Skip,
@@ -65,6 +75,8 @@ struct Welcome {
     mode: &'static str,
     lang: Lang,
     edge: &'static str,
+    bar: BarMode,
+    prints: bool,
     dirty: bool,
 }
 
@@ -73,7 +85,7 @@ thread_local! {
 }
 
 /// Abre as boas-vindas com as escolhas de agora marcadas.
-pub fn open(gpu: &Gpu, prints: bool, theme: &str, mode: &str, edge: &str) -> windows_core::Result<()> {
+pub fn open(gpu: &Gpu, prints: bool, theme: &str, mode: &str, edge: &str, bar: BarMode) -> windows_core::Result<()> {
     close();
     let hmon = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
     let work = crate::sys::monitor_info(hmon).rcWork;
@@ -107,6 +119,8 @@ pub fn open(gpu: &Gpu, prints: bool, theme: &str, mode: &str, edge: &str) -> win
             mode: pick(&MODES, mode),
             lang: vitral_core::i18n::current(),
             edge: EDGES.iter().find(|x| x.0 == edge).map_or(EDGES[0].0, |x| x.0),
+            bar,
+            prints,
             dirty: true,
         })
     });
@@ -150,6 +164,13 @@ impl Welcome {
                     v.push((Hit::Lang(i), rect(x0 + c as f32 * (cw + 8.0 * s), y0 + r as f32 * (ch + 10.0 * s), cw, ch)));
                 }
             }
+            LAST => {
+                let cw = 180.0 * s;
+                for i in 0..BarMode::ALL.len() {
+                    v.push((Hit::Bar(i), rect(x0 + i as f32 * (cw + 10.0 * s), y0, cw, 116.0 * s)));
+                }
+                v.push((Hit::Prints, rect(x0, y0 + 128.0 * s, (W - 80.0) * s, 50.0 * s)));
+            }
             _ => {
                 let cw = 128.0 * s;
                 for i in 0..EDGES.len() {
@@ -173,6 +194,8 @@ impl Welcome {
             Hit::Mode(i) => MODES[i].0 == self.mode,
             Hit::Lang(i) => Lang::ALL[i] == self.lang,
             Hit::Edge(i) => EDGES[i].0 == self.edge,
+            Hit::Bar(i) => BarMode::ALL[i] == self.bar,
+            Hit::Prints => self.prints,
             _ => false,
         }
     }
@@ -217,10 +240,11 @@ impl Welcome {
             let (title, sub) = match step {
                 0 => ("Bem-vindo ao Vitral", "Escolha o visual do vidro. Dá para mudar quando quiser."),
                 1 => ("Idioma", "Em que idioma o Vitral fala com você?"),
+                LAST => ("A barra de cima", "Como ela divide a tela com as janelas?"),
                 _ => ("Onde fica o dock?", "O dock guarda seus apps. Ele some quando você não precisa."),
             };
-            // Os três pontinhos dos passos.
-            for i in 0..3 {
+            // Os pontinhos dos passos.
+            for i in 0..=LAST {
                 let on = i == step;
                 if on {
                     c.accent(0.95);
@@ -255,7 +279,7 @@ impl Welcome {
                         c.accent(if hov { 1.0 } else { 0.88 });
                         c.fill_round(r, 19.0 * s);
                         c.on_accent(1.0);
-                        text::draw(c.d2d, &c.fonts.button, c.brush, if step == 2 { "Começar" } else { "Próximo" }, r);
+                        text::draw(c.d2d, &c.fonts.button, c.brush, if step == LAST { "Começar" } else { "Próximo" }, r);
                     }
                     _ => {
                         if on {
@@ -336,6 +360,34 @@ impl Welcome {
                                 c.white(0.92);
                                 text::draw(c.d2d, &c.fonts.button, c.brush, EDGES[*i].1, rect(r.left, r.bottom - 38.0 * s, r.right - r.left, 28.0 * s));
                             }
+                            Hit::Bar(i) => {
+                                // Tela com a barra em cima e uma janela embaixo, atrás, ou ocupando tudo.
+                                let scr = rect(r.left + 38.0 * s, r.top + 12.0 * s, r.right - r.left - 76.0 * s, 58.0 * s);
+                                let m = BarMode::ALL[*i];
+                                c.white(0.10);
+                                c.fill_round(scr, 6.0 * s);
+                                let top = if m == BarMode::Reserve { 11.0 * s } else { 3.0 * s };
+                                c.white(0.22);
+                                c.fill_round(rect(scr.left + 3.0 * s, scr.top + top, scr.right - scr.left - 6.0 * s, scr.bottom - scr.top - top - 3.0 * s), 4.0 * s);
+                                // Escondida: só um fio no topo.
+                                let t = if m == BarMode::Hide { 1.5 * s } else { 6.0 * s };
+                                c.accent(if on { 1.0 } else { 0.6 });
+                                c.fill_round(rect(scr.left + 3.0 * s, scr.top + if m == BarMode::Hide { 0.0 } else { 2.5 * s }, scr.right - scr.left - 6.0 * s, t), t * 0.5);
+                                c.white(0.92);
+                                text::draw(c.d2d, &c.fonts.button, c.brush, m.label(), rect(r.left, r.bottom - 38.0 * s, r.right - r.left, 28.0 * s));
+                            }
+                            Hit::Prints => {
+                                let tw = r.right - r.left - 90.0 * s;
+                                c.white(0.94);
+                                text::draw(c.d2d, &c.fonts.title, c.brush, "Aparecer nos prints", rect(r.left + 16.0 * s, r.top + 5.0 * s, tw, 22.0 * s));
+                                c.white(0.6);
+                                text::draw(c.d2d, &c.fonts.small, c.brush, "Também nas gravações. Enquanto estiver ligado, o vidro fica fixo.", rect(r.left + 16.0 * s, r.top + 26.0 * s, tw, 18.0 * s));
+                                let k = rect(r.right - 60.0 * s, r.top + 13.0 * s, 44.0 * s, 24.0 * s);
+                                if on { c.accent(0.95) } else { c.white(0.16) }
+                                c.fill_round(k, 12.0 * s);
+                                c.color(1.0, 1.0, 1.0, 0.96);
+                                c.fill_round(rect(if on { k.right - 21.0 * s } else { k.left + 3.0 * s }, k.top + 3.0 * s, 18.0 * s, 18.0 * s), 9.0 * s);
+                            }
                             _ => {}
                         }
                     }
@@ -362,8 +414,16 @@ impl Welcome {
                 self.edge = EDGES[i].0;
                 out.push(Out::Edge(self.edge));
             }
+            Hit::Bar(i) => {
+                self.bar = BarMode::ALL[i];
+                out.push(Out::Bar(self.bar));
+            }
+            Hit::Prints => {
+                self.prints = !self.prints;
+                out.push(Out::Prints(self.prints));
+            }
             Hit::Back => self.go(self.step.saturating_sub(1)),
-            Hit::Next if self.step < 2 => self.go(self.step + 1),
+            Hit::Next if self.step < LAST => self.go(self.step + 1),
             Hit::Next | Hit::Skip => {
                 out.push(Out::Done);
                 return true;
@@ -438,6 +498,17 @@ impl Welcome {
             _ => (None, false),
         }
     }
+}
+
+/// Vai direto a um passo (demonstração).
+pub fn show_step(step: usize) {
+    OPEN.with(|o| {
+        if let Ok(mut g) = o.try_borrow_mut() {
+            if let Some(w) = g.as_mut() {
+                w.go(step.min(LAST));
+            }
+        }
+    });
 }
 
 pub fn close() {

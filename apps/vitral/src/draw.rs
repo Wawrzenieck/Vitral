@@ -43,6 +43,11 @@ impl Ctx<'_> {
             self.color(1.0, 1.0, 1.0, a);
         }
     }
+    /// Cor viva (capa, estado) para texto e traços: no modo claro escurece, para dar leitura.
+    pub fn vivid(&self, (r, g, b): (f32, f32, f32), a: f32) {
+        let k = if crate::appearance::light() { 0.55 } else { 1.0 };
+        self.color(r * k, g * k, b * k, a);
+    }
     /// Cor de destaque do tema.
     pub fn accent(&self, a: f32) {
         let (r, g, b) = crate::appearance::accent();
@@ -620,7 +625,11 @@ fn ambient(c: &Ctx, m: &MediaView, area: D2D_RECT_F, radius: f32, strength: f32)
     let fade = ease_out(m.art_t);
     let Some(bmp) = m.ambient else {
         // Sem capa: um véu suave na cor de destaque.
-        c.color(m.accent[0] * 0.3, m.accent[1] * 0.3, m.accent[2] * 0.3, 0.5 * strength);
+        if crate::appearance::light() {
+            c.color(0.72 + m.accent[0] * 0.28, 0.72 + m.accent[1] * 0.28, 0.72 + m.accent[2] * 0.28, 0.6 * strength);
+        } else {
+            c.color(m.accent[0] * 0.3, m.accent[1] * 0.3, m.accent[2] * 0.3, 0.5 * strength);
+        }
         c.fill_round(area, radius);
         if let Some(prev) = m.ambient_prev.filter(|_| fade < 1.0) {
             ambient_layer(c, m, prev, area, radius, strength * (1.0 - fade));
@@ -632,8 +641,13 @@ fn ambient(c: &Ctx, m: &MediaView, area: D2D_RECT_F, radius: f32, strength: f32)
         ambient_layer(c, m, prev, area, radius, strength * (1.0 - fade));
     }
     ambient_layer(c, m, bmp, area, radius, if m.ambient_prev.is_some() { strength * fade } else { strength });
-    // Véu escuro por cima: o texto continua legível com qualquer capa.
-    c.color(0.0, 0.0, 0.0, 0.30 * strength);
+    // Véu por cima, escuro no modo escuro e claro no claro (onde o texto é escuro): o texto
+    // continua legível com qualquer capa.
+    if crate::appearance::light() {
+        c.color(1.0, 1.0, 1.0, 0.64 * strength);
+    } else {
+        c.color(0.0, 0.0, 0.0, 0.30 * strength);
+    }
     c.fill_round(area, radius);
 }
 
@@ -759,7 +773,7 @@ fn level_bars(c: &Ctx, m: &MediaView, right: f32, cy: f32) {
     let gap = c.s(2.5);
     let hs = m.levels.unwrap_or([0.55, 1.0, 0.75]);
     let mut x = right - (bw * 3.0 + gap * 2.0);
-    c.color(m.accent[0], m.accent[1], m.accent[2], if m.info.playing { 0.95 } else { 0.45 });
+    c.vivid((m.accent[0], m.accent[1], m.accent[2]), if m.info.playing { 0.95 } else { 0.45 });
     for h in hs {
         let hh = (c.s(14.0) * h.clamp(0.0, 1.0)).max(bw);
         c.fill_round(rect(x, cy - hh * 0.5, bw, hh), bw * 0.5);
@@ -858,7 +872,7 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     text::draw(c.d2d, &c.fonts.body, c.brush, &m.info.artist, l.artist);
     let name = svc.map_or(m.info.source.clone(), |(_, n)| n.to_string());
     let src = if m.info.album.is_empty() { name } else { format!("{name} · {}", m.info.album) };
-    c.color(col.0, col.1, col.2, 0.85);
+    c.vivid(col, 0.85);
     text::draw(c.d2d, &c.fonts.small, c.brush, &src, l.source);
 
     // Botões: anterior · tocar/pausar (círculo claro) · próximo, em fila à direita.
@@ -885,7 +899,7 @@ fn expanded_media(c: &Ctx, m: &MediaView, shape: ShapeRect) {
     c.fill_round(rect(kx, cy - c.s(1.5), (l.bar.right - kx).max(0.0), c.s(3.0)), c.s(1.5));
     if known {
         let calm = crate::appearance::reduced_motion() || !m.info.playing;
-        c.color(m.accent[0], m.accent[1], m.accent[2], 0.95);
+        c.vivid((m.accent[0], m.accent[1], m.accent[2]), 0.95);
         let calm = calm || m.scrubbing;
         wave(c, l.bar.left, kx - c.s(3.0), cy, m.wave_phase, if calm { 0.0 } else { c.s(2.6) }, c.s(3.0));
         // Bolinha na posição atual (maior enquanto é arrastada), com uma sombra leve.
@@ -1190,7 +1204,7 @@ fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: Sha
         Some(f) => ring(c, cx, cy, r, f, v.col),
         None if matches!(key, ActKey::Conv(_)) => ring(c, cx, cy, r, INDETERMINATE_ARC, v.col),
         None => {
-            c.color(v.col.0, v.col.1, v.col.2, 0.95);
+            c.vivid(v.col, 0.95);
             text::draw(c.d2d, &c.fonts.icon, c.brush, v.glyph, rect(cx - r - c.s(2.0), shape.y, 2.0 * r + c.s(4.0), shape.h));
         }
     }
@@ -1201,7 +1215,7 @@ fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: Sha
     }
     // Temporizador e cronômetro: só o tempo, grande. Os outros: nome + valor.
     if matches!(key, ActKey::Timer | ActKey::Stopwatch(_)) {
-        c.color(v.col.0, v.col.1, v.col.2, 0.98);
+        c.vivid(v.col, 0.98);
         text::draw(c.d2d, &c.fonts.title, c.brush, &v.value, rect(tx, shape.y, right - tx, shape.h));
         return;
     }
@@ -1209,7 +1223,7 @@ fn compact_activity(c: &Ctx, island: &Island, key: ActKey, e: &Extra, shape: Sha
     c.white(0.95);
     text::draw(c.d2d, &c.fonts.body, c.brush, &v.label, rect(tx, shape.y, right - tx - vw, shape.h));
     if vw > 0.0 {
-        c.color(v.col.0, v.col.1, v.col.2, 0.98);
+        c.vivid(v.col, 0.98);
         text::draw(c.d2d, &c.fonts.body_right, c.brush, &v.short, rect(right - vw, shape.y, vw, shape.h));
     }
 }
@@ -1226,7 +1240,7 @@ fn activity_chip(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra,
     c.white(0.09);
     c.fill_round(r, (r.bottom - r.top) * 0.5);
     let ix = r.left + c.s(6.0);
-    c.color(v.col.0, v.col.1, v.col.2, 0.95);
+    c.vivid(v.col, 0.95);
     text::draw(c.d2d, &c.fonts.small_icon, c.brush, v.glyph, rect(ix, r.top, c.s(14.0), r.bottom - r.top));
     let more = acts.len().saturating_sub(2);
     let label = match (v.short.is_empty(), more) {

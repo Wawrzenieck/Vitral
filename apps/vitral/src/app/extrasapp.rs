@@ -103,7 +103,7 @@ impl App {
             if self.extra_docks.iter().any(|d| d.slot == slot) {
                 continue;
             }
-            let made = Dock::create(hinst, mon, slot, &self.settings, self.opts.prints, self.taskbar_hidden).and_then(|mut d| {
+            let made = Dock::create(hinst, mon, slot, &self.settings, self.print_visible, self.taskbar_hidden).and_then(|mut d| {
                 if let Some(g) = &self.gfx {
                     if let Err(e) = d.init_graphics(&g.gpu) {
                         d.destroy();
@@ -213,7 +213,7 @@ impl App {
         if popup.is_some() || crate::dockcard::hwnd().is_some() {
             let (at, scale) = self.card_place();
             if let Some(g) = &self.gfx {
-                if let Err(e) = crate::dockcard::sync(&g.gpu, popup.as_ref(), at, scale, self.opts.prints) {
+                if let Err(e) = crate::dockcard::sync(&g.gpu, popup.as_ref(), at, scale, self.print_visible) {
                     log::warn!("aviso em cima do dock: {e}");
                     crate::dockcard::drop_now();
                     self.island.popup = None;
@@ -302,7 +302,7 @@ impl App {
         if self.switcher.is_some() || self.hidden_fullscreen {
             return;
         }
-        if let Err(e) = crate::overview::toggle(&g.gpu, self.opts.prints) {
+        if let Err(e) = crate::overview::toggle(&g.gpu, self.print_visible) {
             log::warn!("visão das janelas: {e}");
             crate::overview::close();
         }
@@ -366,7 +366,7 @@ impl App {
     pub(super) fn fall_frame(&mut self) {
         let spots = self.fall_spots();
         let (Some(fall), Some(g)) = (self.fall, &self.gfx) else { return };
-        if let Err(e) = crate::dockweather::frame(&g.gpu, &spots, fall, self.opts.prints) {
+        if let Err(e) = crate::dockweather::frame(&g.gpu, &spots, fall, self.print_visible) {
             crate::dockweather::close();
             self.on_draw_error("neve do dock", &e);
         }

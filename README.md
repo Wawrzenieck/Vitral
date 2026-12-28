@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> **Current version: 0.10.0.** Vitral is constantly updated, with new features and improvements.
+> **Current version: 0.10.1.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 
@@ -118,7 +118,7 @@ light glass) have not been measured yet. Every number, good or bad, is in [BENCH
 
 - No ads and no usage tracking.
 - Settings stay on your PC, in `%APPDATA%\Vitral`.
-- The internet is used only by features that need it, such as lyrics (LRCLIB), weather (Open-Meteo), AI usage and the new version notice (one question to GitHub a day). Lyrics and the version notice are on by default and can be turned off.
+- The internet is used only by features that need it, such as lyrics (LRCLIB), album covers (MusicBrainz, off by default), weather (Open-Meteo), AI usage and the new version notice (one question to GitHub a day). Lyrics and the version notice are on by default and can be turned off.
 - Nothing is injected into Windows Explorer.
 
 ## For developers

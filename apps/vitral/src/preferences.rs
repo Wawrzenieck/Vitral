@@ -43,9 +43,13 @@ const H: f32 = 680.0;
 const RADIUS: f32 = 24.0;
 const SIDE: f32 = 230.0;
 const CX: f32 = 252.0;
+/// Margem à direita das opções.
+const RIGHT_PAD: f32 = 22.0;
 const ROWS_TOP: f32 = 104.0;
 const ROW_H: f32 = 60.0;
 const ROW_GAP: f32 = 8.0;
+/// Quanto a linha cresce quando a explicação ocupa duas.
+const HINT_LINE: f32 = 15.0;
 const PREVIEW_H: f32 = 138.0;
 const OVERVIEW_H: f32 = 184.0;
 const SEARCH_TOP: f32 = 74.0;
@@ -69,6 +73,8 @@ pub enum Action {
     IslandPriority,
     Slim,
     Lyrics,
+    /// Capa pela internet quando o player não manda uma.
+    CoverOnline,
     Dock,
     Magnify,
     DockSize,
@@ -271,7 +277,7 @@ const ROW_GLASS_DOCK: Row = Row(Action::GlassDock, "Vidro ao vivo no dock", "Des
 const ROW_GLASS_BAR: Row = Row(Action::GlassBar, "Vidro ao vivo na barra superior", "Desligado: vidro fixo, sem ler o fundo da tela.");
 const ROW_GLASS_ISLAND: Row = Row(Action::GlassIsland, "Vidro ao vivo na ilha", "Desligado: vidro fixo, sem ler o fundo da tela.");
 const ROW_GLASS_PANELS: Row = Row(Action::GlassPanels, "Vidro ao vivo nos painéis e menus", "Calendário, som, rede, menus, busca e Alt+Tab.");
-const ROW_PRINT: Row = Row(Action::PrintVisible, "Aparecer nos prints", "Troca para o vidro fixo para sair em prints e gravações.");
+const ROW_PRINT: Row = Row(Action::PrintVisible, "Aparecer nos prints", "A barra, o dock, a ilha e os painéis saem em prints e gravações. O vidro fica fixo enquanto isso.");
 const ROW_SEARCH_KEY: Row = Row(Action::SearchKey, "Busca rápida", "Cada clique troca a combinação. As que outro programa já usa são puladas.");
 const ROW_ALT_TAB: Row = Row(Action::AltTab, "Alt+Tab do Vitral", "Troca de janela com miniaturas ao vivo.");
 const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as setas para posicionar janelas.");
@@ -285,6 +291,8 @@ const ROW_CONVERTER: Row = Row(Action::Converter, "Conversor de arquivos", "Ctrl
 const ROW_CLIP_AGE: Row = Row(Action::ClipAge, "Apagar cópias antigas", "O histórico esquece sozinho o que não foi fixado.");
 const ROW_CLIP_IGNORED: Row = Row(Action::ClipIgnored, "Apps ignorados no histórico", "Ctrl+I numa cópia ignora o app. Clique para limpar a lista.");
 const ROW_CLIP_IMAGES: Row = Row(Action::ClipImages, "Guardar imagens copiadas", "Prints e imagens também entram no histórico.");
+const ROW_BARMODE: Row = Row(Action::BarMode, "Espaço na tela", "Reservar um espaço só dela, ficar por cima das janelas ou sumir sozinha até o mouse encostar no topo.");
+const ROW_COVER: Row = Row(Action::CoverOnline, "Buscar a capa na internet", "Só quando o player não manda a capa: envia o nome da música e do artista ao MusicBrainz.");
 const ROW_LYRICS: Row = Row(Action::Lyrics, "Letras sincronizadas", "Consulta o LRCLIB para a música atual.");
 const ROW_NOTIFICATIONS: Row = Row(Action::Notifications, "Notificações na ilha", "Mostra na ilha os avisos dos apps (o texto não sai do PC).");
 const ROW_EXPANDER: Row = Row(Action::TextExpander, "Expansor de texto", "Digite ;obg e vira \"Muito obrigado!\". Lê o teclado só enquanto ligado; nada é salvo.");
@@ -308,7 +316,7 @@ const PAGES: [Page; 22] = [
         icon: "\u{E80F}",
         section: "",
         top: Top::Overview,
-        rows: &[ROW_LANGUAGE, ROW_AUTOSTART, ROW_THEME, ROW_MODE, ROW_DOCK, ROW_BAR, ROW_USAGE],
+        rows: &[ROW_LANGUAGE, ROW_AUTOSTART, ROW_THEME, ROW_MODE, ROW_DOCK, ROW_BAR, ROW_BARMODE, ROW_PRINT, ROW_USAGE],
     },
     Page {
         name: "Conheça",
@@ -369,6 +377,7 @@ const PAGES: [Page; 22] = [
             Row(Action::IslandPriority, "Prioridade das atividades", "O que aparece primeiro. Shift + rodinha troca; botão do meio fixa."),
             Row(Action::Slim, "Ilha discreta", "Mostra uma linha quando não há nada acontecendo."),
             ROW_LYRICS,
+            ROW_COVER,
             ROW_NOTIFICATIONS,
             Row(Action::MicNotice, "Avisar quando um app usar o microfone", "Mostra na ilha o nome e o ícone do app que abriu o microfone."),
             Row(Action::NotifyOnly, "Só na ilha", "Tira da tela os balões e o aviso de volume do Windows; continuam na central de notificações."),
@@ -382,13 +391,14 @@ const PAGES: [Page; 22] = [
         top: Top::Bar,
         rows: &[
             ROW_BAR,
+            ROW_BARMODE,
+            ROW_PRINT,
             Row(Action::Floating, "Grupos flutuantes", "Separa os ícones em cápsulas com espaço entre elas."),
             Row(Action::Stats, "Mostrar CPU e memória", "Adiciona os indicadores do sistema na barra."),
-            Row(Action::BarMode, "Espaço na tela", "Reservar um espaço só dela, ficar por cima das janelas ou sumir sozinha até o mouse encostar no topo."),
             Row(Action::Tray, "Ícones do Windows", "Inclui a área de notificação do sistema na barra."),
             Row(Action::BarDesktop, "Área de trabalho", "A casinha: um clique mostra a área de trabalho."),
             Row(Action::BarGear, "Configurações do Vitral", "A engrenagem. Escondida, use o botão direito da barra."),
-            Row(Action::BarPanel, "Painel de Controle do Windows", "A chave inglesa à esquerda. Não é a central de controle, que fica à direita."),
+            Row(Action::BarPanel, "Painel de Controle do Windows", "A chave inglesa à esquerda, escondida de fábrica. Não é a central de controle, que fica à direita."),
             Row(Action::BarTrash, "Lixeira", "Abre a Lixeira; com um pontinho quando tem algo dentro."),
             Row(Action::BarSearch, "Busca rápida", "A lupa: apps, arquivos e contas."),
             Row(Action::BarPower, "Botão de energia", "Desligar, reiniciar, suspender e bloquear."),
@@ -400,7 +410,7 @@ const PAGES: [Page; 22] = [
             Row(Action::BarVolume, "Volume", "Som, saídas e volume de cada programa."),
             Row(Action::BarBattery, "Bateria", "A porcentagem e o painel de energia."),
             Row(Action::BarLang, "Idioma do teclado", "Só aparece com mais de um teclado instalado."),
-            Row(Action::BarReset, "Itens e ordem de fábrica", "Mostra tudo de novo. Para mudar a ordem, arraste os ícones na própria barra."),
+            Row(Action::BarReset, "Itens e ordem de fábrica", "Volta aos ícones e à ordem de quando o Vitral foi instalado. Para mudar a ordem, arraste os ícones na própria barra."),
         ],
     },
     Page {
@@ -581,6 +591,7 @@ const PAGES: [Page; 22] = [
             ROW_GAME,
             Row(Action::Google, "App do Google no centro", "Fixa o app do Google no meio da tela, acima do dock; o X volta à tela inicial. Sem ele, abre a página de download."),
             ROW_LYRICS,
+            ROW_COVER,
             ROW_NOTIFICATIONS,
         ],
     },
@@ -615,7 +626,7 @@ const PAGES: [Page; 22] = [
         icon: "\u{E72E}",
         section: "Sistema",
         top: Top::None,
-        rows: &[ROW_PRINT, ROW_CLIP_IMAGES, ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_LYRICS, ROW_EXPANDER, ROW_PHONE, ROW_NET, ROW_UPDATE],
+        rows: &[ROW_PRINT, ROW_CLIP_IMAGES, ROW_CLIP_AGE, ROW_CLIP_IGNORED, ROW_LYRICS, ROW_COVER, ROW_EXPANDER, ROW_PHONE, ROW_NET, ROW_UPDATE],
     },
     Page {
         name: "Diagnóstico",
@@ -625,7 +636,7 @@ const PAGES: [Page; 22] = [
         top: Top::None,
         rows: &[
             ROW_USAGE,
-            Row(Action::Welcome, "Rever as boas-vindas", "Mostra de novo os 3 passos do primeiro uso: tema, idioma e lugar do dock."),
+            Row(Action::Welcome, "Rever as boas-vindas", "Mostra de novo os passos do primeiro uso: tema, idioma, dock, barra e prints."),
             ROW_RESTART,
             Row(Action::Export, "Exportar tudo", "Configurações, dock, temas, regras, notas e tarefas num arquivo só, para trocar de PC ou formatar."),
             Row(Action::Import, "Importar uma cópia", "Traz tudo de volta. O que você tem agora fica guardado antes."),
@@ -895,6 +906,10 @@ struct Prefs {
     dwrite: IDWriteFactory,
     h1: IDWriteTextFormat,
     brand: IDWriteTextFormat,
+    /// Explicação das opções quando precisa de duas linhas.
+    hint: IDWriteTextFormat,
+    /// Altura (DIP) de cada opção mostrada: cresce quando a explicação não cabe numa linha.
+    row_hs: Vec<f32>,
     page: usize,
     /// Opção escolhida pelo teclado (na página atual).
     row: usize,
@@ -936,12 +951,31 @@ thread_local! {
     static OPEN: RefCell<Option<Prefs>> = const { RefCell::new(None) };
 }
 
-fn fonts(dwrite: &IDWriteFactory, s: f32) -> windows_core::Result<(IDWriteTextFormat, IDWriteTextFormat)> {
+fn fonts(dwrite: &IDWriteFactory, s: f32) -> windows_core::Result<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)> {
     let ui = w!("Segoe UI");
+    let hint = text::format(dwrite, ui, DWRITE_FONT_WEIGHT_NORMAL, 11.0 * s, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    unsafe {
+        hint.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+        hint.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+    }
     Ok((
         text::format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 26.0 * s, DWRITE_TEXT_ALIGNMENT_LEADING)?,
         text::format(dwrite, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 21.0 * s, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        hint,
     ))
+}
+
+/// Largura que sobra para a explicação de uma opção numa linha de `w` pixels (o resto é da
+/// chave, da etiqueta ou da caixa de texto à direita).
+fn hint_room(dwrite: &IDWriteFactory, button: &IDWriteTextFormat, r: &RowView, w: f32, s: f32) -> f32 {
+    let control = if r.text {
+        (300.0 * s).min(w * 0.55) + 16.0 * s
+    } else if toggle_of(&r.value).is_some() {
+        62.0 * s
+    } else {
+        measure(dwrite, button, &tr(&r.value)).min(220.0 * s) + 56.0 * s
+    };
+    w - 36.0 * s - control
 }
 
 /// Largura do texto em pixels.
@@ -984,7 +1018,7 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
     params.cursor_intensity = 0.07;
     let mut win = GlassWin::new(gpu, RECT { left, top, right: left + w, bottom: top + h }, s, true, prints, params)?;
     win.set_topmost(false);
-    let (h1, brand) = fonts(&gpu.dwrite, s)?;
+    let (h1, brand, hint) = fonts(&gpu.dwrite, s)?;
     win.show_animated(true, 0.5, 0.5);
     unsafe {
         let _ = SetForegroundWindow(win.hwnd);
@@ -996,6 +1030,8 @@ pub fn open(gpu: &Gpu, owner: HWND, prints: bool, snapshot: Snapshot) -> windows
         dwrite: gpu.dwrite.clone(),
         h1,
         brand,
+        hint,
+        row_hs: Vec::new(),
         page: 0,
         row: 0,
         in_tabs: true,
@@ -1270,8 +1306,31 @@ impl Prefs {
     }
 
     fn content_h(&self) -> f32 {
-        let n = self.rows().len() as f32;
-        self.top_h() + (n * (ROW_H + ROW_GAP) - ROW_GAP).max(0.0)
+        self.row_top(self.rows().len()) - ROW_GAP
+    }
+
+    fn row_h(&self, i: usize) -> f32 {
+        self.row_hs.get(i).copied().unwrap_or(ROW_H)
+    }
+
+    /// Onde começa a opção `i` (DIP, a partir do alto do conteúdo).
+    fn row_top(&self, i: usize) -> f32 {
+        self.top_h() + (0..i).map(|k| self.row_h(k) + ROW_GAP).sum::<f32>()
+    }
+
+    /// Mede as opções da página: a explicação que não cabe numa linha ganha a segunda.
+    fn measure_rows(&mut self) {
+        let s = self.s();
+        let w = self.win.size_px().0 - (CX + RIGHT_PAD) * s;
+        let small = self.win.fonts.small.clone();
+        self.row_hs = self
+            .rows()
+            .iter()
+            .map(|r| {
+                let room = hint_room(&self.dwrite, &self.win.fonts.button, r, w, s);
+                if measure(&self.dwrite, &small, &tr(&r.hint)) > room { ROW_H + HINT_LINE } else { ROW_H }
+            })
+            .collect();
     }
 
     fn view_h(&self) -> f32 {
@@ -1334,8 +1393,8 @@ impl Prefs {
             self.set_scroll(0.0);
             return;
         }
-        let top = self.top_h() + self.row as f32 * (ROW_H + ROW_GAP);
-        let bottom = top + ROW_H;
+        let top = self.row_top(self.row);
+        let bottom = top + self.row_h(self.row);
         let view = self.view_h();
         if top < self.scroll_to {
             self.set_scroll(top);
@@ -1685,6 +1744,7 @@ impl Prefs {
         let dt = self.drawn.elapsed().as_secs_f32().clamp(0.004, 0.05);
         self.drawn = Instant::now();
         let mut moving = false;
+        self.measure_rows();
         // Tudo o que o desenho lê, separado da janela (que o vidro precisa mutável).
         let max = self.max_scroll();
         // A lista pode ter encolhido (opção que some): nunca passa do fim.
@@ -1733,7 +1793,8 @@ impl Prefs {
         let moving_ref = &mut moving;
         let edit = &mut self.edit;
         let search = &mut self.search;
-        let (h1, brand, dwrite) = (&self.h1, &self.brand, &self.dwrite);
+        let (h1, brand, hint2, dwrite) = (&self.h1, &self.brand, &self.hint, &self.dwrite);
+        let row_hs = &self.row_hs;
         let mut hits: Vec<(Hit, D2D_RECT_F)> = Vec::new();
         // Chaves das regras: por cima das linhas (o clique na chave não abre o editor).
         let mut switches: Vec<(Hit, D2D_RECT_F)> = Vec::new();
@@ -1847,7 +1908,7 @@ impl Prefs {
             text::draw(d2d, &c.fonts.small, c.brush, concat!("Vitral ", env!("CARGO_PKG_VERSION")), rect(24.0 * s, hp - 34.0 * s, 160.0 * s, 16.0 * s));
 
             // --- cabeçalho ---
-            let right = wp - 22.0 * s;
+            let right = wp - RIGHT_PAD * s;
             // Fechar: círculo de vidro com X (vermelho ao passar o mouse).
             let close = rect(wp - 52.0 * s, 22.0 * s, 30.0 * s, 30.0 * s);
             if hover == Some(Hit::Close) {
@@ -1922,8 +1983,9 @@ impl Prefs {
             for (i, row) in rows.iter().enumerate() {
                 let k = arrive(i + first_row);
                 let c = &Ctx { alpha: whole.alpha * k, ..*whole };
-                let r = rect(CX * s, y + (1.0 - k) * 16.0 * page_dir * s, right - CX * s, ROW_H * s);
-                y += (ROW_H + ROW_GAP) * s;
+                let row_h = row_hs.get(i).copied().unwrap_or(ROW_H);
+                let r = rect(CX * s, y + (1.0 - k) * 16.0 * page_dir * s, right - CX * s, row_h * s);
+                y += (row_h + ROW_GAP) * s;
                 if r.bottom < view.top || r.top > view.bottom {
                     continue;
                 }
@@ -2005,7 +2067,8 @@ impl Prefs {
                 let hint_w = r.right - r.left - 36.0 * s - ctrl_w;
                 let mut tw = hint_w;
                 // Etiqueta de consumo no fim da linha do título.
-                if row.impact > 0 {
+                // Título comprido (alguns idiomas): ele fica inteiro, sem a etiqueta.
+                if row.impact > 0 && measure(dwrite, &c.fonts.title, &tr(&row.title)) + measure(dwrite, &c.fonts.small, &tr(IMPACT_LABEL[row.impact as usize])) + 26.0 * s <= hint_w {
                     let label = tr(IMPACT_LABEL[row.impact as usize]).into_owned();
                     let lw = measure(dwrite, &c.fonts.small, &label);
                     let iw = lw + 18.0 * s;
@@ -2019,7 +2082,11 @@ impl Prefs {
                 c.white(0.96);
                 text::draw(d2d, &c.fonts.title, c.brush, &row.title, rect(r.left + 18.0 * s, r.top + 9.0 * s, tw, 22.0 * s));
                 c.white(0.56);
-                text::draw(d2d, &c.fonts.small, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, hint_w, 18.0 * s));
+                if row_h > ROW_H {
+                    text::draw(d2d, hint2, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, hint_w, 32.0 * s));
+                } else {
+                    text::draw(d2d, &c.fonts.small, c.brush, &row.hint, rect(r.left + 18.0 * s, r.top + 32.0 * s, hint_w, 18.0 * s));
+                }
                 // Só a parte visível recebe clique.
                 let clip = D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r };
                 if clip.bottom > clip.top {

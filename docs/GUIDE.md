@@ -36,6 +36,9 @@ Sits at the top of the main monitor, on Living Glass.
   - **Bars that dance to the sound** are off by default, because they use about 0.5% CPU while music plays.
 - **Synced lyrics** (LRCLIB): the current line shows in the island; open, it also shows the next one. They are on by default and use
   the internet; turn them off in the right-click menu. Lyrics are cached in `%APPDATA%\Vitral\cache\letras`.
+- **Online covers** (off by default): some players send no album cover, or only their own icon. Turn this on in Settings, on the dynamic
+  island page, and Vitral looks the cover up on MusicBrainz and the Cover Art Archive (free, no account). Only in those cases it sends
+  the song and artist names. Covers are cached in `%APPDATA%\Vitral\cache\capas`.
 - **Alerts** for volume, brightness (laptop screen), audio output and headphones (with battery level, if Bluetooth reports it),
   charger, and low battery at 20% and 10%.
 - **Timer:** open the island with no music playing and choose 5, 15, 25 or 45 minutes.
@@ -82,17 +85,22 @@ and turn that option off. No Windows files are changed and nothing is injected i
 
 Icons in glass groups at the sides of the monitor, with the island in the middle. On narrow screens, **More** holds what did not fit.
 Maximized windows stop below the bar. If you prefer, it can float **over windows** or **hide by itself** until the mouse touches the top of
-the screen: right-click the bar, **Screen space**.
+the screen: choose it in the welcome steps, in Settings, or by right-clicking the bar, **Screen space**.
 
-- **Your items, your order:** drag an icon along the bar to move it. Right-click one to hide it, or open **Bar items** to choose what
+- **Your items, your order:** drag an icon along the bar to move it. Right-click any of them to hide it, or open **Bar items** to choose what
   appears. The same switches are in Settings, on the top bar page.
 
-- **Left:** the **house** goes to the desktop and back; the **gear** opens Vitral's settings; the **wrench** opens the Windows Control Panel;
+- **Left:** the **house** goes to the desktop and back; the **gear** opens Vitral's settings (click again to close);
+  the **Recycle Bin** opens on one click and minimizes on the next; the **wrench** opens the Windows Control Panel and is hidden by default
+  (right-click the bar, **Bar items**, to show it);
   the **magnifier** opens Vitral's Start menu (right-click: system menu); the **power button** has shut down, restart, sleep, lock and
   sign out; then the app in use, virtual desktops when there is more than one, and an information group with AI usage, focus, weather and, optionally,
   CPU and memory.
 - **Right:** **system tray** icons (click, right-click and tooltips work as usual), network, sound, battery, date and time.
-- **Control center** (the two little switches) puts network, sound, brightness and microphone in one panel.
+- **Control center** (the two little switches) puts network, sound, brightness and microphone in one panel. A click turns things on or off;
+  **holding** (or clicking the name below) opens the list of networks or devices, or the sound panel, right there.
+- **Show in screenshots:** by default Vitral stays out of screenshots and recordings, so the glass never captures itself. The option (welcome
+  steps, Settings, or the P key on the island) covers the bar, the dock, the island and the panels; while it is on, the glass is static.
 - **Network** opens connections: Wi-Fi, Bluetooth, projecting, airplane mode, hotspot and VPN. **Wi-Fi networks** lists the networks nearby,
   and you connect right there, password included. **Bluetooth devices** lists the paired ones, and headphones and speakers have a connect
   button. Company networks and pairing something new still open in Windows. On recent versions of Windows 11, the network list needs

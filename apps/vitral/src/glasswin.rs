@@ -77,9 +77,7 @@ impl GlassWin {
             }
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             let hwnd = CreateWindowExW(ex, class, w!("Vitral"), WS_POPUP, rect.left, rect.top, w, h, None, None, Some(hinst.into()), None)?;
-            if !prints {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
+            crate::sys::guard_capture(hwnd, prints);
             let made = (|| -> windows_core::Result<_> {
                 let surface = Surface::new(gpu, hwnd, w.max(1) as u32, h.max(1) as u32)?;
                 let glass = GlassRenderer::new(gpu)?;

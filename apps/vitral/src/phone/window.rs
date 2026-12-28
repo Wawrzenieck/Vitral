@@ -97,9 +97,7 @@ pub fn show(owner: HWND, url: &str, public: &str, prints: bool) {
         ) else {
             return;
         };
-        if !prints {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
+        crate::sys::guard_capture(hwnd, prints);
         let font = make_font(px(15.0), 400);
         let title = make_font(px(22.0), 600);
         let mut rc = RECT::default();

@@ -312,6 +312,11 @@ pub fn light_target() -> bool {
     LIGHT.load(Relaxed)
 }
 
+/// Modo claro só nesta abertura (demonstração).
+pub fn force_light() {
+    LIGHT.store(true, Relaxed);
+}
+
 /// Cor de destaque atual (azul padrão, a do Windows ou tirada do papel de parede).
 pub fn accent() -> (f32, f32, f32) {
     let c = ACCENT_RGB.load(Relaxed);

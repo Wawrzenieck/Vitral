@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.10.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.10.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -118,7 +118,7 @@ monitor, neve e vidro leve) ainda não foram medidos. Todos os números, bons ou
 
 - Sem anúncios e sem rastreamento de uso.
 - As configurações ficam no seu PC, em `%APPDATA%\Vitral`.
-- Só usam a internet as funções que precisam dela, como letras (LRCLIB), clima (Open-Meteo), uso das IAs e o aviso de versão nova (uma pergunta por dia ao GitHub). As letras e o aviso de versão vêm ligados e podem ser desligados.
+- Só usam a internet as funções que precisam dela, como letras (LRCLIB), capas de álbum (MusicBrainz, desligada por padrão), clima (Open-Meteo), uso das IAs e o aviso de versão nova (uma pergunta por dia ao GitHub). As letras e o aviso de versão vêm ligados e podem ser desligados.
 - Nada é injetado no Explorador do Windows.
 
 ## Para quem programa

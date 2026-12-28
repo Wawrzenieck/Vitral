@@ -335,8 +335,57 @@ pub fn open_trash() {
     open("shell:RecycleBinFolder", "");
 }
 
-pub fn open_control_panel() {
-    open("control.exe", "");
+/// Nomes internos do Windows: a Lixeira e as duas vistas do Painel de Controle.
+const TRASH_ID: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+const PANEL_IDS: [&str; 2] = ["::{26EE0668-A00A-44D7-9371-BEB064C98683}", "::{21EC2020-3AEA-1069-A2DD-08002B30309D}"];
+
+fn is_trash(id: &str) -> bool {
+    id.eq_ignore_ascii_case(TRASH_ID)
+}
+
+fn is_panel(id: &str) -> bool {
+    PANEL_IDS.iter().any(|p| id.get(..p.len()).is_some_and(|i| i.eq_ignore_ascii_case(p)))
+}
+
+/// Clique no ícone da Lixeira: abre; se já está aberta, traz para a frente; se já está na
+/// frente, minimiza (como um app no dock).
+pub fn toggle_trash() {
+    toggle_folder(is_trash, "shell:RecycleBinFolder");
+}
+
+/// O mesmo para o Painel de Controle.
+pub fn toggle_control_panel() {
+    toggle_folder(is_panel, "control.exe");
+}
+
+fn toggle_folder(is: fn(&str) -> bool, target: &'static str) {
+    /// Última vez que mandamos abrir: o Explorer demora um pouco para mostrar a janela.
+    static OPENING: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Quem estava na frente na hora do clique (a barra não toma o foco).
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+        match crate::selection::window_showing(is) {
+            Some(h) if h.0 as isize == front && !unsafe { IsIconic(h) }.as_bool() => crate::apps::minimize(h),
+            Some(h) => crate::apps::activate(h),
+            None => {
+                let mut last = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+                if !last.is_some_and(|(t, at)| t == target && at.elapsed() < Duration::from_secs(2)) {
+                    *last = Some((target, Instant::now()));
+                    open(target, "");
+                }
+            }
+        }
+        if com {
+            unsafe { CoUninitialize() };
+        }
+        BUSY.store(false, Ordering::Release);
+    });
 }
 
 fn size_text(bytes: u64) -> String {
@@ -348,8 +397,40 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// O que a pessoa escolheu das opções da barra, no fim dos menus que são de cada ícone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarPick {
+    None,
+    /// Esconder este ícone.
+    Hide,
+    /// Abrir o menu geral da barra.
+    Menu,
+}
+
+const C_BAR_HIDE: usize = 9001;
+const C_BAR_MENU: usize = 9002;
+
+/// "Esconder: X" e "Opções da barra…" no fim do menu próprio de um ícone.
+pub fn bar_entries(menu: HMENU, label: &str) {
+    unsafe {
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, C_BAR_HIDE, &HSTRING::from(crate::text::trf("Esconder: {}", &vitral_core::i18n::tr(label))));
+        crate::menu::set_icon(menu, C_BAR_HIDE, '\u{ED1A}');
+        let _ = AppendMenuW(menu, MF_STRING, C_BAR_MENU, &crate::text::tw("Opções da barra…"));
+        crate::menu::set_icon(menu, C_BAR_MENU, '\u{E713}');
+    }
+}
+
+pub fn bar_pick(cmd: usize) -> BarPick {
+    match cmd {
+        C_BAR_HIDE => BarPick::Hide,
+        C_BAR_MENU => BarPick::Menu,
+        _ => BarPick::None,
+    }
+}
+
 /// Menu do botão direito na lixeira.
-pub fn trash_menu(owner: HWND, x: i32, y: i32) {
+pub fn trash_menu(owner: HWND, x: i32, y: i32) -> BarPick {
     const C_OPEN: usize = 1;
     const C_EMPTY: usize = 2;
     const C_INFO: usize = 3;
@@ -360,7 +441,7 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
     let _ = trash_full(owner);
     let (n, bytes) = (TRASH_ITEMS.load(Ordering::Relaxed), TRASH_BYTES.load(Ordering::Relaxed));
     let cmd = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
+        let Ok(menu) = CreatePopupMenu() else { return BarPick::None };
         let info = if n == 0 {
             vitral_core::i18n::tr("A lixeira está vazia").into_owned()
         } else if n == 1 {
@@ -390,6 +471,7 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, C_BIN_SETTINGS, &crate::text::tw("Espaço em disco e limpeza"));
         crate::menu::set_icon(menu, C_BIN_SETTINGS, '\u{EDA2}');
+        bar_entries(menu, "Lixeira");
         let _ = SetForegroundWindow(owner);
         let c = crate::menu::track(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, owner);
         let _ = PostMessageW(Some(owner), WM_NULL, Default::default(), Default::default());
@@ -412,6 +494,7 @@ pub fn trash_menu(owner: HWND, x: i32, y: i32) {
         c if c >= C_RESTORE && c < C_RESTORE + recent.len() => restore(&recent[c - C_RESTORE]),
         _ => {}
     }
+    bar_pick(cmd)
 }
 
 /// Atalhos do Painel de Controle: (texto, o que abrir, argumentos, ícone).
@@ -436,9 +519,9 @@ const PANEL: &[(&str, &str, &str, char)] = &[
 ];
 
 /// Menu do botão direito no Painel de Controle.
-pub fn control_menu(owner: HWND, x: i32, y: i32) {
+pub fn control_menu(owner: HWND, x: i32, y: i32) -> BarPick {
     let cmd = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
+        let Ok(menu) = CreatePopupMenu() else { return BarPick::None };
         for (i, (label, _, _, icon)) in PANEL.iter().enumerate() {
             if label.is_empty() {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -447,6 +530,7 @@ pub fn control_menu(owner: HWND, x: i32, y: i32) {
                 crate::menu::set_icon(menu, i + 1, *icon);
             }
         }
+        bar_entries(menu, "Painel de Controle do Windows");
         let _ = SetForegroundWindow(owner);
         let c = crate::menu::track(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, x, y, owner);
         let _ = PostMessageW(Some(owner), WM_NULL, Default::default(), Default::default());
@@ -456,10 +540,19 @@ pub fn control_menu(owner: HWND, x: i32, y: i32) {
     if let Some((_, file, args, _)) = cmd.checked_sub(1).and_then(|i| PANEL.get(i)) {
         open(file, args);
     }
+    bar_pick(cmd)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn folder_ids() {
+        assert!(super::is_trash("::{645ff040-5081-101b-9f08-00aa002f954e}"));
+        assert!(super::is_panel("::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0"));
+        assert!(!super::is_panel("C:\\Windows"));
+        assert!(!super::is_trash("::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
+    }
+
     #[test]
     fn panel_items_have_targets() {
         for (label, file, _, _) in super::PANEL {

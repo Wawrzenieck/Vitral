@@ -349,9 +349,7 @@ fn open(gpu: &Gpu, spot: Spot, fall: Fall, prints: bool) -> windows_core::Result
         )?;
         let made = (|| -> windows_core::Result<_> {
             let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-            if !prints {
-                let _ = SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE);
-            }
+            crate::sys::guard_capture(host, prints);
             let surface = Surface::new(gpu, host, w as u32, h as u32)?;
             let brush = gpu.d2d.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
             Ok((surface, brush))

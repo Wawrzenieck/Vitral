@@ -4,6 +4,7 @@ use windows::Storage::Streams::IRandomAccessStreamReference;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream};
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
+use windows_core::Interface;
 
 /// Lado da capa guardada (px). Pequena de propósito: 128×128×4 = 64 KB.
 pub const ART_SIZE: u32 = 128;
@@ -17,6 +18,33 @@ pub struct Artwork {
     pub accent: [f32; 3],
 }
 
+impl Artwork {
+    /// Parece o ícone do player, e não uma capa? Capa de álbum é um quadrado cheio; ícone de app
+    /// tem os cantos transparentes.
+    pub fn looks_like_icon(&self) -> bool {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0 || h == 0 {
+            return false;
+        }
+        [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].iter().all(|(x, y)| self.bgra.get((y * w + x) * 4 + 3).is_some_and(|a| *a < 40))
+    }
+
+    /// Impressão digital da imagem (FNV-1a), para saber se é sempre a mesma.
+    pub fn fingerprint(&self) -> u64 {
+        self.bgra.iter().step_by(7).fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+    }
+}
+
+/// Uma imagem que já está na memória (baixada).
+pub fn from_bytes(bytes: &[u8]) -> windows_core::Result<Artwork> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        decode(&wic, &stream.cast::<IStream>()?)
+    }
+}
+
 pub fn load(r: &IRandomAccessStreamReference, stage: &dyn Fn(crate::Stage)) -> windows_core::Result<Artwork> {
     stage(crate::Stage::ArtOpen);
     let stream = crate::wait(r.OpenReadAsync()?, crate::STEP_TIMEOUT)?;
@@ -24,7 +52,14 @@ pub fn load(r: &IRandomAccessStreamReference, stage: &dyn Fn(crate::Stage)) -> w
     unsafe {
         let istream: IStream = CreateStreamOverRandomAccessStream(&stream)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = wic.CreateDecoderFromStream(&istream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode(&wic, &istream)
+    }
+}
+
+/// Decodifica, corta para quadrado e reduz.
+unsafe fn decode(wic: &IWICImagingFactory, stream: &IStream) -> windows_core::Result<Artwork> {
+    unsafe {
+        let decoder = wic.CreateDecoderFromStream(stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
@@ -97,5 +132,13 @@ mod tests {
     #[test]
     fn accent_of_empty_is_neutral() {
         assert_eq!(accent_color(&[]), [0.85, 0.85, 0.9]);
+    }
+
+    #[test]
+    fn icons_are_not_covers() {
+        let art = |a: u8| Artwork { width: 4, height: 4, bgra: vec![a; 64], accent: [0.0; 3] };
+        assert!(art(0).looks_like_icon());
+        assert!(!art(255).looks_like_icon());
+        assert_ne!(art(0).fingerprint(), art(255).fingerprint());
     }
 }

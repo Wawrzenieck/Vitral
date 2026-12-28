@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "glass-lab"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -90,7 +90,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vitral"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-convert",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-convert"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "windows 0.101.0",
  "windows-core 0.101.0",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "windows 0.101.0",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-desktop"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-glass"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-guard"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "vitral-shell",
  "windows 0.101.0",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-lyrics"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -171,16 +171,17 @@ dependencies = [
 
 [[package]]
 name = "vitral-media"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
+ "vitral-core",
  "windows 0.101.0",
  "windows-core 0.101.0",
 ]
 
 [[package]]
 name = "vitral-productivity"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -190,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-render"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "windows 0.101.0",
@@ -200,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-setup"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "vitral-core",
@@ -214,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-shell"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "windows 0.101.0",
@@ -223,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-system"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "log",
  "windows 0.101.0",
@@ -233,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "vitral-ui"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "webview2-com"

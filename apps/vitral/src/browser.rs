@@ -115,9 +115,7 @@ fn create(owner: HWND, prints: bool) -> windows_core::Result<Browser> {
             work.left + (work_w - width) / 2, work.top + (work_h - height) / 2, width, height,
             Some(owner), None, Some(module), None,
         )?;
-        if !prints {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
+        crate::sys::guard_capture(hwnd, prints);
         let child = |class, title, id, extended, styles| {
             CreateWindowExW(extended, class, title, WS_CHILD | WS_VISIBLE | styles,
                 0, 0, 0, 0, Some(hwnd), Some(HMENU(id as *mut _)), Some(module), None)

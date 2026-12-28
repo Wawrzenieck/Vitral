@@ -460,9 +460,7 @@ fn open(gpu: &Gpu, f: &Flight, shot: &Shot) -> windows_core::Result<View> {
         )?;
         let made = (|| -> windows_core::Result<_> {
             let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-            if !f.prints {
-                let _ = SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE);
-            }
+            crate::sys::guard_capture(host, f.prints);
             let surface = Surface::new(gpu, host, w as u32, h as u32)?;
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },

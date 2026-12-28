@@ -188,9 +188,7 @@ impl GameOverlay {
                 self.hwnd = hwnd;
                 self.display = Sample::LOADING;
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 246, LWA_ALPHA);
-                if !prints {
-                    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-                }
+                crate::sys::guard_capture(hwnd, prints);
                 self.rect = RECT::default();
             }
             if self.rect != rect {

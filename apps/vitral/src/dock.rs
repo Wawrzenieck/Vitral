@@ -640,6 +640,11 @@ impl Dock {
         self.dirty = true;
     }
 
+    /// "Aparecer nos prints" mudou: as próximas janelas (prévia, bordas) nascem assim.
+    pub fn set_prints(&mut self, prints: bool) {
+        self.prints = prints;
+    }
+
     /// `slot` 0: o dock principal. Outro número: dock extra preso ao monitor `hmon`.
     pub fn create(hinst: HINSTANCE, hmon: HMONITOR, slot: usize, settings: &Settings, prints: bool, taskbar_hidden: bool) -> windows_core::Result<Self> {
         // Monitor escolhido para o dock (1, 2, …); sem escolha, o mesmo da ilha.
@@ -668,9 +673,7 @@ impl Dock {
                 Some(hinst),
                 None,
             )?;
-            if !prints {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
+            crate::sys::guard_capture(hwnd, prints);
             // Arquivos, atalhos e pastas arrastados do Explorador ou da área de trabalho.
             crate::shelf::accept_drops(hwnd);
             // E o aviso do Windows durante o arrastar (para aparecer mesmo escondido).
@@ -1038,9 +1041,7 @@ impl Dock {
                 };
                 // Quase invisível, mas recebe o mouse.
                 let _ = SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA);
-                if !self.prints {
-                    let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
-                }
+                crate::sys::guard_capture(h, self.prints);
                 crate::droptarget::register(h, self.hwnd);
                 self.edges.push((h, mon));
             }

@@ -4,6 +4,7 @@
 //! guarda o estado e avisa a janela com uma mensagem. A thread da interface só lê o estado.
 
 pub mod art;
+pub mod cover;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};

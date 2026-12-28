@@ -8,6 +8,39 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Marca das janelas que obedecem a "aparecer nos prints".
+const CAPTURE_PROP: windows_core::PCWSTR = windows_core::w!("VitralPrints");
+
+/// Janela nova do Vitral: fica fora dos prints (e da nossa própria captura do vidro), a não ser
+/// que a pessoa queira aparecer. Marcada, ela acompanha a opção quando mudar.
+pub fn guard_capture(h: HWND, prints: bool) {
+    unsafe {
+        let _ = SetPropW(h, CAPTURE_PROP, Some(HANDLE(1 as *mut _)));
+        if !prints {
+            if let Err(e) = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) {
+                log::warn!("WDA_EXCLUDEFROMCAPTURE indisponível: {e}");
+            }
+        }
+    }
+}
+
+/// A opção mudou: vale para todas as janelas já abertas.
+pub fn show_in_captures(prints: bool) {
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows_core::BOOL {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && !GetPropW(h, CAPTURE_PROP).is_invalid() {
+                let _ = SetWindowDisplayAffinity(h, if lp.0 != 0 { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
+            }
+        }
+        TRUE
+    }
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(prints as isize));
+    }
+}
+
 pub fn monitors() -> Vec<HMONITOR> {
     unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_core::BOOL {
         let v = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };

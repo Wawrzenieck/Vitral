@@ -148,6 +148,8 @@ impl Item {
         Item::Desktop, Item::Settings, Item::Panel, Item::Trash, Item::Search, Item::Power, Item::App, Item::Desks, Item::Focus, Item::Net, Item::Control, Item::Volume, Item::Battery, Item::Lang,
     ];
     pub const HIDDEN: &'static str = "barra_ocultos";
+    /// Escondidos de fábrica: a chave do Painel de Controle antigo (quase ninguém usa).
+    pub const FACTORY_HIDDEN: &'static str = "painel";
     pub const ORDER: &'static str = "barra_ordem";
 
     pub fn key(self) -> &'static str {
@@ -190,9 +192,12 @@ impl Item {
         }
     }
 
-    /// Os itens escondidos pela pessoa.
+    /// Os itens escondidos: os que a pessoa escolheu, ou os de fábrica se nunca mexeu.
     pub fn hidden(settings: &Settings) -> Vec<Item> {
-        let v = list_setting(settings, Item::HIDDEN);
+        let v = match settings.get(Item::HIDDEN) {
+            Some(_) => list_setting(settings, Item::HIDDEN),
+            None => vec![Item::FACTORY_HIDDEN.to_string()],
+        };
         Item::TOGGLES.into_iter().filter(|i| v.iter().any(|k| k == i.key())).collect()
     }
 
@@ -412,8 +417,8 @@ pub(crate) enum PHit {
     AiPin(u8),
     AiHide(u8),
     AiUnhide,
-    /// Abre as Configurações do Windows (central de controle).
-    WinSettings,
+    /// Abre o painel do som no lugar da central de controle.
+    SoundPanel,
     /// Volume e mudo do microfone.
     MicVol,
     MicMute,
@@ -472,6 +477,22 @@ struct Panel {
     ai_keys: Vec<String>,
     /// Rede escolhida na lista (o nome em bytes).
     pick: Option<Vec<u8>>,
+    /// Wi-Fi ou Bluetooth apertado e desde quando: segurando, abre a lista.
+    hold: Option<(PHit, Instant)>,
+    /// O aperto já abriu a lista: soltar o botão não clica em nada.
+    held: bool,
+}
+
+/// Quanto segurar o Wi-Fi ou o Bluetooth para abrir a lista.
+const HOLD: Duration = Duration::from_millis(420);
+
+/// A lista que o botão do rádio abre (segurando, ou com o botão direito).
+fn list_of(h: PHit) -> Option<u8> {
+    match h {
+        PHit::Wifi => Some(TAB_NETWORKS),
+        PHit::Bluetooth => Some(TAB_DEVICES),
+        _ => None,
+    }
 }
 
 /// O que o painel de controle mostra do som: saídas e programas.
@@ -603,8 +624,9 @@ pub struct TopBar {
     assistant_on: bool,
     /// Calendário ampliado, e onde ele abre (o relógio).
     cal_wide: bool,
-    cal_anchor: D2D_RECT_F,
-    reopen_cal: bool,
+    panel_anchor: D2D_RECT_F,
+    /// Painel que abre no próximo quadro, no lugar do que acabou de fechar.
+    reopen: Option<PanelKind>,
     /// Uso das IAs (Codex, Claude, Gemini): lido num thread à parte a cada minuto.
     ai_on: bool,
     ai: Arc<Mutex<Vec<vitral_productivity::aiusage::Usage>>>,
@@ -866,8 +888,8 @@ impl TopBar {
             stats_on: settings.get_bool("barra_cpu_memoria", false),
             assistant_on: crate::assistant::Mode::from_setting(settings.get(crate::assistant::KEY)) != crate::assistant::Mode::Off,
             cal_wide: settings.get_bool("calendario_amplo", false),
-            cal_anchor: D2D_RECT_F::default(),
-            reopen_cal: false,
+            panel_anchor: D2D_RECT_F::default(),
+            reopen: None,
             ai_on: settings.get_bool("uso_ias", true),
             ai: Arc::new(Mutex::new(Vec::new())),
             ai_apps: Arc::new(Mutex::new(None)),
@@ -1333,6 +1355,14 @@ impl TopBar {
         if !visible {
             return hide_wake;
         }
+        let mut hold_wake = None;
+        if let Some((h, since)) = self.panel.as_ref().and_then(|p| p.hold) {
+            if now.duration_since(since) >= HOLD {
+                self.open_held(h);
+            } else {
+                hold_wake = Some(since + HOLD);
+            }
+        }
         let t = now_local();
         if t.wMinute != self.minute {
             self.dirty = true;
@@ -1382,6 +1412,9 @@ impl TopBar {
         if let Some(t) = hide_wake {
             wake = wake.min(t);
         }
+        if let Some(t) = hold_wake {
+            wake = wake.min(t);
+        }
         if let Some((h, since)) = self.hover_since {
             if h.has_tip() && !self.tip_tried {
                 wake = wake.min(since + TIP_DELAY);
@@ -1429,8 +1462,8 @@ impl TopBar {
     }
 
     pub fn frame(&mut self, gpu: &Gpu, capture: Option<&Capture>, quality: Quality, mut tray: Option<&mut Tray>, prod: Option<&Prod>) -> windows_core::Result<()> {
-        if std::mem::take(&mut self.reopen_cal) {
-            let _ = self.open_panel(gpu, PanelKind::Calendar, self.cal_anchor);
+        if let Some(kind) = self.reopen.take() {
+            let _ = self.open_panel(gpu, kind, self.panel_anchor);
         }
         if self.tucked {
             // Escondida: nada a desenhar até o mouse voltar.
@@ -2267,6 +2300,11 @@ impl TopBar {
 
     // ---------- painéis ----------
 
+    /// "Aparecer nos prints" mudou: os próximos painéis e dicas nascem assim.
+    pub fn set_prints(&mut self, prints: bool) {
+        self.prints = prints;
+    }
+
     fn open_panel(&mut self, gpu: &Gpu, kind: PanelKind, anchor: D2D_RECT_F) -> windows_core::Result<()> {
         // Tira o painel do lugar antes de destruí-lo: ao fechar, a janela ainda recebe
         // mensagens (perdeu o foco) e não pode achar o painel pela metade.
@@ -2278,6 +2316,7 @@ impl TopBar {
         }
         self.untuck();
         self.tip = None;
+        self.panel_anchor = anchor;
         let s = self.scale;
         let audio = if matches!(kind, PanelKind::Sound | PanelKind::Control) { AudioView::load() } else { AudioView::default() };
         let (pw, ph) = match kind {
@@ -2357,8 +2396,24 @@ impl TopBar {
             audio,
             ai_keys: Vec::new(),
             pick: None,
+            hold: None,
+            held: false,
         });
         Ok(())
+    }
+
+    /// Segurou o Wi-Fi ou o Bluetooth: a lista aparece no próprio painel.
+    fn open_held(&mut self, h: PHit) {
+        let notify = self.notify;
+        let Some(p) = &mut self.panel else { return };
+        p.hold = None;
+        if let Some(tab) = list_of(h).filter(|_| !p.in_list()) {
+            p.held = true;
+            p.enter_list(tab);
+            load_list(p, notify, true);
+            p.dirty = true;
+            self.dirty = true;
+        }
     }
 
     /// Demonstração: abre um painel como se tivesse clicado.
@@ -2643,14 +2698,19 @@ impl TopBar {
                         }
                     }
                     Some((Hit::More, r)) if msg == WM_LBUTTONUP => req = self.open_overflow(r, gpu, tray),
-                    Some((Hit::Start, r)) if msg == WM_RBUTTONUP => self.system_menu(r),
-                    Some((h @ (Hit::Trash | Hit::Panel), r)) if msg == WM_RBUTTONUP => {
+                    Some((h @ (Hit::Trash | Hit::Panel | Hit::Start), r)) if msg == WM_RBUTTONUP => {
+                        use crate::shellitems::BarPick;
                         let x = self.win.rect.left + (r.left * s) as i32;
                         let y = self.win.rect.top + (r.bottom * s) as i32 + (4.0 * s) as i32;
-                        if h == Hit::Trash {
-                            crate::shellitems::trash_menu(self.hwnd, x, y);
-                        } else {
-                            crate::shellitems::control_menu(self.hwnd, x, y);
+                        let pick = match h {
+                            Hit::Trash => crate::shellitems::trash_menu(self.hwnd, x, y),
+                            Hit::Panel => crate::shellitems::control_menu(self.hwnd, x, y),
+                            _ => self.system_menu(r),
+                        };
+                        match (pick, h.item()) {
+                            (BarPick::Hide, Some(i)) => self.hide_item(settings, i),
+                            (BarPick::Menu, i) => req = self.menu(settings, i),
+                            _ => {}
                         }
                     }
                     Some((h, r)) if msg == WM_LBUTTONUP => req = self.activate_hit(h, r, gpu),
@@ -2723,8 +2783,8 @@ impl TopBar {
         Hit::Start => return Request::Start,
         Hit::Assistant => return Request::Assistant,
         Hit::Desktop => sys::toggle_desktop(self.hmon),
-        Hit::Trash => crate::shellitems::open_trash(),
-        Hit::Panel => crate::shellitems::open_control_panel(),
+        Hit::Trash => crate::shellitems::toggle_trash(),
+        Hit::Panel => crate::shellitems::toggle_control_panel(),
         Hit::Settings => return Request::Preferences,
         Hit::PowerMenu => self.power_menu(r),
         Hit::App => {}
@@ -2735,7 +2795,7 @@ impl TopBar {
             }
         }
         Hit::Clock => {
-            self.cal_anchor = r;
+            self.panel_anchor = r;
             if let Some(g) = gpu {
                 let _ = self.open_panel(g, PanelKind::Calendar, r);
             }
@@ -2906,7 +2966,7 @@ impl TopBar {
         self.dirty = true;
     }
 
-    fn system_menu(&mut self, r: D2D_RECT_F) {
+    fn system_menu(&mut self, r: D2D_RECT_F) -> crate::shellitems::BarPick {
         const ITEMS: &[(&str, &str, char)] = &[
             ("Sobre este computador", "ms-settings:about", '\u{E7F4}'),
             ("Configurações do Windows", "ms-settings:", '\u{E713}'),
@@ -2926,7 +2986,7 @@ impl TopBar {
             ("Desligar", "desligar", '\u{E7E8}'),
         ];
         let cmd = unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
+            let Ok(menu) = CreatePopupMenu() else { return crate::shellitems::BarPick::None };
             for (i, (label, _, icon)) in ITEMS.iter().enumerate() {
                 if label.is_empty() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2937,6 +2997,7 @@ impl TopBar {
                     crate::menu::set_icon(menu, i + 1, *icon);
                 }
             }
+            crate::shellitems::bar_entries(menu, Item::Search.label());
             let x = self.win.rect.left + (r.left * self.scale) as i32;
             let y = self.win.rect.top + (r.bottom * self.scale) as i32 + (4.0 * self.scale) as i32;
             let _ = SetForegroundWindow(self.hwnd);
@@ -2948,6 +3009,7 @@ impl TopBar {
         if let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) {
             run_system(what);
         }
+        crate::shellitems::bar_pick(cmd)
     }
 
     /// Menu do botão de energia.
@@ -2978,6 +3040,14 @@ impl TopBar {
         };
         if let Some((_, what, _)) = cmd.checked_sub(1).and_then(|i| ITEMS.get(i)) {
             run_system(what);
+        }
+    }
+
+    fn hide_item(&mut self, settings: &mut Settings, i: Item) {
+        if !self.hidden.contains(&i) {
+            i.toggle(settings);
+            let _ = settings.save();
+            self.read_items(settings);
         }
     }
 
@@ -3151,13 +3221,11 @@ impl TopBar {
             C_UPDATE => open_uri(crate::updates::PAGE),
             C_HIDE => {
                 if let Some(i) = over {
-                    i.toggle(settings);
-                    let _ = settings.save();
-                    self.read_items(settings);
+                    self.hide_item(settings, i);
                 }
             }
             C_ITEMS_RESET => {
-                settings.set(Item::HIDDEN, "");
+                settings.set(Item::HIDDEN, Item::FACTORY_HIDDEN);
                 settings.set(Item::ORDER, "");
                 let _ = settings.save();
                 self.read_items(settings);
@@ -3457,6 +3525,10 @@ impl TopBar {
             }
             WM_MOUSEMOVE => {
                 p.mouse = Some(pt);
+                // Saiu de cima do botão: não está mais segurando.
+                if p.hold.is_some_and(|(h, _)| hit(p, pt.0, pt.1).map(|(x, _)| x) != Some(h)) {
+                    p.hold = None;
+                }
                 if let Some(d) = p.drag {
                     let r = p.hits.iter().find(|(h, _)| *h == d).map(|(_, r)| *r);
                     if let Some(r) = r {
@@ -3480,6 +3552,11 @@ impl TopBar {
                     apply_slider(h, v, volume, self.hmon, &mut self.brightness, p);
                     p.dirty = true;
                 }
+                p.held = false;
+                p.hold = hit(p, pt.0, pt.1).map(|(h, _)| h).filter(|h| list_of(*h).is_some()).map(|h| (h, Instant::now()));
+                if p.hold.is_some() {
+                    self.dirty = true;
+                }
                 // Caixa de texto: põe o cursor onde clicou.
                 if let Some((PHit::Field(i), _)) = hit(p, pt.0, pt.1) {
                     let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
@@ -3493,6 +3570,10 @@ impl TopBar {
                 (done, req)
             }
             WM_LBUTTONUP => {
+                p.hold = None;
+                if std::mem::take(&mut p.held) {
+                    return (done, req);
+                }
                 if p.drag.take().is_some() {
                     unsafe {
                         let _ = ReleaseCapture();
@@ -3500,7 +3581,7 @@ impl TopBar {
                     return (done, req);
                 }
                 let mut close = false;
-                let mut reopen_cal = false;
+                let mut reopen = None;
                 let h = hit(p, pt.0, pt.1).map(|(h, _)| h);
                 match h {
                     Some(PHit::Bluetooth) => {
@@ -3745,16 +3826,16 @@ impl TopBar {
                         open_uri("ms-settings:batterysaver");
                         close = true;
                     }
-                    Some(PHit::WinSettings) => {
-                        open_uri("ms-settings:");
+                    Some(PHit::SoundPanel) => {
                         close = true;
+                        reopen = Some(PanelKind::Sound);
                     }
                     Some(PHit::CalWide) => {
                         self.cal_wide = !self.cal_wide;
                         settings.set_bool("calendario_amplo", self.cal_wide);
                         let _ = settings.save();
                         close = true;
-                        reopen_cal = true;
+                        reopen = Some(PanelKind::Calendar);
                     }
                     Some(PHit::PrevMonth) => p.month -= 1,
                     Some(PHit::NextMonth) => p.month += 1,
@@ -3821,12 +3902,12 @@ impl TopBar {
                     None => {}
                 }
                 if close {
-                    // O calendário reabre na hora (ampliado/normal): sem animação de saída.
-                    if reopen_cal { drop(self.panel.take()) } else { fade_panel(self.panel.take()) }
+                    // Outro abre no mesmo lugar: sem animação de saída.
+                    if reopen.is_some() { drop(self.panel.take()) } else { fade_panel(self.panel.take()) }
         crate::app::schedule_trim();
                     self.dirty = true;
                     // Reabre no próximo quadro (aqui não temos a placa de vídeo).
-                    self.reopen_cal = reopen_cal;
+                    self.reopen = reopen;
                 } else if let Some(p) = self.panel.as_mut() {
                     p.dirty = true;
                 }
@@ -3840,6 +3921,14 @@ impl TopBar {
                     crate::audioprof::save(&p.audio.profiles);
                     log::info!("som: perfil {} guardado por cima", i + 1);
                     p.dirty = true;
+                }
+                // Botão direito no Wi-Fi ou no Bluetooth: a lista, sem precisar segurar.
+                if let Some(tab) = hit(p, pt.0, pt.1).and_then(|(h, _)| list_of(h)) {
+                    p.hold = None;
+                    p.enter_list(tab);
+                    load_list(p, self.notify, true);
+                    p.dirty = true;
+                    self.dirty = true;
                 }
                 (done, req)
             }
@@ -4840,9 +4929,15 @@ fn draw_audio(c: &Ctx, pw: f32, pad: f32, mut y: f32, hits: &mut Vec<(PHit, D2D_
         hits.push((id, r));
     }
     y += 38.0;
-    let lw = (w - 16.0) / 3.0;
-    for (k, (id, label)) in [(PHit::Mixer, "Mixer do Windows"), (PHit::SoundSettings, "Configurações de som"), (PHit::AudioRestore, "Restaurar")].into_iter().enumerate() {
-        let r = rect(pad + k as f32 * (lw + 8.0), y, lw, 30.0);
+    // Cada botão com a largura do seu texto (em qualquer idioma), para nenhum sair cortado.
+    let links = [(PHit::Mixer, "Mixer do Windows"), (PHit::SoundSettings, "Ajustes de som"), (PHit::AudioRestore, "Restaurar")];
+    let size = |t: &str| 4.0 + vitral_core::i18n::tr(t).chars().map(|ch| if (ch as u32) >= 0x2E80 { 1.9 } else { 1.0 }).sum::<f32>();
+    let total: f32 = links.iter().map(|l| size(l.1)).sum();
+    let mut x = pad;
+    for (id, label) in links {
+        let lw = (w - 16.0) * size(label) / total;
+        let r = rect(x, y, lw, 30.0);
+        x += lw + 8.0;
         link(c, r, hover == Some(id) || (id == PHit::AudioRestore && a.before.is_some() && hover == Some(id)), label);
         hits.push((id, r));
     }
@@ -5315,9 +5410,24 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         let d = 46.0;
         let r = rect(card.left + col * cw + (cw - d) * 0.5, card.top + row * rh + 8.0, d, d);
         round_toggle(c, r, if *on == Some(false) && matches!(id, PHit::Airplane | PHit::Hotspot) { None } else { *on }, hover == Some(*id), g);
-        c.white(0.75);
-        text::draw(c.d2d, &c.fonts.tiny_center, c.brush, title, sr(c, rect(card.left + col * cw + 2.0, r.bottom + 3.0, cw - 4.0, 14.0)));
+        // O nome do Wi-Fi e do Bluetooth abre a lista (segurar o botão também).
+        let list = match id {
+            PHit::Wifi => Some(PHit::Networks),
+            PHit::Bluetooth => Some(PHit::Devices),
+            _ => None,
+        };
+        let name = rect(card.left + col * cw + 2.0, r.bottom + 1.0, cw - 4.0, 18.0);
+        c.white(crate::hoverfx::mix(&name, list.is_some() && hover == list, 0.75, 1.0));
+        let label = match list {
+            Some(_) if title.chars().count() > 13 => format!("{}… ›", title.chars().take(12).collect::<String>().trim_end()),
+            Some(_) => format!("{title} ›"),
+            None => vitral_core::i18n::tr(title).into_owned(),
+        };
+        text::draw(c.d2d, &c.fonts.tiny_center, c.brush, &label, sr(c, rect(name.left, name.top + 2.0, cw - 4.0, 14.0)));
         hits.push((*id, r));
+        if let Some(l) = list {
+            hits.push((l, name));
+        }
     }
     // Barras em pé: brilho (se o monitor deixar) e volume.
     let (lv, muted) = v.vol.unwrap_or((0.0, false));
@@ -5358,8 +5468,8 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
     let low = out.map(|o| o.full.to_lowercase()).unwrap_or_default();
     let og = if ["fone", "headphone", "headset", "buds", "airpods"].iter().any(|k| low.contains(k)) { glyph::HEADPHONE } else { glyph::VOLUME };
     let r = rect(pad + half + gap, y, half, 62.0);
-    wide_tile(c, r, Some(false), hover == Some(PHit::SoundSettings), og, &out_name, &vitral_core::i18n::tr("Saída de som"));
-    hits.push((PHit::SoundSettings, r));
+    wide_tile(c, r, Some(false), hover == Some(PHit::SoundPanel), og, &out_name, &vitral_core::i18n::tr("Saída de som"));
+    hits.push((PHit::SoundPanel, r));
     y += 62.0 + 14.0;
     // Mais chaves: projetar, VPN, mudo e economia de energia.
     let more: [(PHit, Option<bool>, &str, &str); 4] = [
@@ -5378,13 +5488,7 @@ fn draw_control(c: &Ctx, pw: f32, hits: &mut Vec<(PHit, D2D_RECT_F)>, hover: Opt
         hits.push((*id, r));
     }
     y += 50.0 + 5.0 + 15.0 + 14.0;
-    let lw = (pw - pad * 2.0 - 8.0) / 2.0;
-    for (k, (id, label)) in [(PHit::Networks, "Redes Wi-Fi"), (PHit::Devices, "Aparelhos Bluetooth"), (PHit::Mixer, "Som"), (PHit::WinSettings, "Configurações")].into_iter().enumerate() {
-        let r = rect(pad + (k % 2) as f32 * (lw + 8.0), y + (k / 2) as f32 * 40.0, lw, 32.0);
-        pill_link(c, r, hover == Some(id), label);
-        hits.push((id, r));
-    }
-    y + 72.0 + pad
+    y
 }
 
 /// Fundo claro dos itens ligados (como um interruptor aceso).
