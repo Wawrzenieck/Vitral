@@ -53,6 +53,7 @@ fn note(p: &Popup) -> Note {
         Popup::Battery { percent, charging, low } => n(glyph::BOLT, format!("{} {percent}%", t("Bateria")), t(if *low { "Bateria fraca" } else if *charging { "Carregando" } else { "Fora da tomada" })),
         Popup::TimerDone { minutes } => n(glyph::TIMER, t("Tempo esgotado"), format!("{minutes} min")),
         Popup::Pomodoro { next, minutes, .. } => n(glyph::TIMER, t(next), format!("{minutes} min")),
+        Popup::Ask { name, kind, lines, .. } => n(glyph::ROBOT, crate::text::trf(kind.phrase(), name), lines.first().cloned().unwrap_or_default()),
         Popup::Reminder { text, .. } => n(glyph::BELL, t("Lembrete"), text.clone()),
         Popup::Mic { muted, name } => n(if *muted { glyph::MIC_OFF } else { glyph::MIC }, t(if *muted { "Microfone mudo" } else { "Microfone ligado" }), name.clone()),
         Popup::Notice { app, title, body, mic, .. } => {

@@ -52,6 +52,7 @@ mod agents;
 mod appicon;
 mod audioprof;
 mod apps;
+mod ask;
 mod autostart;
 mod browser;
 mod convwheel;
@@ -182,6 +183,11 @@ fn main() {
 
     // Modo "aviso de agente": não abre outra ilha, só avisa a que está aberta.
     if let Some((name, state, text)) = &opts.agent {
+        if state == "perguntar" {
+            ask::run(name);
+            // Sempre 0: um erro aqui não pode virar "negado" no Claude Code.
+            std::process::exit(0);
+        }
         let detected = opts.agent_project.is_none().then(agents::detect_project).flatten();
         let project = opts.agent_project.as_deref().or(detected.as_deref()).unwrap_or("");
         let ok = send_agent(name, state, text, project, opts.agent_session.as_deref().unwrap_or(""));

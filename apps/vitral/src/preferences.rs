@@ -99,6 +99,8 @@ pub enum Action {
     Assistant,
     AgentBoard,
     KeepAwake,
+    ClaudeNotices,
+    ClaudeAsk,
     AiUsage,
     Phone,
     UiSounds,
@@ -566,6 +568,8 @@ const PAGES: [Page; 22] = [
         top: Top::None,
         rows: &[
             Row(Action::AgentBoard, "Sessões de agentes", "Vê quem está trabalhando, aguardando ou concluiu."),
+            Row(Action::ClaudeNotices, "Avisos do Claude Code", "A ilha mostra quando ele trabalha, termina ou precisa de você."),
+            Row(Action::ClaudeAsk, "Permitir ou negar pela ilha", "Quando o Claude Code pedir permissão, responda na ilha, sem abrir o terminal."),
             Row(Action::KeepAwake, "Manter o PC acordado", "Evita a suspensão automática enquanto há agentes trabalhando."),
             Row(Action::AiUsage, "Uso das IAs", "Mantém o painel de limites acessível pela barra superior."),
         ],

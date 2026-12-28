@@ -105,6 +105,8 @@ pub enum Popup {
     LowBattery { name: String, percent: u8 },
     /// Aviso de uma regra do Vitral Flow (clique abre o arquivo, se houver).
     Flow { title: String, text: String, path: Option<std::path::PathBuf> },
+    /// Um agente de IA pede permissão: botões Permitir e Negar (`cut`: o pedido não coube inteiro).
+    Ask { id: u64, name: String, project: String, kind: crate::ask::Kind, lines: Vec<String>, cut: bool },
     /// Imagem baixada: botões Converter e Organizar.
     Offer { path: std::path::PathBuf, name: String },
 }
@@ -115,8 +117,14 @@ impl Popup {
         matches!(self, Self::Volume { .. } | Self::Brightness { .. } | Self::Mic { .. } | Self::Lock { .. } | Self::Battery { low: true, .. })
     }
 
+    /// Tem botões: não some nem vira a ilha aberta só porque o mouse passou por cima.
+    fn has_buttons(&self) -> bool {
+        matches!(self, Self::Reminder { .. } | Self::Offer { .. } | Self::Ask { .. })
+    }
+
     pub fn duration(&self) -> Duration {
         match self {
+            Popup::Ask { .. } => crate::ask::WAIT,
             Popup::Volume { .. } | Popup::Brightness { .. } => Duration::from_millis(1600),
             Popup::Device { .. } => Duration::from_millis(3500),
             Popup::Agent { working: true, .. } => Duration::from_millis(2500),
@@ -255,6 +263,10 @@ impl Default for Tab {
     }
 }
 
+/// Pedido de permissão: altura sem as linhas do comando e altura de cada linha (DIP).
+pub const ASK_BASE: f32 = 106.0;
+pub const ASK_LINE: f32 = 16.0;
+
 /// Altura da fileira de abas (DIP).
 pub const TAB_H: f32 = 36.0;
 /// Altura de cada linha das listas (avisos, copiados, prateleira, saídas de som).
@@ -352,6 +364,8 @@ struct Content {
     slim: bool,
     /// O aviso atual é uma notificação (duas linhas, mais largo).
     notice: bool,
+    /// Linhas do pedido de permissão que está na tela.
+    ask: Option<usize>,
     /// O que a pílula mostra primeiro e se há uma segunda atividade ao lado.
     primary: Option<ActKey>,
     chip: bool,
@@ -377,6 +391,7 @@ fn size_of(kind: Kind, c: Content) -> (f32, f32) {
             };
             (base + chip + extra, 34.0)
         }
+        Kind::Popup if c.ask.is_some() => (468.0, ASK_BASE + c.ask.unwrap_or(1) as f32 * ASK_LINE),
         Kind::Popup if c.notice => (440.0, 62.0),
         Kind::Popup => (320.0, 50.0),
         Kind::Expanded if c.agents_panel => (430.0, 108.0 + c.agents.min(AGENT_PAGE) as f32 * 46.0),
@@ -463,6 +478,10 @@ impl Island {
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
             notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. } | Popup::Reminder { .. }, _))),
+            ask: match &self.popup {
+                Some((Popup::Ask { lines, .. }, _)) => Some(lines.len()),
+                _ => None,
+            },
             primary: None,
             chip: false,
             rows: self.rows().len(),
@@ -727,7 +746,9 @@ impl Island {
     }
 
     pub fn show_popup(&mut self, popup: Popup, now: Instant) {
-        if popup.immediate() {
+        // Um pedido de permissão passa na frente dos avisos (menos de outro pedido).
+        let ask = matches!(popup, Popup::Ask { .. }) && !matches!(self.popup, Some((Popup::Ask { .. }, _)));
+        if popup.immediate() || ask {
             if let Some((previous, until)) = self.popup.take() {
                 if until > now && !previous.immediate() {
                     self.pending_popups.truncate(MAX_PENDING_POPUPS - 1);
@@ -745,13 +766,45 @@ impl Island {
             if self.pending_popups.len() == MAX_PENDING_POPUPS {
                 self.pending_popups.pop_front();
             }
-            self.pending_popups.push_back(popup);
+            // Pedidos de permissão vão para o começo da fila, na ordem em que chegaram.
+            if matches!(popup, Popup::Ask { .. }) {
+                let i = self.pending_popups.iter().take_while(|p| matches!(p, Popup::Ask { .. })).count();
+                self.pending_popups.insert(i, popup);
+            } else {
+                self.pending_popups.push_back(popup);
+            }
         }
     }
 
     fn set_popup(&mut self, popup: Popup, now: Instant) {
         let until = now + popup.duration();
         self.popup = Some((popup, until));
+    }
+
+    /// Tira os pedidos de permissão que não estão mais esperando (os números em `open` ficam).
+    pub fn keep_asks(&mut self, open: &[u64], now: Instant) {
+        let gone = |p: &Popup| matches!(p, Popup::Ask { id, .. } if !open.contains(id));
+        self.pending_popups.retain(|p| !gone(p));
+        if self.popup.as_ref().is_some_and(|(p, _)| gone(p)) {
+            self.popup.as_mut().unwrap().1 = now;
+            self.advance_popup(now);
+        }
+    }
+
+    /// Esse pedido está na tela ou na fila?
+    pub fn has_ask(&self, id: u64) -> bool {
+        self.popup.iter().map(|(p, _)| p).chain(&self.pending_popups).any(|p| matches!(p, Popup::Ask { id: x, .. } if *x == id))
+    }
+
+    /// Há quanto tempo o aviso atual está na tela.
+    pub fn popup_age(&self, now: Instant) -> Duration {
+        self.popup.as_ref().map_or(Duration::ZERO, |(p, until)| p.duration().saturating_sub(until.saturating_duration_since(now)))
+    }
+
+    /// Até quando o aviso atual passa na frente da ilha aberta (`None` = até ele acabar).
+    fn popup_front_until(&self) -> Option<Instant> {
+        let (p, until) = self.popup.as_ref()?;
+        if p.has_buttons() && !self.clicked { None } else { Some(*until - p.duration() + Duration::from_millis(1500)) }
     }
 
     /// Um aviso da fila começa a contar quando chega à tela.
@@ -800,8 +853,14 @@ impl Island {
         }
         if let Some(since) = self.hover_since {
             if self.kind != Kind::Expanded && !self.open_on_click_only {
-                let t = since + HOVER_DELAY;
-                d = Some(d.map_or(t, |x| x.min(t)));
+                let mut t = Some(since + HOVER_DELAY);
+                // O mouse já esperou, mas um aviso está na frente: a ilha só abre depois dele.
+                if self.popup.is_some() && since.elapsed() >= HOVER_DELAY {
+                    t = self.popup_front_until();
+                }
+                if let Some(t) = t {
+                    d = Some(d.map_or(t, |x| x.min(t)));
+                }
             }
         }
         if let Some(t) = self.left_at {
@@ -838,7 +897,8 @@ impl Island {
         let grace = self.left_at.is_some_and(|t| now.duration_since(t) < LEAVE_GRACE);
         let open = (self.hovered && (hover_open || self.clicked || self.kind == Kind::Expanded)) || grace;
         // Aviso que chegou com a ilha aberta (ex.: volume pela rodinha) passa na frente.
-        let fresh_popup = self.popup.as_ref().is_some_and(|(p, until)| *until > now + p.duration() - Duration::from_millis(1500));
+        // Os que têm botões ficam até o fim, para dar tempo de clicar.
+        let fresh_popup = self.popup.is_some() && self.popup_front_until().is_none_or(|t| now < t);
         if self.popup.is_some() && (!open || fresh_popup) {
             Kind::Popup
         } else if open {
@@ -980,6 +1040,27 @@ impl Island {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pedido_passa_na_frente_e_espera_o_mouse() {
+        let ask = |id| Popup::Ask { id, name: "IA".into(), project: String::new(), kind: crate::ask::Kind::Shell, lines: vec!["ls".into()], cut: false };
+        let t0 = Instant::now();
+        let mut i = Island::new();
+        i.show_popup(Popup::Reminder { text: "Chá".into(), items: Vec::new() }, t0);
+        i.show_popup(ask(1), t0);
+        i.show_popup(ask(2), t0);
+        assert!(matches!(i.popup, Some((Popup::Ask { id: 1, .. }, _))) && i.has_ask(2));
+        // Com o mouse em cima por muito tempo, os botões continuam lá.
+        i.set_hovered(true, t0);
+        i.update(t0 + Duration::from_secs(10));
+        assert_eq!(i.kind, Kind::Popup);
+        // Respondido o primeiro, vem o segundo; sem nenhum, volta o lembrete.
+        i.keep_asks(&[2], t0 + Duration::from_secs(11));
+        assert!(matches!(i.popup, Some((Popup::Ask { id: 2, .. }, _))));
+        i.keep_asks(&[], t0 + Duration::from_secs(12));
+        assert!(matches!(i.popup, Some((Popup::Reminder { .. }, _))));
+        assert!(!i.has_ask(1) && !i.has_ask(2));
+    }
 
     #[test]
     fn hover_needs_delay_then_expands() {

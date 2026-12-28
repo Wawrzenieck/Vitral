@@ -3063,6 +3063,7 @@ impl TopBar {
         const C_AI_GEMINI: usize = 72;
         const C_AI_CHATGPT: usize = 73;
         const C_HOOKS: usize = 7;
+        const C_HOOKS_ASK: usize = 74;
         const C_KEY: usize = 20; // 20..=23
         const C_START: usize = 24;
         const C_IMAGES: usize = 25;
@@ -3141,8 +3142,10 @@ impl TopBar {
                 }
             }
             if vitral_productivity::agenthooks::claude_present() {
-                let on = vitral_productivity::agenthooks::claude_installed();
-                let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, C_HOOKS, &crate::text::tw("Avisos do Claude Code na ilha"));
+                let (on, ask) = vitral_productivity::agenthooks::claude_installed();
+                let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(menu, check(on), C_HOOKS, &crate::text::tw("Avisos do Claude Code na ilha"));
+                let _ = AppendMenuW(menu, check(ask), C_HOOKS_ASK, &crate::text::tw("Permitir ou negar o Claude Code pela ilha"));
             }
             if !self.search_key.is_empty() || settings.get_bool("busca_rapida", true) {
                 if let Ok(sub) = CreatePopupMenu() {
@@ -3320,20 +3323,7 @@ impl TopBar {
                 self.ai_at = None;
                 self.refresh_ai();
             }
-            C_HOOKS => {
-                let on = !vitral_productivity::agenthooks::claude_installed();
-                let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                match vitral_productivity::agenthooks::set_claude(&exe, on) {
-                    Ok(()) => log::info!("avisos do Claude Code {}", if on { "ligados" } else { "desligados" }),
-                    Err(e) => {
-                        log::warn!("avisos do Claude Code: {e}");
-                        let msg = HSTRING::from(format!("Não deu para mudar os avisos do Claude Code:\n{e}"));
-                        unsafe {
-                            let _ = MessageBoxW(Some(self.hwnd), &msg, w!("Vitral"), MB_OK | MB_ICONWARNING);
-                        }
-                    }
-                }
-            }
+            C_HOOKS | C_HOOKS_ASK => crate::ask::toggle_hooks(self.hwnd, cmd == C_HOOKS_ASK),
             k if (C_KEY..C_KEY + 4).contains(&k) => {
                 settings.set("atalho_busca", crate::app::SEARCH_KEYS[k - C_KEY].1);
                 let _ = settings.save();

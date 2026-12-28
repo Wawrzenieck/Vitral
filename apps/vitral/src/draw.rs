@@ -1585,6 +1585,65 @@ pub fn reminder_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
     [rect(right - bw1 - gap - bw0, y, bw0, bh), rect(right - bw1, y, bw1, bh)]
 }
 
+/// Botões do pedido de permissão: "Ver no terminal", "Negar" e "Permitir". Quando o pedido não
+/// coube (`cut`), não há "Permitir" e o "Ver no terminal" fica no lugar dele.
+pub fn ask_buttons(shape: ShapeRect, scale: f32, cut: bool) -> (D2D_RECT_F, D2D_RECT_F, Option<D2D_RECT_F>) {
+    let s = |v: f32| v * scale;
+    let (bh, gap) = (s(28.0), s(8.0));
+    let (left, right) = (shape.x + s(16.0), shape.x + shape.w - s(16.0));
+    let y = shape.y + shape.h - s(12.0) - bh;
+    if cut {
+        let see = rect(right - s(132.0), y, s(132.0), bh);
+        return (see, rect(see.left - gap - s(84.0), y, s(84.0), bh), None);
+    }
+    let allow = rect(right - s(96.0), y, s(96.0), bh);
+    (rect(left, y, s(132.0), bh), rect(allow.left - gap - s(84.0), y, s(84.0), bh), Some(allow))
+}
+
+/// Cartão "o agente quer fazer isto": quem pede, o pedido inteiro e os botões.
+fn ask_card(c: &Ctx, name: &str, project: &str, kind: crate::ask::Kind, lines: &[String], cut: bool, shape: ShapeRect) {
+    let pad = c.s(16.0);
+    let (left, right) = (shape.x + pad, shape.x + shape.w - pad);
+    let top = shape.y + c.s(11.0);
+    let head = c.s(22.0);
+    c.color(1.0, 0.78, 0.35, 1.0);
+    text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::ROBOT, rect(left, top, c.s(22.0), head));
+    let label = crate::agents::project_label(project);
+    let label_w = if label.is_empty() { 0.0 } else { c.s(120.0) };
+    c.white(0.95);
+    let tx = left + c.s(30.0);
+    text::draw_raw(c.d2d, &c.fonts.title, c.brush, &crate::text::trf(kind.phrase(), name), rect(tx, top, right - label_w - tx, head));
+    c.white(0.55);
+    text::draw_raw(c.d2d, &c.fonts.small_right, c.brush, label, rect(right - label_w, top, label_w, head));
+
+    let line = c.s(crate::island::ASK_LINE);
+    let by = top + head + c.s(7.0);
+    let r = rect(left, by, right - left, line * lines.len() as f32 + c.s(12.0));
+    c.color(0.0, 0.0, 0.0, if crate::appearance::light() { 0.10 } else { 0.30 });
+    c.fill_round(r, c.s(9.0));
+    c.white(0.92);
+    for (i, l) in lines.iter().enumerate() {
+        text::draw_raw(c.d2d, &c.fonts.mono, c.brush, l, rect(r.left + c.s(9.0), by + c.s(6.0) + line * i as f32, r.right - r.left - c.s(12.0), line));
+    }
+
+    let (see, deny, allow) = ask_buttons(shape, c.scale, cut);
+    if cut {
+        c.color(1.0, 0.78, 0.35, 0.95);
+        text::draw(c.d2d, &c.fonts.small, c.brush, "Longo demais para mostrar inteiro", rect(left, see.top, deny.left - left - c.s(8.0), see.bottom - see.top));
+    }
+    pill_button(c, see, "Ver no terminal");
+    pill_button(c, deny, "Negar");
+    if let Some(a) = allow {
+        let (r, g, b) = crate::appearance::accent();
+        c.color(r, g, b, 0.95);
+        c.fill_round(a, (a.bottom - a.top) * 0.5);
+        // Letra clara ou escura, conforme a cor de destaque.
+        let k = if 0.299 * r + 0.587 * g + 0.114 * b > 0.62 { 0.05 } else { 1.0 };
+        c.color(k, k, k, 1.0);
+        text::draw(c.d2d, &c.fonts.button, c.brush, "Permitir", a);
+    }
+}
+
 /// Botões "Converter" e "Organizar" do aviso de imagem baixada.
 pub fn offer_buttons(shape: ShapeRect, scale: f32) -> [D2D_RECT_F; 2] {
     let s = |v: f32| v * scale;
@@ -1692,6 +1751,7 @@ fn popup(c: &Ctx, p: &Popup, shape: ShapeRect, icons: &[(String, ID2D1Bitmap1)])
                 text::draw(c.d2d, &c.fonts.body, c.brush, name, rect(tx + tw, y0, right - tx - tw, h));
             }
         }
+        Popup::Ask { name, project, kind, lines, cut, .. } => ask_card(c, name, project, *kind, lines, *cut, shape),
         Popup::Reminder { text: msg, .. } => {
             c.color(1.0, 0.78, 0.35, 1.0);
             text::draw(c.d2d, &c.fonts.icon_big, c.brush, glyph::BELL, rect(x0, y0, icon_w, h));

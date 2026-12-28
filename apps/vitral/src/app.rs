@@ -175,6 +175,8 @@ pub(crate) const TIMER_TRIM: usize = 13;
 const TIMER_TOASTS: usize = 14;
 /// App do Google: pôr no lugar (logo depois de ele mudar) e procurar o app (a cada 30 s).
 const TIMER_GOOGLE: usize = 15;
+/// Confere se quem pediu permissão pela ilha ainda está esperando (só enquanto há pedidos).
+const TIMER_ASKS: usize = 17;
 const TIMER_GOOGLE_SCAN: usize = 16;
 const HK_GAME_OVERLAY: i32 = 5;
 /// Depois de passar a letra com a rodinha, quanto tempo ela fica parada ali.
@@ -368,6 +370,8 @@ pub struct App {
     params: GlassParams,
     pub island: Island,
     agents: crate::agents::Sessions,
+    /// Pedidos de permissão esperando "Permitir" ou "Negar".
+    asks: Vec<crate::ask::Pending>,
     keep_awake: bool,
     media: Option<Media>,
     volume: Option<VolumeWatcher>,
@@ -797,6 +801,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
             params: island_params(),
             island: Island::new(),
             agents: Default::default(),
+            asks: Vec::new(),
             keep_awake: false,
             media: None,
             volume: None,
@@ -5678,6 +5683,11 @@ impl App {
         use crate::agents::State;
         let now = Instant::now();
         let state = State::parse(state, text);
+        // Ele voltou a trabalhar ou terminou: os pedidos foram respondidos no terminal.
+        if state != State::Waiting && self.asks.iter().any(|a| a.name == name && a.project == project) {
+            self.asks.retain(|a| a.name != name || a.project != project);
+            self.check_asks();
+        }
         let changed = self.agents.update(name, project, session, state, now);
         if changed {
             log::info!("agente {name}: {}", state.label());
@@ -5688,6 +5698,85 @@ impl App {
         if changed && state == State::Done {
             self.flow_event(crate::flow::Trigger::Agent, Payload::Agent(name.chars().take(90).collect()));
         }
+    }
+
+    /// Um agente quer permissão. Devolve `false` se a ilha não pode perguntar agora (escondida,
+    /// tela cheia): aí ele pergunta no terminal, como sempre.
+    fn on_ask(&mut self, parts: &[String]) -> bool {
+        let now = Instant::now();
+        if !self.visible() || self.asks.len() >= 8 {
+            return false;
+        }
+        let Some((ask, kind, detail)) = crate::ask::Pending::new(parts, now) else { return false };
+        let (lines, cut) = crate::ask::layout(&detail);
+        log::info!("agente {}: pediu permissão ({kind:?}{})", ask.name, if cut { ", longo" } else { "" });
+        self.island.show_popup(Popup::Ask { id: ask.id, name: ask.name.clone(), project: ask.project.clone(), kind, lines, cut }, now);
+        self.agents.update(&ask.name, &ask.project, "", crate::agents::State::Waiting, now);
+        self.asks.push(ask);
+        self.agents_changed();
+        self.raise();
+        self.check_asks();
+        true
+    }
+
+    /// Tira da ilha os pedidos já respondidos no terminal ou vencidos.
+    fn check_asks(&mut self) {
+        let now = Instant::now();
+        self.asks.retain(|a| a.waiting(now));
+        let open: Vec<u64> = self.asks.iter().map(|a| a.id).collect();
+        self.island.keep_asks(&open, now);
+        // Um pedido que saiu da fila cheia não fica preso: quem pediu volta para o terminal.
+        self.asks.retain(|a| {
+            let shown = self.island.has_ask(a.id);
+            if !shown {
+                a.answer(crate::ask::Answer::Terminal);
+            }
+            shown
+        });
+        unsafe {
+            if self.asks.is_empty() {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ASKS);
+            } else {
+                SetTimer(Some(self.hwnd), TIMER_ASKS, 1000, None);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Botões do pedido de permissão.
+    fn click_ask(&mut self, x: f32, y: f32) -> bool {
+        use crate::ask::Answer;
+        let Some((Popup::Ask { id, cut, .. }, _)) = &self.island.popup else { return false };
+        if self.island.kind != Kind::Popup {
+            return false;
+        }
+        let (id, cut) = (*id, *cut);
+        let shape = self.island.visible(self.win_size().0, self.scale);
+        let (see, deny, allow) = draw::ask_buttons(shape, self.scale, cut);
+        let answer = if draw::hit(&see, x, y) {
+            Answer::Terminal
+        } else if draw::hit(&deny, x, y) {
+            Answer::Deny
+        } else if allow.is_some_and(|r| draw::hit(&r, x, y)) {
+            Answer::Allow
+        } else {
+            return true;
+        };
+        // O cartão acabou de aparecer embaixo do mouse: esse clique não era para ele.
+        if self.island.popup_age(Instant::now()) < crate::ask::GUARD || self.island.is_animating() {
+            return true;
+        }
+        if let Some(i) = self.asks.iter().position(|a| a.id == id) {
+            let a = self.asks.remove(i);
+            a.answer(answer);
+            log::info!("agente {}: {answer:?}", a.name);
+            if answer != Answer::Terminal {
+                self.agents.update(&a.name, &a.project, "", crate::agents::State::Working, Instant::now());
+            }
+        }
+        self.check_asks();
+        self.agents_changed();
+        true
     }
 
     /// Agente trabalhando: o PC não dorme sozinho (a tela pode apagar). Agente esquecido há 3 h sai.
@@ -5883,6 +5972,11 @@ impl App {
             "bateria-fraca" => self.island.show_popup(Popup::Battery { percent: 9, charging: false, low: true }, now),
             "fim-temporizador" => self.island.show_popup(Popup::TimerDone { minutes: 25 }, now),
             "chamada" => self.island.call = Some((now - Duration::from_secs(754), "Discord".into())),
+            "pedido" | "pedido-longo" => {
+                let text = if what == "pedido" { "git push origin main".to_string() } else { "Get-ChildItem -Recurse C:\\Projetos | Where-Object Length -gt 1MB | Sort-Object Length -Descending; ".repeat(9) };
+                let (lines, cut) = crate::ask::layout(&text);
+                self.island.show_popup(Popup::Ask { id: 1, name: "Claude Code".into(), project: "C:\\Projetos\\Loja".into(), kind: crate::ask::Kind::Shell, lines, cut }, now);
+            }
             "lembrete" => self.island.show_popup(Popup::Reminder { text: "Tomar o remédio".into(), items: vec!["Tomar o remédio".into()] }, now),
             "microfone-mudo" => {
                 self.island.mic_muted = true;
@@ -6238,6 +6332,9 @@ impl App {
         use crate::preferences::{Action, Snapshot};
         let state = |on| if on { "Ligado" } else { "Desligado" };
         let flag = |key, default| self.settings.get_bool(key, default);
+        let claude = vitral_productivity::agenthooks::claude_installed();
+        let present = vitral_productivity::agenthooks::claude_present();
+        let hook = |on| if present { state(on) } else { "Indisponível" };
         let dock_size = dock::ICON_SIZES.iter().find(|x| Some(x.2) == self.settings.get("dock_tamanho")).map_or("Médios", |x| x.0);
         let island_size = SIZES.iter().find(|x| (x.1 - self.size_k).abs() < 0.001).map_or("Normal", |x| x.0);
         let cities_label = {
@@ -6397,6 +6494,8 @@ impl App {
             (Action::DeskEditGroups, "Editar".into()),
             (Action::DeskVirtual, "Criar".into()),
             (Action::AgentBoard, "Ver sessões"),
+            (Action::ClaudeNotices, hook(claude.0)),
+            (Action::ClaudeAsk, hook(claude.1)),
             (Action::KeepAwake, state(flag("agentes_manter_acordado", true))),
             (Action::AiUsage, state(flag("uso_ias", true))),
             (Action::Flow, state(self.flow_on)),
@@ -7375,6 +7474,11 @@ impl App {
                 self.set_visible_state();
                 return;
             }
+            ClaudeNotices | ClaudeAsk => {
+                if vitral_productivity::agenthooks::claude_present() {
+                    crate::ask::toggle_hooks(crate::preferences::hwnd().unwrap_or_default(), action == ClaudeAsk);
+                }
+            }
             KeepAwake => {
                 self.toggle_preference("agentes_manter_acordado", true);
                 self.agents_changed();
@@ -8076,7 +8180,7 @@ unsafe extern "system" fn panel_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 }
 
 /// Lê o texto de um WM_COPYDATA: "agente\x1fnome\x1festado\x1ftexto".
-fn parse_copydata(cds: &COPYDATASTRUCT) -> Option<Vec<String>> {
+pub(crate) fn parse_copydata(cds: &COPYDATASTRUCT) -> Option<Vec<String>> {
     if cds.dwData != crate::COPYDATA_MAGIC || cds.lpData.is_null() || cds.cbData > 64 * 1024 {
         return None;
     }
@@ -8268,7 +8372,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.seek_to_frac(f);
                     return LRESULT(0);
                 }
-                if a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
+                if a.click_ask(x, y) || a.click_flow_popup(x, y) || a.click_reminder_popup(x, y) || a.click_tabs(x, y) || a.click_agents(x, y) || a.click_activities(x, y) || a.click_media(x, y) || a.click_home(x, y) {
                     return LRESULT(0);
                 }
                 if let Some((Popup::Drive { letter, connected: true, .. }, _)) = &a.island.popup {
@@ -8520,6 +8624,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             a.google_check();
                         }
                     }
+                    TIMER_ASKS => a.check_asks(),
                     TIMER_TOASTS => {
                         if a.toasts.as_ref().is_some_and(|t| !crate::toasts::host_alive(t.pid)) {
                             log::info!("notificações: o processo dos balões mudou; observando de novo");
@@ -8778,6 +8883,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if parts.first().map(|s| s.as_str()) == Some("app") && parts.len() >= 3 {
                         a.add_app(Path::new(&parts[2]), parts[1] == "1");
                         return LRESULT(1);
+                    }
+                    if parts.first().map(|s| s.as_str()) == Some("permissao") {
+                        return LRESULT(a.on_ask(&parts) as isize);
                     }
                     if parts.first().map(|s| s.as_str()) == Some("agente") && parts.len() >= 3 {
                         let text = parts.get(3).map(|s| s.as_str()).unwrap_or("");

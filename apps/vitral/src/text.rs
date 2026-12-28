@@ -33,6 +33,8 @@ pub struct Fonts {
     pub body_center: IDWriteTextFormat,
     /// Número grande (Pomodoro, temperatura).
     pub big: IDWriteTextFormat,
+    /// Letras de largura igual (comandos dos agentes).
+    pub mono: IDWriteTextFormat,
 }
 
 pub(crate) fn format(
@@ -87,6 +89,7 @@ impl Fonts {
             tiny_center: format(f, ui, DWRITE_FONT_WEIGHT_BOLD, 7.5 * scale, c)?,
             body_right: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             body_center: format(f, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale, c)?,
+            mono: format(f, w!("Consolas"), DWRITE_FONT_WEIGHT_NORMAL, 12.0 * scale, l)?,
             big: format(f, ui, DWRITE_FONT_WEIGHT_SEMI_LIGHT, 40.0 * scale, c)?,
         })
     }
@@ -100,7 +103,11 @@ pub fn draw(
     text: &str,
     rect: D2D_RECT_F,
 ) {
-    let text = vitral_core::i18n::tr(text);
+    draw_raw(d2d, fmt, brush, &vitral_core::i18n::tr(text), rect);
+}
+
+/// Igual ao `draw`, sem traduzir (comandos: têm de aparecer como são).
+pub fn draw_raw(d2d: &ID2D1DeviceContext, fmt: &IDWriteTextFormat, brush: &ID2D1SolidColorBrush, text: &str, rect: D2D_RECT_F) {
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         d2d.DrawText(&wide, fmt, &rect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);

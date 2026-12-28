@@ -42,6 +42,23 @@ caminho se o `vitral.exe` estiver em outro lugar.
 - **Notification**: o Claude Code está esperando uma resposta ou permissão sua → "precisa de você".
 - **Stop**: terminou de responder → "terminou".
 
+### Permitir ou negar pela ilha
+
+Em **Configurações › Inteligência artificial › Permitir ou negar pela ilha**, o Vitral liga também o
+evento `PermissionRequest`. Quando o Claude Code vai pedir permissão, a ilha mostra o pedido inteiro
+com os botões **Permitir**, **Negar** e **Ver no terminal**.
+
+```json
+"PermissionRequest": [
+  { "hooks": [ { "type": "command", "command": "C:/caminho/do/vitral.exe", "args": ["--agente", "Claude Code", "perguntar"], "timeout": 130 } ] }
+]
+```
+
+- Comando longo demais para caber no cartão: a ilha não oferece "Permitir"; responda no terminal.
+- Mudança de arquivo: a ilha mostra o caminho e quantas linhas entram e saem, não o conteúdo.
+- Sem resposta em 2 minutos, com a ilha escondida ou o Vitral fechado, nada é decidido: o Claude Code
+  pergunta no terminal, como sempre. As regras de permissão dele continuam valendo.
+
 Para testar sem o Claude Code, rode num terminal (PowerShell):
 
 ```powershell
