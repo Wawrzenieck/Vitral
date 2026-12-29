@@ -409,3 +409,8 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 7. **Reunião:** crie um compromisso com link do Meet para daqui a 2 minutos. A ilha oferece Entrar perto da hora (a agenda por link pode demorar até 30 min para atualizar; o calendário também mostra o botão).
 8. **Canto da tela:** Configurações › Área de trabalho › Clique no canto. Escolha um canto e clique nele: as janelas daquele monitor somem; outro clique as traz.
 9. **Claude Code:** Configurações › Inteligência artificial › **Permitir ou negar pela ilha**. Peça algo que precise de permissão e responda pela ilha.
+
+## Versão 0.11.1: menu dos ícones em segundo plano (29/12/2026)
+1. Botão direito no qBittorrent e no Google Drive, na barra: o menu de cada um abre, e a opção de sair funciona.
+2. Clique esquerdo neles: abre a janela, como na barra do Windows.
+3. Repita com outros ícones dali (Lark, spacedesk, Chrome): continuam funcionando.

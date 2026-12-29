@@ -28,6 +28,7 @@ const NIF_MESSAGE: u32 = 0x1;
 const NIF_ICON: u32 = 0x2;
 const NIF_TIP: u32 = 0x4;
 const NIF_STATE: u32 = 0x8;
+const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x1;
 const NIN_SELECT: u32 = WM_USER;
@@ -265,7 +266,7 @@ impl Tray {
                         let state = b[8];
                         let data = u64::from_le_bytes(b[16..24].try_into().unwrap()) as usize;
                         let text = u64::from_le_bytes(b[24..32].try_into().unwrap()) as usize;
-                        // Dados de cada ícone: janela (8), id (4), mensagem (4), reservado (8), ícone (8).
+                        // Dados de cada ícone: janela (8), id (4), mensagem (4), estado (4), versão (4), ícone (8).
                         let mut d = [0u8; 32];
                         if data == 0 || !read(data, &mut d) {
                             continue;
@@ -273,6 +274,9 @@ impl Tray {
                         let owner = HWND(u64::from_le_bytes(d[0..8].try_into().unwrap()) as isize as *mut _);
                         let id = u32::from_le_bytes(d[8..12].try_into().unwrap());
                         let callback = u32::from_le_bytes(d[12..16].try_into().unwrap());
+                        // Sem a versão certa, o clique vai do jeito antigo e o menu de vários programas
+                        // (qBittorrent, Google Drive) não abre.
+                        let version = known_version(u32::from_le_bytes(d[20..24].try_into().unwrap()));
                         let hicon = HICON(u64::from_le_bytes(d[24..32].try_into().unwrap()) as isize as *mut _);
                         let skip = if !IsWindow(Some(owner)).as_bool() {
                             Some("janela fechada")
@@ -281,6 +285,11 @@ impl Tray {
                         } else if self.removed.contains(&(owner, id)) {
                             Some("o programa tirou")
                         } else if let Some(ic) = self.icons.iter_mut().find(|ic| ic.owner == owner && ic.id == id) {
+                            // O aviso da versão pode ter ido só para o Explorer.
+                            if version != 0 && ic.version != version {
+                                log::info!("bandeja: versão {} em vez de {}: {}", version, ic.version, owner_exe(owner));
+                                ic.version = version;
+                            }
                             // Já temos, mas sem imagem (a cópia falhou antes): não pode ficar invisível.
                             if ic.icon.is_invalid() && !hicon.is_invalid() {
                                 ic.icon = copy_or_exe_icon(hicon, owner);
@@ -316,7 +325,7 @@ impl Tray {
                             id,
                             guid: None,
                             callback,
-                            version: 0,
+                            version,
                             hidden: state & TBSTATE_HIDDEN != 0,
                             tip,
                             icon,
@@ -376,27 +385,7 @@ impl Tray {
             // O programa pode trazer o menu/janela dele para a frente.
             let _ = AllowSetForegroundWindow(pid);
         }
-        let seq: &[u32] = match button {
-            Button::Left => &[WM_LBUTTONDOWN, WM_LBUTTONUP],
-            Button::Double => &[WM_LBUTTONDBLCLK, WM_LBUTTONUP],
-            Button::Right => &[WM_RBUTTONDOWN, WM_RBUTTONUP],
-            Button::Hover => &[WM_MOUSEMOVE],
-        };
-        let mut msgs: Vec<u32> = seq.to_vec();
-        if ic.version >= 3 {
-            match button {
-                Button::Left | Button::Double => msgs.push(NIN_SELECT),
-                Button::Right => msgs.push(WM_CONTEXTMENU),
-                Button::Hover => {}
-            }
-        }
-        for m in msgs {
-            let (wp, lp) = if ic.version >= 4 {
-                let xy = ((at.y as u32 & 0xffff) << 16) | (at.x as u32 & 0xffff);
-                (WPARAM(xy as usize), LPARAM((((ic.id & 0xffff) << 16) | (m & 0xffff)) as isize))
-            } else {
-                (WPARAM(ic.id as usize), LPARAM(m as isize))
-            };
+        for (wp, lp) in click_messages(ic.version, ic.id, button, at) {
             unsafe {
                 let _ = SendNotifyMessageW(ic.owner, ic.callback, wp, lp);
             }
@@ -527,7 +516,7 @@ impl Tray {
             }
             NIM_SETVERSION => {
                 if let Some(p) = pos {
-                    self.icons[p].version = read_u32(n, 800);
+                    self.icons[p].version = known_version(read_u32(n, 800));
                 }
                 pos.is_some()
             }
@@ -553,6 +542,49 @@ impl Tray {
             _ => 0,
         }
     }
+}
+
+/// Versões do protocolo que existem: 0 (Windows 95), 3 (2000) e 4 (Vista em diante).
+fn known_version(v: u32) -> u32 {
+    if v <= 4 { v } else { 0 }
+}
+
+/// Os avisos de um clique, na ordem e no formato que o Explorer usa para cada versão.
+fn click_messages(version: u32, id: u32, button: Button, at: POINT) -> Vec<(WPARAM, LPARAM)> {
+    let mut msgs: Vec<u32> = match button {
+        Button::Left => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
+        Button::Double => vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP],
+        Button::Right => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
+        Button::Hover => vec![WM_MOUSEMOVE],
+    };
+    if version >= 3 {
+        match button {
+            Button::Left | Button::Double => msgs.push(NIN_SELECT),
+            Button::Right => msgs.push(WM_CONTEXTMENU),
+            Button::Hover => {}
+        }
+    }
+    let pack = |hi: u32, lo: u32| ((hi & 0xffff) << 16) | (lo & 0xffff);
+    msgs.into_iter()
+        .map(|m| {
+            if version >= 4 {
+                (WPARAM(pack(at.y as u32, at.x as u32) as usize), LPARAM(pack(id, m) as isize))
+            } else {
+                (WPARAM(id as usize), LPARAM(m as isize))
+            }
+        })
+        .collect()
+}
+
+/// O mesmo pedido de "ícone novo", como "ícone mudou" (e sem repetir o balão de aviso).
+fn as_modify(b: &[u8]) -> Option<Vec<u8>> {
+    if read_u32(b, 0) != SIGNATURE || read_u32(b, 4) != NIM_ADD || b.len() < 24 {
+        return None;
+    }
+    let mut v = b.to_vec();
+    v[4..8].copy_from_slice(&NIM_MODIFY.to_le_bytes());
+    v[20..24].copy_from_slice(&(read_u32(b, 20) & !NIF_INFO).to_le_bytes());
+    Some(v)
 }
 
 fn owner_exe(owner: HWND) -> String {
@@ -704,7 +736,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         match (cds.dwData, tray) {
             (1, Some(t)) => {
                 let ours = t.on_notify(data);
-                let theirs = forward_icon(wp, lp);
+                let mut theirs = forward_icon(wp, lp);
+                // "Ícone novo" que o Explorer já tinha: ele recusa, e muitos programas (os feitos em
+                // Qt, como o qBittorrent) desistem antes de dizer a versão deles; depois o menu do
+                // botão direito não abre. Para a nossa barra o ícone é novo e foi aceito.
+                if ours && theirs == Some(0) && let Some(again) = as_modify(data) {
+                    let cds = COPYDATASTRUCT { dwData: 1, cbData: again.len() as u32, lpData: again.as_ptr() as *mut _ };
+                    theirs = forward_icon(wp, LPARAM(&cds as *const _ as isize)).or(theirs);
+                }
                 if theirs.is_none() {
                     t.note_unforwarded(data);
                 }
@@ -751,6 +790,30 @@ pub fn appbar_msg(msg: u32, abd: &mut windows::Win32::UI::Shell::APPBARDATA) -> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn right_click_uses_the_format_of_each_version() {
+        let at = POINT { x: -20, y: 7 };
+        let msgs = |v| click_messages(v, 0x1_2C70, Button::Right, at).iter().map(|(w, l)| (w.0, l.0)).collect::<Vec<_>>();
+        // Antigo: id inteiro e só o botão. O 3 acrescenta o pedido de menu.
+        assert_eq!(msgs(0), [(0x1_2C70, 0x204), (0x1_2C70, 0x205)]);
+        assert_eq!(msgs(3), [(0x1_2C70, 0x204), (0x1_2C70, 0x205), (0x1_2C70, 0x7B)]);
+        // Atual: lugar do mouse no primeiro número; id e aviso juntos no segundo.
+        let xy = 0x0007_FFEC;
+        assert_eq!(msgs(4), [(xy, 0x2C70_0204), (xy, 0x2C70_0205), (xy, 0x2C70_007B)]);
+        assert_eq!(click_messages(4, 0, Button::Left, at).last().unwrap().1.0, 0x400);
+        assert_eq!(known_version(0xDEAD), 0);
+    }
+
+    #[test]
+    fn a_refused_new_icon_is_sent_again_as_a_change() {
+        let mut b = vec![0u8; 8 + 956];
+        b[0..4].copy_from_slice(&SIGNATURE.to_le_bytes());
+        b[20..24].copy_from_slice(&(NIF_MESSAGE | NIF_ICON | NIF_INFO).to_le_bytes());
+        let m = as_modify(&b).unwrap();
+        assert_eq!((read_u32(&m, 4), read_u32(&m, 20), m.len()), (NIM_MODIFY, NIF_MESSAGE | NIF_ICON, b.len()));
+        assert!(as_modify(&m).is_none());
+    }
+
     /// Só lê a bandeja deste PC: todo ícone que o Explorer mostra precisa chegar com imagem,
     /// e um que ficou sem imagem precisa se recuperar na conferência seguinte.
     #[test]
@@ -759,7 +822,7 @@ mod tests {
         let mut t = Tray { hwnd: HWND::default(), icons: Vec::new(), notify: HWND::default(), removed: Vec::new() };
         assert!(t.import_from_explorer() > 0);
         for i in &t.icons {
-            println!("{} {} imagem {}", owner_exe(i.owner), i.tip, !i.icon.is_invalid());
+            println!("{} versão {} imagem {}", owner_exe(i.owner), i.version, !i.icon.is_invalid());
         }
         assert!(t.icons.iter().all(|i| !i.icon.is_invalid()));
         for i in &mut t.icons {
@@ -768,7 +831,11 @@ mod tests {
             }
             i.icon = HICON::default();
         }
+        // A versão perdida também volta.
+        let versions: Vec<u32> = t.icons.iter().map(|i| i.version).collect();
+        t.icons.iter_mut().for_each(|i| i.version = 0);
         assert_eq!(t.import_from_explorer(), 0);
         assert!(t.icons.iter().all(|i| !i.icon.is_invalid() && i.bmp_dirty));
+        assert_eq!(t.icons.iter().map(|i| i.version).collect::<Vec<_>>(), versions);
     }
 }
