@@ -662,3 +662,24 @@ Jogo em tela cheia exclusiva (programa de teste Direct3D 11, `crates/render/exam
 | 0.11.0 | 0 de 3 |
 
 **Falta medir:** 10 minutos da 0.11.0 no uso real, os widgets soltos ligados e o explorador com dois lados e prévia. **Falta testar** jogos de verdade e o Windows 11.
+
+## 2026-12-30 — 0.12.0: visualizador de fotos
+
+Win 10, build release final, fotos de teste, uma leitura de cada. O visualizador é um processo à parte: fechado, 0 MB.
+"Em uso" é a memória privada em uso (a da meta); "reservada" não some quando o Windows recolhe. CPU parado em 3 s.
+
+| Cenário | Abre em | Em uso | Reservada | Depois de 5 s parado (em uso / reservada) | CPU parado |
+|---|---|---|---|---|---|
+| Foto de 6 MP | 0,13 s | 39,7 MB | 44,2 MB | 1,5 / 36,9 MB | 0,00% |
+| Foto de 24 MP | 0,26 s | 46,2 MB | 50,8 MB | 1,5 / 43,4 MB | 0,00% |
+| Foto de 24 MP com zoom | 0,27 s | 85,9 MB | 120,9 MB | 1,5 / 48,8 MB | 0,13% |
+| Passar 9 fotos seguidas | 0,23 s | 65,4 MB | 69,9 MB | 10,2 / 40,0 MB | 0,26% |
+| GIF tocando | 0,20 s | 25,1 MB | 29,4 MB | 9,4 / 29,4 MB | 0,13% |
+| Editor de luz e cor | 0,19 s | 46,6 MB | 51,4 MB | 18,7 / 48,8 MB | 0,13% |
+
+O 1,5 MB com a janela parada é o Windows recolhendo a memória; a reservada é a comparação honesta.
+
+Dock e ilha, 0.11.1 e 0.12.0 abertas ao mesmo tempo, memória reservada, 4 leituras de cada: 56,3 a 57,3 MB contra 56,1 a 57,6 MB. Sem diferença (quem abre primeiro marca um pouco menos).
+O `vitral.exe` passou de 5,8 para 6,6 MB no disco.
+
+**Falta medir:** RAW, PSD e fotos acima de 24 MP, 1 hora de uso seguido e a 0.12.0 instalada no uso real. **Falta testar** no Windows 11.
