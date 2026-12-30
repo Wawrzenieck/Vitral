@@ -14,15 +14,15 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowW, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
 use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 pub const VITRAL: &[u8] = include_bytes!(concat!(env!("VITRAL_PAYLOAD_DIR"), "/vitral.exe"));
@@ -152,7 +152,8 @@ fn wait_exit(pid: u32, timeout: Duration) -> bool {
 unsafe extern "system" fn collect_island(hwnd: HWND, lp: LPARAM) -> BOOL {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
-    if String::from_utf16_lossy(&buf[..n]) == "VitralIsland" {
+    // A janela principal e a do visualizador de fotos (outro processo).
+    if matches!(String::from_utf16_lossy(&buf[..n]).as_str(), "VitralIsland" | "VitralFoto") {
         let list = unsafe { &mut *(lp.0 as *mut Vec<HWND>) };
         list.push(hwnd);
     }
@@ -182,6 +183,14 @@ pub fn close_running(dir: &Path) -> bool {
     let copying = Instant::now();
     while copying_files() && copying.elapsed() < Duration::from_secs(30 * 60) {
         std::thread::sleep(Duration::from_millis(500));
+    }
+    // Uma foto com mudanças não salvas: o visualizador pergunta, e a resposta é da pessoa.
+    let asking = Instant::now();
+    while unsafe { FindWindowW(w!("VitralFoto"), None) }.is_ok() {
+        if asking.elapsed() > Duration::from_secs(5 * 60) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     for pid in pids {
@@ -429,6 +438,29 @@ fn link_points_into(lnk: &Path, dir: &Path) -> bool {
     }
 }
 
+/// Tira o Vitral do "Abrir com" de cada tipo de imagem.
+fn forget_open_with() {
+    unsafe {
+        let mut classes = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Classes"), None, KEY_READ, &mut classes).is_err() {
+            return;
+        }
+        let mut kinds = Vec::new();
+        let mut name = [0u16; 256];
+        loop {
+            let mut n = name.len() as u32;
+            if RegEnumKeyExW(classes, kinds.len() as u32, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            kinds.push(String::from_utf16_lossy(&name[..n as usize]));
+        }
+        for k in kinds.iter().filter(|k| k.starts_with('.')) {
+            let _ = RegDeleteKeyValueW(classes, &HSTRING::from(format!("{k}\\OpenWithProgids")), w!("Vitral.Imagem"));
+        }
+        let _ = RegCloseKey(classes);
+    }
+}
+
 /// Remove o Vitral da pasta `dir`.
 pub fn uninstall(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Result<(), Failure> {
     step(Step::Closing);
@@ -452,9 +484,15 @@ pub fn uninstall(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Resul
             w!("Software\\Classes\\Directory\\shell\\VitralConverter"),
             w!("Software\\Classes\\exefile\\shell\\VitralApps"),
             w!("Software\\Classes\\lnkfile\\shell\\VitralApps"),
+            // O visualizador de fotos na lista de programas do Windows.
+            w!("Software\\Classes\\Vitral.Imagem"),
+            w!("Software\\Classes\\Applications\\vitral.exe"),
+            w!("Software\\Vitral\\Capabilities"),
         ] {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, key);
         }
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, w!("Software\\RegisteredApplications"), w!("Vitral"));
+        forget_open_with();
     }
     for name in ["vitral.exe", "vitral-guard.exe", SETUP_NAME] {
         let p = dir.join(name);

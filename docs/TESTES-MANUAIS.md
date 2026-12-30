@@ -414,3 +414,12 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 1. Botão direito no qBittorrent e no Google Drive, na barra: o menu de cada um abre, e a opção de sair funciona.
 2. Clique esquerdo neles: abre a janela, como na barra do Windows.
 3. Repita com outros ícones dali (Lark, spacedesk, Chrome): continuam funcionando.
+
+## Versão 0.12.0: visualizador de fotos (30/12/2026)
+1. **Virar o padrão:** Configurações › Ferramentas › **Abrir as fotos com o Vitral**. Na tela do Windows, escolha o Vitral. Abra uma foto com dois cliques. Para voltar ao ImageGlass, escolha-o na mesma tela.
+2. **Ver:** roda do mouse amplia onde o mouse está; arraste para passear; setas passam; F11 tela cheia; F5 apresentação.
+3. **Editar:** tecla E. Corte, mexa na luz, desenhe uma seta e use **Salvar cópia**. A foto original ficou igual?
+4. **Girar e Salvar na foto:** use uma cópia de teste, e depois **Desfazer**.
+5. **Comparar:** no explorador do Vitral, escolha duas fotos, botão direito › **Comparar no Vitral**.
+6. **Imprimir** (Ctrl+P) e **usar como papel de parede**: confira o resultado.
+7. **Fotos suas:** uma foto do celular (HEIC, se tiver), uma da câmera (RAW) e um PSD.

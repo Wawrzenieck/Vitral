@@ -135,6 +135,12 @@ Demonstrações sem dados reais: `vitral.exe --prints --demo configuracoes` e `v
 
 ## Novidades recentes
 
+- **Visualizador de fotos**: digite "fotos" na busca, use **Ver e editar no Vitral** no botão direito do explorador, ou torne-o o padrão do Windows em Configurações → Ferramentas → **Abrir as fotos com o Vitral** (o Windows pede que você mesmo escolha na tela que abre).
+  - **Ver:** zoom no ponto do mouse, setas para passar, miniaturas, tela cheia (`F11`), apresentação (`F5`), dados da foto (`I`) e comparar duas fotos. `F1` mostra todos os atalhos.
+  - **Editar** (`E`): cortar, endireitar, girar, espelhar, luz e cor, estilos prontos, desenhar, escrever, pixelar e mudar o tamanho. Tudo tem desfazer.
+  - **Salvar:** por padrão grava uma cópia ao lado. **Salvar na foto** manda a original para a lixeira. Girar um JPG não perde qualidade.
+  - **Abre sozinho:** JPG, PNG, BMP, TIFF, ICO, GIF animado, WebP, SVG, PSD (a imagem final, sem camadas), TGA e QOI. **RAW, HEIC, AVIF e JPEG XL** dependem de extensões da Microsoft; se faltar uma, o visualizador diz qual.
+  - **Limites:** textos dentro de um SVG não aparecem; editar um GIF ou WebP animado salva só o quadro parado; EXR e HDR não abrem.
 - **Explorador de arquivos** (`Ctrl+Alt+E`): dois lados na mesma janela (`Ctrl+D`; `Tab` troca de lado), prévia ao lado da lista (`Alt+P`), Downloads agrupada por data, e ZIP, 7z, RAR e TAR abertos como pastas (`Ctrl+E` extrai). De dentro de um compactado dá para copiar, mas ainda não arrastar para fora; arquivos com senha não abrem.
 - **Widgets em qualquer lugar**: Configurações → Widgets → **Arrumar os widgets**. Arraste cada um, com encaixe nas bordas e nos vizinhos, e escolha tamanho e estilo. Quem não mexer continua com a coluna do canto.
 - **Clique no canto mostra a área de trabalho**: Configurações → Área de trabalho; escolha o canto. Vale para as janelas daquele monitor, e outro clique as traz de volta. Desligado por padrão.

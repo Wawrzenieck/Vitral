@@ -889,6 +889,7 @@ const M_COPY_OTHER: usize = 27;
 const M_MOVE_OTHER: usize = 28;
 const M_DEFAULT: usize = 29;
 const M_SORT: usize = 30;
+const M_VIEWER: usize = 90;
 const ORDERS: [(By, &str); 4] = [(By::Name, "Nome"), (By::Date, "Modificado em"), (By::Kind, "Tipo"), (By::Size, "Tamanho")];
 
 struct Menu(HMENU);
@@ -967,6 +968,11 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
             } else if one.is_some() {
                 m.add(M_WITH, '\u{E7AC}', "Abrir com…", "");
                 m.add(M_LOOK, '\u{E890}', "Prévia rápida", &tr("Espaço"));
+                if files.iter().all(|p| vitral_convert::photo::can_open(p)) {
+                    m.add(M_VIEWER, '\u{E91B}', "Ver e editar no Vitral", "");
+                }
+            } else if files.len() == 2 && files.iter().all(|p| vitral_convert::photo::can_open(p)) {
+                m.add(M_VIEWER, '\u{E91B}', "Comparar no Vitral", "");
             }
             if e.packed().is_some() {
                 m.add(M_DEFAULT, '\u{E8A7}', "Abrir no programa de sempre", "");
@@ -1045,6 +1051,7 @@ pub(super) fn context_menu(at: POINT, on_item: bool) {
             }
             M_WITH => files.first().cloned().into_iter().for_each(open_with),
             M_LOOK => e.out.push(Out::QuickLook(files)),
+            M_VIEWER => crate::viewer::launch(&files),
             M_CUT => e.copy(true),
             M_COPY => e.copy(false),
             M_PASTE => e.paste(),

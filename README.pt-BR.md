@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.11.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.12.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -66,6 +66,7 @@ Fica no topo da tela e cresce quando você precisa.
 ### E o resto
 
 - **Busca rápida:** apps, arquivos, projetos, histórico do que foi copiado, contas e comandos.
+- **Visualizador de fotos:** zoom, girar, cortar, luz e cor, desenhar e comparar lado a lado. Pode ser o visualizador padrão do Windows e, fechado, não usa memória.
 - **Explorador de arquivos:** nativo, com abas, dois lados, prévia e compactados abertos como pastas (`Ctrl+Alt+E`).
 - **Roda de conversão:** converta imagens, documentos, áudio e vídeo, ou reduza uma foto para 200 KB (`Ctrl+Alt+C`).
 - **Captura:** gravação de tela em MP4 ou GIF, anotação, leitura de texto na imagem, régua e conta-gotas.
@@ -73,6 +74,8 @@ Fica no topo da tela e cresce quando você precisa.
 - **Celular:** troque arquivos e controle o PC pela rede local, sem app no celular. Vem desligado.
 - **Jogos:** o Vitral some por completo no monitor do jogo; faixa de FPS, CPU e GPU, e um navegador rápido que fica por cima do jogo.
 - **Visual:** Vidro Líquido e outros temas, claro, escuro ou seguindo o sol, temas instaláveis e pacotes de ícones.
+
+<img src="docs/imagens/pt/fotos.jpg" width="880" alt="Visualizador de fotos com o painel de luz e cor aberto">
 
 | Claro ou escuro | Roda de conversão |
 |---|---|
@@ -159,3 +162,5 @@ Copyright © 2026 Thiago Oliveira.
 
 O Vitral é um programa livre, sob a [Licença Pública Geral GNU (GPL), versão 3](LICENSE). Você pode usar, estudar, mudar e compartilhar.
 Se distribuir uma versão sua, o código dela precisa estar disponível com a mesma licença. O Vitral não tem garantia.
+
+Fotos WebP são lidas com a [image-webp](https://github.com/image-rs/image-webp), sob a licença MIT ou Apache 2.0.

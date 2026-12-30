@@ -147,6 +147,15 @@ It is on by default; turn it off in Settings, "Tell me when a new version is out
 
 ## More features
 
+- **Photo viewer:** type "photos" in the search, use **View and edit in Vitral** in the explorer's right-click menu, or make it the
+  Windows default in Settings, Tools page, **Open photos with Vitral** (Windows asks you to choose it yourself on the screen that opens).
+  - **View:** zoom at the mouse pointer, arrows, thumbnails, full screen (`F11`), slideshow (`F5`), photo details (`I`) and comparing two
+    photos. `F1` shows every shortcut.
+  - **Edit** (`E`): crop, straighten, rotate, mirror, light and color, ready styles, drawing, text, pixelate and resize, all with undo.
+  - **Save:** a copy next to the photo by default. **Save to photo** sends the original to the Recycle Bin. Rotating a JPG loses no quality.
+  - **Opens on its own:** JPG, PNG, BMP, TIFF, ICO, animated GIF, WebP, SVG, PSD (the final image, without layers), TGA and QOI. **RAW, HEIC,
+    AVIF and JPEG XL** need Microsoft extensions; if one is missing, the viewer says which.
+  - **Limits:** text inside an SVG is not shown; editing an animated GIF or WebP saves a still frame only; EXR and HDR do not open.
 - **File explorer** (`Ctrl+Alt+E`): two sides in one window (`Ctrl+D`; `Tab` changes side), a preview beside the list (`Alt+P`), Downloads
   grouped by date, and ZIP, 7z, RAR and TAR opened as folders (`Ctrl+E` extracts). You can copy out of an archive but not drag out of it
   yet; password-protected archives do not open.

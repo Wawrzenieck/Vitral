@@ -621,7 +621,7 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
             close();
             out.push(Out::Changed);
         }
-        Some(After::Launch(p)) => crate::apps::launch(&p.to_string_lossy()),
+        Some(After::Launch(p)) => crate::viewer::open_or_launch(&p),
         Some(After::Drag(files)) => {
             crate::dragout::drag_files(&files);
             with(|e| {
@@ -634,7 +634,7 @@ pub fn handle(msg: u32, wp: WPARAM, lp: LPARAM, gpu: Option<&Gpu>) -> (Option<LR
             view::context_menu(at, on_item);
             with(|e| {
                 match e.after.take() {
-                    Some(After::Launch(p)) => crate::apps::launch(&p.to_string_lossy()),
+                    Some(After::Launch(p)) => crate::viewer::open_or_launch(&p),
                     other => e.after = other,
                 }
                 out.append(&mut e.out);

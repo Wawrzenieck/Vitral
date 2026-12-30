@@ -504,7 +504,19 @@ fn hand_over(files: &[PathBuf]) -> bool {
     }
 }
 
-/// Abre a foto noutro processo, a partir do Vitral (explorador, prateleira…).
+/// As imagens do explorador do Vitral abrem aqui? (configuração "fotos_vitral")
+pub static HERE: AtomicBool = AtomicBool::new(false);
+
+/// O que o explorador abre: imagens aqui, se a pessoa quis; o resto no programa de sempre.
+pub fn open_or_launch(p: &Path) {
+    if HERE.load(Relaxed) && photo::can_open(p) {
+        launch(&[p.to_path_buf()]);
+    } else {
+        crate::apps::launch(&p.to_string_lossy());
+    }
+}
+
+/// Abre a foto noutro processo, a partir do Vitral (explorador, busca…).
 pub fn launch(files: &[PathBuf]) {
     let Ok(exe) = std::env::current_exe() else { return };
     let mut c = std::process::Command::new(exe);

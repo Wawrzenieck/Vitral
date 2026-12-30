@@ -6029,6 +6029,10 @@ impl App {
                 self.open_preferences();
                 crate::preferences::show_page("Área de trabalho");
             }
+            "configuracoes-ferramentas" => {
+                self.open_preferences();
+                crate::preferences::show_page("Ferramentas");
+            }
             "configuracoes-diagnostico" => {
                 self.open_preferences();
                 crate::preferences::show_page("Diagnóstico");
@@ -6041,14 +6045,14 @@ impl App {
                 self.open_explorer(Some(dir));
                 crate::explorer::demo(what);
             }
-            "explorador" | "explorador-grade" | "explorador-inicio" | "explorador-menu" => {
+            "explorador" | "explorador-grade" | "explorador-inicio" | "explorador-menu" | "explorador-foto-menu" => {
                 if what == "explorador-grade" {
                     self.settings.set_bool("explorador_grade", true);
                 }
                 self.settings.set("explorador_tamanho", "1060,680");
                 crate::explorer::demo_quiet();
-                self.open_explorer((what != "explorador-inicio").then(|| PathBuf::from(if what == "explorador-grade" { r"C:\Windows\Web\4K\Wallpaper\Windows" } else { r"C:\Windows" })));
-                if let (true, Some(h)) = (what == "explorador-menu", crate::explorer::hwnd()) {
+                self.open_explorer((what != "explorador-inicio").then(|| PathBuf::from(if matches!(what, "explorador-grade" | "explorador-foto-menu") { r"C:\Windows\Web\4K\Wallpaper\Windows" } else { r"C:\Windows" })));
+                if let (true, Some(h)) = (what.ends_with("-menu"), crate::explorer::hwnd()) {
                     let h = h.0 as isize;
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(1200));
@@ -6662,6 +6666,9 @@ impl App {
             (Action::QuickLook, state(flag("previa_rapida", true))),
             (Action::Explorer, state(flag("explorador", true))),
             (Action::ExplorerOpen, "Abrir"),
+            (Action::PhotosHere, state(flag("fotos_vitral", false))),
+            (Action::PhotosList, state(crate::viewer::assoc::registered())),
+            (Action::PhotosDefault, if crate::viewer::assoc::is_default("jpg") { "É o padrão" } else { "Escolher" }),
             (Action::Welcome, "Abrir"),
             (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
             (Action::Tile, state(flag("janelas_teclado", true))),
@@ -7318,6 +7325,21 @@ impl App {
             ExplorerOpen => {
                 self.open_explorer(None);
                 return;
+            }
+            PhotosHere => {
+                self.toggle_preference("fotos_vitral", false);
+                self.apply_explorer();
+            }
+            PhotosList => {
+                if crate::viewer::assoc::registered() {
+                    crate::viewer::assoc::unregister();
+                } else {
+                    crate::viewer::assoc::register();
+                }
+            }
+            PhotosDefault => {
+                crate::viewer::assoc::register();
+                crate::viewer::assoc::open_settings();
             }
             Welcome => {
                 self.open_welcome();

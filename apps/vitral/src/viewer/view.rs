@@ -432,7 +432,8 @@ impl Viewer {
         // Mudou alguma coisa fora do painel de edição (girou, por exemplo): salvar ou voltar.
         if self.panel.is_none() && self.dirty_edit() && self.compare.is_none() && !self.slides_on() {
             let over = self.can_overwrite();
-            let widths = [92.0, if over { 118.0 } else { 0.0 }, 118.0];
+            let room = |t: &str, min: f32| (self.text_w(&c.fonts.body, &tr(t)) / s + 28.0).max(min);
+            let widths = [room("Desfazer", 92.0), if over { room("Salvar na foto", 118.0) } else { 0.0 }, room("Salvar cópia", 118.0)];
             let w = widths.iter().sum::<f32>() * s + if over { 16.0 } else { 8.0 } * s + 12.0 * s;
             let (mx, y) = ((l.canvas.left + l.canvas.right) / 2.0, l.canvas.top + 12.0 * s);
             let b = rect(mx - w / 2.0, y, w, 42.0 * s);
@@ -1235,15 +1236,18 @@ impl Viewer {
         self.shade_all(c);
         let s = c.scale;
         let (w, h) = self.size;
-        let b = rect(w / 2.0 - 190.0 * s, h / 2.0 - 72.0 * s, 380.0 * s, 144.0 * s);
+        const ANSWERS: [(Hit, &str, bool); 3] = [(Hit::LeaveStay, "Voltar", false), (Hit::LeaveLose, "Não salvar", false), (Hit::LeaveSave, "Salvar cópia", true)];
+        // Os três botões iguais, com lugar para o texto maior (há idiomas bem compridos).
+        let bw = ANSWERS.iter().map(|a| self.text_w(&c.fonts.body, &tr(a.1)) + 28.0 * s).fold(332.0 / 3.0 * s, f32::max);
+        let bx = bw * 3.0 + 48.0 * s;
+        let b = rect((w - bx) / 2.0, h / 2.0 - 72.0 * s, bx, 144.0 * s);
         self.glass(c, b, 16.0 * s);
         self.hit(Hit::Nothing, b);
         c.white(0.96);
-        put(c.d2d, &c.fonts.lyric, c.brush, "Salvar as mudanças?", rect(b.left, b.top + 18.0 * s, 380.0 * s, 26.0 * s));
+        put(c.d2d, &c.fonts.lyric, c.brush, "Salvar as mudanças?", rect(b.left, b.top + 18.0 * s, bx, 26.0 * s));
         c.white(0.60);
-        put(c.d2d, &c.fonts.body_center, c.brush, "A foto original continua como está.", rect(b.left, b.top + 46.0 * s, 380.0 * s, 20.0 * s));
-        let bw = (380.0 - 32.0 - 16.0) / 3.0 * s;
-        for (i, (hit, t, strong)) in [(Hit::LeaveStay, "Voltar", false), (Hit::LeaveLose, "Não salvar", false), (Hit::LeaveSave, "Salvar cópia", true)].into_iter().enumerate() {
+        put(c.d2d, &c.fonts.body_center, c.brush, "A foto original continua como está.", rect(b.left, b.top + 46.0 * s, bx, 20.0 * s));
+        for (i, (hit, t, strong)) in ANSWERS.into_iter().enumerate() {
             self.pill(c, hit, t, rect(b.left + 16.0 * s + i as f32 * (bw + 8.0 * s), b.bottom - 50.0 * s, bw, 34.0 * s), strong, false);
         }
     }

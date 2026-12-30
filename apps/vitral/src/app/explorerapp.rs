@@ -10,6 +10,7 @@ impl App {
     pub(super) fn apply_explorer(&mut self) {
         use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
         let on = self.settings.get_bool("explorador", true);
+        crate::viewer::HERE.store(self.settings.get_bool("fotos_vitral", false), std::sync::atomic::Ordering::Relaxed);
         crate::apps::folders_here(if on { self.hwnd } else { HWND::default() });
         unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), HK_EXPLORER);

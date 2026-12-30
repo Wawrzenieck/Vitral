@@ -57,6 +57,8 @@ pub enum Cmd {
     Ruler,
     /// Explorador de arquivos do Vitral.
     Explorer,
+    /// O visualizador de fotos, sem nenhuma aberta.
+    Photos,
     /// Todas as janelas e áreas de trabalho de uma vez.
     Overview,
     /// Modo leitura: escurece em volta da janela da frente.
@@ -417,6 +419,8 @@ fn files(low: &str, first: &str, raw_rest: &str) -> Option<Vec<Out>> {
         v.push(run(Cmd::Ruler, tr("Régua de pixels").into_owned(), "Arraste; R gira; setas movem 1 px; Esc fecha"));
     } else if starts(&["explorador", "explorer", "arquivos", "files", "file explorer", "archivos", "fichiers", "explorateur", "esplora file"]) {
         v.push(run(Cmd::Explorer, tr("Explorador de arquivos").into_owned(), "Suas pastas numa janela do Vitral (Ctrl+Alt+E)"));
+    } else if starts(&["visualizador", "fotos", "ver fotos", "photos", "photo viewer", "image viewer", "visor de fotos", "visionneuse", "visualizzatore", "просмотр фото", "写真", "照片"]) {
+        v.push(run(Cmd::Photos, tr("Visualizador de fotos").into_owned(), "Ver, cortar, ajustar e desenhar nas suas fotos"));
     } else if starts(&["visao das janelas", "janelas", "todas as janelas", "overview", "all windows", "ventanas", "fenetres", "finestre", "окна", "ウィンドウ", "窗口"]) {
         v.push(run(Cmd::Overview, tr("Visão das janelas").into_owned(), "Ctrl+Alt+J mostra todas as janelas e áreas de trabalho de uma vez."));
     } else if starts(&["modo leitura", "leitura", "reading mode", "modo lectura", "mode lecture", "modalita lettura"]) {
@@ -869,6 +873,7 @@ mod tests {
         assert_eq!(cmds("post-it"), vec![Cmd::Sticky(String::new())]);
         assert_eq!(cmds("régua"), vec![Cmd::Ruler]);
         assert_eq!(cmds("explorador"), vec![Cmd::Explorer]);
+        assert_eq!(cmds("visualizador"), vec![Cmd::Photos]);
         assert_eq!(cmds("celular https://exemplo.com"), vec![Cmd::PhoneSend("https://exemplo.com".into())]);
         assert_eq!(cmds("enviar ao celular Oi, tudo bem?"), vec![Cmd::PhoneSend("Oi, tudo bem?".into())]);
         assert_eq!(cmds("на телефон привет"), vec![Cmd::PhoneSend("привет".into())]);

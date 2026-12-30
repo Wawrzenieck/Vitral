@@ -96,7 +96,10 @@ fn unreadable(ext: &str, e: impl std::fmt::Display) -> Error {
         "avif" => "Para abrir fotos AVIF, o Windows precisa das extensões gratuitas AV1 e HEIF.",
         "jxl" => "Fotos JPEG XL só abrem no Windows 11 (24H2 ou mais novo), com a extensão gratuita da Microsoft.",
         _ if is_raw(ext) => "Para abrir fotos de câmera (RAW), o Windows precisa de uma extensão gratuita.",
-        _ => "Não deu para abrir esta imagem (formato sem suporte no Windows).",
+        // Tipos que todo Windows abre: se não abriu, o problema é o arquivo.
+        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "gif" | "bmp" | "dib" | "tif" | "tiff" | "ico" => "Este arquivo está estragado ou incompleto.",
+        _ if extensions().any(|x| x == ext) => "Não deu para abrir esta imagem (formato sem suporte no Windows).",
+        _ => "Isto não é uma imagem que o Vitral abra.",
     };
     Error::new(m, e)
 }

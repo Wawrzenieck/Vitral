@@ -118,9 +118,38 @@ pub fn open_settings() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// O registro inteiro num canto de teste: o do usuário não é tocado.
+    #[test]
+    fn enters_and_leaves_the_list_cleanly() {
+        let spot = format!("Software\\VitralTeste-{}", std::process::id());
+        let k = create(&spot).unwrap();
+        // Só vale dentro deste processo, enquanto o teste roda.
+        unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(k)).ok().unwrap() };
+        let before = registered();
+        let ok = register();
+        let (now, jpg) = (registered(), read(&format!("{CAPABILITIES}\\FileAssociations"), ".jpg"));
+        let cmd = read(&format!("Software\\Classes\\{PROG}\\shell\\open\\command"), "");
+        let with = read("Software\\Classes\\.png\\OpenWithProgids", PROG);
+        unregister();
+        let (after, gone) = (registered(), read("Software\\Classes\\.png\\OpenWithProgids", PROG));
+        let left = read("Software\\RegisteredApplications", APP);
+        unsafe {
+            RegOverridePredefKey(HKEY_CURRENT_USER, None).ok().unwrap();
+            let _ = RegCloseKey(k);
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&spot));
+        }
+        assert!(!before && ok && now && !after);
+        assert_eq!(jpg.as_deref(), Some(PROG));
+        assert!(cmd.unwrap().ends_with("--ver \"%1\""));
+        assert_eq!(with.as_deref(), Some(""));
+        assert!(gone.is_none() && left.is_none());
+    }
+
     #[test]
     fn offers_the_usual_types() {
-        let t: Vec<String> = super::types().collect();
+        let t: Vec<String> = types().collect();
         for e in [".jpg", ".png", ".webp", ".heic", ".psd", ".svg", ".nef"] {
             assert!(t.iter().any(|x| x == e), "{e}");
         }
