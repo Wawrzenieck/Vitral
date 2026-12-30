@@ -7,9 +7,9 @@
 
 mod drop;
 mod look;
-mod model;
+pub(crate) mod model;
 mod view;
-mod work;
+pub(crate) mod work;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +36,7 @@ use model::{By, Entry, Place};
 use work::{Op, PicJob, PicKey, Then, Typed, Undo, Unpack};
 
 pub use work::{WM_APP_EXPLORER, WM_APP_FOLDER};
+pub(crate) use view::{open_with, properties, show_in_windows};
 
 pub const CLASS_NAME: PCWSTR = w!("VitralArquivos");
 /// Abrir uma pasta aqui (lParam: Box<PathBuf>; 0 = página inicial).

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Variant::{VT_UI1, VT_UI2};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_core::{GUID, HSTRING, Interface};
@@ -22,6 +24,12 @@ pub(crate) fn factory() -> Result<IWICImagingFactory> {
 }
 
 pub(crate) fn load(wic: &IWICImagingFactory, path: &Path) -> Result<Pixels> {
+    // WebP, Photoshop, TGA…: o Windows não abre (ou só com extensão), nós abrimos.
+    let mut head = [0u8; 16];
+    let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    if let Some(own) = crate::extra::sniff(&head[..read], &crate::ext_of(path)) {
+        return crate::extra::load(path, own);
+    }
     unsafe {
         let decoder = wic
             .CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
@@ -46,26 +54,39 @@ pub(crate) fn load(wic: &IWICImagingFactory, path: &Path) -> Result<Pixels> {
     }
 }
 
+/// Número curto guardado nos dados da imagem.
+pub(crate) fn meta_u16(q: &IWICMetadataQueryReader, name: &str) -> Option<u16> {
+    let mut v = PROPVARIANT::default();
+    unsafe {
+        q.GetMetadataByName(&HSTRING::from(name), &mut v).ok()?;
+        let inner = &v.Anonymous.Anonymous;
+        let n = match inner.vt {
+            VT_UI2 => Some(inner.Anonymous.uiVal),
+            VT_UI1 => Some(inner.Anonymous.bVal as u16),
+            _ => None,
+        };
+        let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut v);
+        n
+    }
+}
+
 /// Giro pedido pela etiqueta de orientação (EXIF 274) de JPG, TIFF ou HEIC.
 fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
-    let read = |q: &IWICMetadataQueryReader, name: &str| -> Option<u16> {
-        let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
-        unsafe {
-            q.GetMetadataByName(&HSTRING::from(name), &mut v).ok()?;
-            let inner = &v.Anonymous.Anonymous;
-            (inner.vt == windows::Win32::System::Variant::VT_UI2).then(|| inner.Anonymous.uiVal)
-        }
-    };
     let Ok(q) = (unsafe { frame.GetMetadataQueryReader() }) else { return WICBitmapTransformRotate0 };
-    let o = ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}", "System.Photo.Orientation"].iter().find_map(|n| read(&q, n)).unwrap_or(1);
+    turn_options(["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}", "System.Photo.Orientation"].iter().find_map(|n| meta_u16(&q, n)).unwrap_or(1))
+}
+
+/// O giro do Windows para cada posição do EXIF (1 a 8). Com os dois juntos, o Windows espelha
+/// antes de girar.
+pub(crate) fn turn_options(o: u16) -> WICBitmapTransformOptions {
     let t = |a: i32| WICBitmapTransformOptions(a);
     match o {
         2 => WICBitmapTransformFlipHorizontal,
         3 => WICBitmapTransformRotate180,
         4 => WICBitmapTransformFlipVertical,
-        5 => t(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+        5 => t(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
         6 => WICBitmapTransformRotate90,
-        7 => t(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+        7 => t(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
         8 => WICBitmapTransformRotate270,
         _ => WICBitmapTransformRotate0,
     }
@@ -99,6 +120,56 @@ fn encode(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, st
 
 /// Igual a `encode`, com a qualidade do JPG (0 a 1; `None` = a padrão do Windows).
 fn encode_quality(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, stream: &IStream, palette: Option<&IWICPalette>, quality: Option<f32>) -> Result<()> {
+    encode_with(wic, container, src, stream, palette, quality, None)
+}
+
+/// Copia os dados da câmera (data, lugar, lente) de `from` e marca a foto como "já de pé".
+fn copy_camera_data(wic: &IWICImagingFactory, container: &GUID, from: &Path, frame: &IWICBitmapFrameEncode) -> windows_core::Result<()> {
+    unsafe {
+        let d = wic.CreateDecoderFromFilename(&HSTRING::from(from.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        if d.GetContainerFormat()? != *container {
+            return Ok(());
+        }
+        let reader: IWICMetadataBlockReader = d.GetFrame(0)?.cast()?;
+        frame.cast::<IWICMetadataBlockWriter>()?.InitializeFromBlockReader(&reader)?;
+        let q = frame.GetMetadataQueryWriter()?;
+        let base = if *container == GUID_ContainerFormatJpeg { "/app1/ifd" } else { "/ifd" };
+        if q.GetMetadataByName(&HSTRING::from(format!("{base}/{{ushort=274}}")), std::ptr::null_mut()).is_ok() {
+            let mut v = PROPVARIANT::default();
+            (*v.Anonymous.Anonymous).vt = VT_UI2;
+            (*v.Anonymous.Anonymous).Anonymous.uiVal = 1;
+            q.SetMetadataByName(&HSTRING::from(format!("{base}/{{ushort=274}}")), &v)?;
+        }
+        // A miniatura guardada mostraria a foto de antes da edição.
+        let _ = q.RemoveMetadataByName(&HSTRING::from("/app1/thumb"));
+        Ok(())
+    }
+}
+
+/// Grava pixels BGRA no formato pedido, com qualidade (JPG) e, se pedido, os dados da foto `from`.
+pub(crate) fn save_with(wic: &IWICImagingFactory, out: &Path, px: &Pixels, fmt: crate::photo::SaveAs, quality: f32, from: Option<&Path>) -> Result<()> {
+    use crate::photo::SaveAs as S;
+    let stream = file_stream(wic, out)?;
+    let plain = match fmt {
+        S::Jpg => {
+            let (stride, rgb) = flatten(px);
+            let b = bitmap(wic, px.w, px.h, &GUID_WICPixelFormat24bppBGR, stride, &rgb)?;
+            return encode_with(wic, &GUID_ContainerFormatJpeg, &b.cast()?, &stream, None, Some(quality), from);
+        }
+        S::Tiff => {
+            let b = bitmap(wic, px.w, px.h, &GUID_WICPixelFormat32bppBGRA, px.w * 4, &px.bgra)?;
+            return encode_with(wic, &GUID_ContainerFormatTiff, &b.cast()?, &stream, None, None, None);
+        }
+        S::Png => ImgFmt::Png,
+        S::Bmp => ImgFmt::Bmp,
+        S::Gif => ImgFmt::Gif,
+        S::Ico => ImgFmt::Ico,
+    };
+    write(wic, px, plain, &stream)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_with(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSource, stream: &IStream, palette: Option<&IWICPalette>, quality: Option<f32>, from: Option<&Path>) -> Result<()> {
     unsafe {
         let enc = wic.CreateEncoder(container, std::ptr::null())?;
         enc.Initialize(stream, WICBitmapEncoderNoCache)?;
@@ -121,6 +192,10 @@ fn encode_quality(wic: &IWICImagingFactory, container: &GUID, src: &IWICBitmapSo
         frame.SetPixelFormat(&mut fmt)?;
         if let Some(p) = palette {
             frame.SetPalette(p)?;
+        }
+        // Sem os dados da câmera a foto vale do mesmo jeito.
+        if let Some(from) = from {
+            let _ = copy_camera_data(wic, container, from, &frame);
         }
         frame.WriteSource(src, std::ptr::null())?;
         frame.Commit()?;
@@ -262,7 +337,7 @@ pub(crate) fn convert(src: &Path, fmt: ImgFmt) -> Result<PathBuf> {
 }
 
 /// Muda o tamanho (com o filtro de alta qualidade do Windows).
-fn resize(wic: &IWICImagingFactory, px: &Pixels, w: u32, h: u32) -> Result<Pixels> {
+pub(crate) fn resize(wic: &IWICImagingFactory, px: &Pixels, w: u32, h: u32) -> Result<Pixels> {
     let src = bitmap(wic, px.w, px.h, &GUID_WICPixelFormat32bppBGRA, px.w * 4, &px.bgra)?;
     let mut out = vec![0u8; w as usize * h as usize * 4];
     unsafe {
@@ -368,6 +443,67 @@ pub(crate) fn shrink(src: &Path) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&out);
     }
     r.map(|_| out)
+}
+
+/// Para os testes: JPG com a marca de posição e o nome da câmera, como sai de um celular.
+#[cfg(test)]
+pub(crate) fn jpg_with_turn(wic: &IWICImagingFactory, out: &Path, w: u32, h: u32, turn: u16) -> Result<()> {
+    let rgb = vec![128u8; (w * 3 * h) as usize];
+    let src = bitmap(wic, w, h, &GUID_WICPixelFormat24bppBGR, w * 3, &rgb)?;
+    unsafe {
+        let st = file_stream(wic, out)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        enc.Initialize(&st, WICBitmapEncoderNoCache)?;
+        let (mut f, mut bag) = (None, None);
+        enc.CreateNewFrame(&mut f, &mut bag)?;
+        let f = f.unwrap();
+        f.Initialize(bag.as_ref())?;
+        f.SetSize(w, h)?;
+        let mut fmt = GUID_WICPixelFormat24bppBGR;
+        f.SetPixelFormat(&mut fmt)?;
+        let q = f.GetMetadataQueryWriter()?;
+        let mut v = PROPVARIANT::default();
+        (*v.Anonymous.Anonymous).vt = VT_UI2;
+        (*v.Anonymous.Anonymous).Anonymous.uiVal = turn;
+        q.SetMetadataByName(&HSTRING::from("/app1/ifd/{ushort=274}"), &v)?;
+        let mut name = b"Camera Teste\0".to_vec();
+        let mut v = PROPVARIANT::default();
+        (*v.Anonymous.Anonymous).vt = windows::Win32::System::Variant::VT_LPSTR;
+        (*v.Anonymous.Anonymous).Anonymous.pszVal = windows_core::PSTR(name.as_mut_ptr());
+        q.SetMetadataByName(&HSTRING::from("/app1/ifd/{ushort=271}"), &v)?;
+        // O texto é nosso: não deixa o Windows soltar.
+        std::mem::forget(v);
+        f.WriteSource(&src, std::ptr::null())?;
+        f.Commit()?;
+        enc.Commit()?;
+    }
+    Ok(())
+}
+
+/// Para os testes: TIFF (sem perda) com a marca de posição.
+#[cfg(test)]
+pub(crate) fn tiff_with_turn(wic: &IWICImagingFactory, out: &Path, w: u32, h: u32, bgra: &[u8], turn: u16) -> Result<()> {
+    let src = bitmap(wic, w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, bgra)?;
+    unsafe {
+        let st = file_stream(wic, out)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatTiff, std::ptr::null())?;
+        enc.Initialize(&st, WICBitmapEncoderNoCache)?;
+        let (mut f, mut bag) = (None, None);
+        enc.CreateNewFrame(&mut f, &mut bag)?;
+        let f = f.unwrap();
+        f.Initialize(bag.as_ref())?;
+        f.SetSize(w, h)?;
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        f.SetPixelFormat(&mut fmt)?;
+        let mut v = PROPVARIANT::default();
+        (*v.Anonymous.Anonymous).vt = VT_UI2;
+        (*v.Anonymous.Anonymous).Anonymous.uiVal = turn;
+        f.GetMetadataQueryWriter()?.SetMetadataByName(&HSTRING::from("/ifd/{ushort=274}"), &v)?;
+        f.WriteSource(&src, std::ptr::null())?;
+        f.Commit()?;
+        enc.Commit()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn with_com<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> T {
     unsafe {
         let ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let r = f();
@@ -558,6 +558,12 @@ fn shell_image(j: &PicJob) -> Option<(u32, u32, Vec<u8>)> {
         let f: IShellItemImageFactory = item.cast().ok()?;
         let size = SIZE { cx: px as i32, cy: px as i32 };
         let bmp = thumb.then(|| f.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT).ok()).flatten();
+        // O Windows não conhece este tipo (Photoshop, WebP, TGA…): o Vitral abre ele mesmo.
+        if bmp.is_none() && thumb && !j.virt && vitral_convert::photo::can_open(path) && std::fs::metadata(path).is_ok_and(|m| m.len() < 200 << 20) {
+            if let Ok(im) = vitral_convert::photo::Photo::open(path, 0).and_then(|p| p.small(px, px)) {
+                return Some((im.w, im.h, im.bgra));
+            }
+        }
         let bmp = match bmp {
             Some(b) => b,
             // O Windows às vezes responde "ainda estou lendo": espera um pouco e pede de novo.
@@ -804,7 +810,7 @@ fn exists(p: &Path) -> bool {
 }
 
 /// Faz e diz como desfazer. Só entra no "desfazer" o que com certeza foi parar onde se esperava.
-fn run(op: &Op) -> OpDone {
+pub(crate) fn run(op: &Op) -> OpDone {
     let plan: Undo = match op {
         Op::Move(files, to) => files.iter().map(|p| (to.join(name_of(p)), p.clone())).filter(|(new, _)| !exists(new)).collect(),
         // Já havia outro com esse nome: o Windows pergunta e pode pôr "(2)". Desfazer pelo nome pedido
@@ -907,7 +913,7 @@ pub fn undo(list: Undo) {
     });
 }
 
-fn run_undo(list: &Undo) -> OpDone {
+pub(crate) fn run_undo(list: &Undo) -> OpDone {
     let mut out = OpDone { undo: Vec::new(), forget: false, select: Vec::new(), failed: false };
     for (now, before) in list {
         // Alguém já pôs outra coisa no lugar antigo: não passa por cima.

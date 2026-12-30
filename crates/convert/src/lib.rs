@@ -6,11 +6,13 @@
 //! Nada fica carregado: cada conversão roda numa thread curta e libera tudo ao terminar.
 
 mod archive;
+mod extra;
 mod image;
 mod media;
 mod office;
 mod packlib;
 mod pdf;
+pub mod photo;
 mod record;
 mod text;
 
@@ -306,7 +308,7 @@ pub fn kind(p: &Path) -> Kind {
         return Kind::Folder;
     }
     match ext_of(p).as_str() {
-        "png" | "jpg" | "jpeg" | "jfif" | "jpe" | "bmp" | "tif" | "tiff" | "gif" | "ico" | "heic" | "heif" | "webp" | "dds" | "jxr" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "jfif" | "jpe" | "bmp" | "tif" | "tiff" | "gif" | "ico" | "heic" | "heif" | "avif" | "webp" | "dds" | "jxr" | "psd" | "psb" | "tga" | "qoi" | "ppm" | "pgm" | "pbm" => Kind::Image,
         "pdf" => Kind::Pdf,
         "doc" | "docx" | "odt" | "rtf" => Kind::Document,
         "txt" | "md" | "csv" | "log" => Kind::Text,
@@ -428,7 +430,7 @@ pub struct Error {
 }
 
 impl Error {
-    pub(crate) fn new(message: &'static str, detail: impl std::fmt::Display) -> Self {
+    pub fn new(message: &'static str, detail: impl std::fmt::Display) -> Self {
         Error { message, detail: detail.to_string() }
     }
 }

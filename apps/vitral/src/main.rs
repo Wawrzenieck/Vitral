@@ -96,6 +96,7 @@ mod topbar;
 mod toasts;
 mod tray;
 mod updates;
+mod viewer;
 mod watchdog;
 mod wincal;
 
@@ -200,6 +201,11 @@ fn main() {
         let project = opts.agent_project.as_deref().or(detected.as_deref()).unwrap_or("");
         let ok = send_agent(name, state, text, project, opts.agent_session.as_deref().unwrap_or(""));
         std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    // Uma foto (`vitral --ver "foto.jpg"`): o visualizador é um programa à parte, sem ilha nem dock.
+    if opts.viewer {
+        std::process::exit(viewer::run(opts));
     }
 
     // Botão direito do Explorer: entrega os arquivos ao Vitral aberto (se não estiver, abre e mostra a roda).

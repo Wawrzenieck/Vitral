@@ -319,7 +319,8 @@ pub fn main_hwnd() -> HWND {
 pub fn menu_env<'a>() -> Option<crate::menu::Env<'a>> {
     let p = APP.load(Ordering::Relaxed);
     if p.is_null() {
-        return None;
+        // No processo do visualizador de fotos não há ilha.
+        return crate::viewer::menu_env();
     }
     unsafe {
         let gfx = (*p).gfx.as_ref()?;

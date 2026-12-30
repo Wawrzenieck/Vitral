@@ -233,6 +233,18 @@ impl GlassWin {
         Ok(())
     }
 
+    /// Acompanha a janela que o Windows moveu ou esticou (sem mexer nela).
+    pub fn follow(&mut self, gpu: &Gpu, rect: RECT) -> windows_core::Result<()> {
+        let size = |r: &RECT| ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let (old, new) = (size(&self.rect), size(&rect));
+        self.rect = rect;
+        if new != old {
+            self.surface.resize(gpu, new.0 as u32, new.1 as u32)?;
+            self.region = None;
+        }
+        Ok(())
+    }
+
     pub fn set_scale(&mut self, gpu: &Gpu, scale: f32) -> windows_core::Result<()> {
         if (scale - self.scale).abs() > 0.001 {
             self.scale = scale;

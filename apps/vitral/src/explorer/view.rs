@@ -74,7 +74,7 @@ const PICTURES: [&str; 13] = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff",
 const VIDEOS: [&str; 10] = ["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg", "3gp"];
 
 pub(super) fn has_thumb(ext: &str) -> bool {
-    PICTURES.contains(&ext) || VIDEOS.contains(&ext) || ext == "pdf"
+    PICTURES.contains(&ext) || vitral_convert::photo::extensions().any(|e| e == ext) || VIDEOS.contains(&ext) || ext == "pdf"
 }
 
 /// Data e hora curtas, no formato escolhido no Windows.
@@ -822,14 +822,14 @@ fn paint(c0: &Ctx, dwrite: &IDWriteFactory, cmds: Vec<Cmd>, edits: &mut Vec<(Whi
 
 // ---------- menu do botão direito ----------
 
-pub(super) fn properties(p: &Path) {
+pub(crate) fn properties(p: &Path) {
     use windows::Win32::UI::Shell::{SHOP_FILEPATH, SHObjectProperties};
     unsafe {
         let _ = SHObjectProperties(None, SHOP_FILEPATH, &HSTRING::from(p.as_os_str()), PCWSTR::null());
     }
 }
 
-fn open_with(p: PathBuf) {
+pub(crate) fn open_with(p: PathBuf) {
     use windows::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
@@ -844,7 +844,7 @@ fn open_with(p: PathBuf) {
 }
 
 /// Abre o Explorador do Windows com o item escolhido (ou só a pasta).
-fn show_in_windows(p: &Path, select: bool) {
+pub(crate) fn show_in_windows(p: &Path, select: bool) {
     let args = if select { format!("/select,\"{}\"", p.display()) } else { format!("\"{}\"", p.display()) };
     crate::apps::shell_async("open", "explorer.exe".into(), args, |_| {});
 }

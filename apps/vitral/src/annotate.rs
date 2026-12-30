@@ -469,7 +469,7 @@ fn result_pixels() -> Option<(i32, i32, Vec<u8>)> {
     })
 }
 
-fn pictures_dir() -> PathBuf {
+pub(crate) fn pictures_dir() -> PathBuf {
     use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     let base = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }
         .ok()

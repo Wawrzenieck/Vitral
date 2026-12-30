@@ -295,7 +295,7 @@ pub fn fading() -> bool {
 }
 
 /// Muda o modo; se mudou de verdade (e não é a primeira leitura), começa a troca animada.
-fn set_light(on: bool) {
+pub fn set_light(on: bool) {
     let was_read = LOOK_READ.swap(true, Relaxed);
     let before = light_mix();
     let changed = LIGHT.swap(on, Relaxed) != on;

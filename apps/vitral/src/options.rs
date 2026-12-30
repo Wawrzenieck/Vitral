@@ -34,6 +34,9 @@ pub struct Options {
     /// Programa para pôr nos apps do Vitral (`--adicionar-app "arquivo"`) e se também vai para o
     /// dock (`--fixar-dock "arquivo"`). Chamado pelo botão direito do Explorer.
     pub add_app: Option<(std::path::PathBuf, bool)>,
+    /// Visualizador de fotos (`--ver "foto" ["outra"]`; sem foto, abre vazio).
+    pub viewer: bool,
+    pub view: Vec<std::path::PathBuf>,
 }
 
 impl Options {
@@ -72,6 +75,13 @@ impl Options {
                 "--converter" => {
                     while let Some(f) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
                         o.convert.push(f.into());
+                        i += 1;
+                    }
+                }
+                "--ver" => {
+                    o.viewer = true;
+                    while let Some(f) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
+                        o.view.push(f.into());
                         i += 1;
                     }
                 }
