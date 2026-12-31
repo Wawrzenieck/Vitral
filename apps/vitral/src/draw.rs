@@ -1411,7 +1411,7 @@ fn agent_color(state: crate::agents::State) -> (f32, f32, f32) {
 
 /// Alvo do indicador antigo e das sessões mostradas ao abrir a ilha.
 pub fn agent_button(island: &Island, shape: ShapeRect, s: f32) -> Option<D2D_RECT_F> {
-    if !island.agents_active() || island.agents_panel {
+    if !island.agents_active() || island.agents_panel || island.tucked {
         return None;
     }
     match island.kind {
@@ -1501,6 +1501,7 @@ pub fn battery_icon(c: &Ctx, x: f32, cy: f32, frac: f32, col: (f32, f32, f32), c
 /// Desenha o conteúdo do estado atual da ilha.
 pub fn content(c: &Ctx, island: &Island, media: Option<&MediaView>, e: &Extra, shape: ShapeRect) {
     match (island.kind, media) {
+        (Kind::Idle, _) if island.tucked => {}
         (Kind::Idle, _) => indicators(c, island, shape),
         (Kind::Compact, _) => {
             match (island.activities().first().copied(), media) {

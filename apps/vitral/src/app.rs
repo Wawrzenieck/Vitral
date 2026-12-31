@@ -135,6 +135,17 @@ const TWEAK_ROWS: [(crate::preferences::Action, &str, &[f32], &[&str], f32); 9] 
     (crate::preferences::Action::AnimBounce, "anim_amortecimento", &[1.6, 1.0, 0.75, 0.55], &["Sem pulo", "Normal", "Elástica", "Muito elástica"], 1.0),
 ];
 
+/// Qual tempo de `TUCK_STEPS` está guardado (0 = nunca).
+fn tuck_index(settings: &Settings) -> usize {
+    let v = settings.get("ilha_encolher_musica").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    TUCK_STEPS.iter().position(|(s, _)| *s == v).unwrap_or(0)
+}
+
+fn tuck_after(settings: &Settings) -> Option<Duration> {
+    let s = TUCK_STEPS[tuck_index(settings)].0;
+    (s > 0).then(|| Duration::from_secs(s))
+}
+
 /// Índice do valor guardado (o mais próximo) na lista.
 fn tweak_index(settings: &Settings, key: &str, steps: &[f32], def: f32) -> usize {
     let v = settings.get(key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(def);
@@ -258,6 +269,10 @@ const CMD_HIDE: usize = 111;
 const CMD_QUIT: usize = 112;
 const CMD_LYRICS: usize = 113;
 const CMD_SLIM: usize = 114;
+/// Encolher com música: um por tempo de `TUCK_STEPS`.
+const CMD_TUCK_BASE: usize = 3460;
+/// (segundos, nome): 0 = nunca.
+const TUCK_STEPS: [(u64, &str); 5] = [(0, "Nunca"), (3, "Depois de 3 s"), (5, "Depois de 5 s"), (10, "Depois de 10 s"), (30, "Depois de 30 s")];
 const CMD_AUTOSTART: usize = 115;
 const CMD_DOCK: usize = 117;
 const CMD_BAR: usize = 118;
@@ -974,6 +989,7 @@ pub fn run(opts: Options, start: Instant) -> i32 {
 
         crate::apps::set_notify(hwnd);
         app.island.slim_idle = app.settings.get_bool("ilha_discreta", false);
+        app.island.tuck_after = tuck_after(&app.settings);
         app.island.open_on_click_only = app.settings.get("abrir_com") == Some("clique");
         // Notch (colada no topo) é o padrão; a ilha flutuante é a opção.
         app.island.notch = app.settings.get("formato") != Some("ilha");
@@ -3171,6 +3187,10 @@ impl App {
             log::info!("barra de tarefas do Windows devolvida");
         }
         self.taskbar_hidden = hide;
+        crate::keyhook::set_desktop(hide);
+        if hide {
+            crate::keyhook::start(self.hwnd);
+        }
         for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
             d.taskbar_hidden = hide;
             d.place();
@@ -3210,6 +3230,7 @@ impl App {
             self.unhook_tray();
             log::info!("a barra foi devolvida pelo vigia; fica à mostra até o Vitral abrir de novo");
             self.taskbar_hidden = false;
+            crate::keyhook::set_desktop(false);
             for d in self.dock.iter_mut().chain(&mut self.extra_docks) {
                 d.taskbar_hidden = false;
                 d.place();
@@ -3620,7 +3641,9 @@ impl App {
         }
         crate::genie::set_enabled(self.settings.get_bool("efeito_genio", true) && !self.safe_mode);
         self.apply_overview_key();
-        if self.settings.get_bool("alt_tab_vitral", true) {
+        let alt_tab = self.settings.get_bool("alt_tab_vitral", true);
+        crate::keyhook::set_alt_tab(alt_tab);
+        if alt_tab || self.taskbar_hidden {
             crate::keyhook::start(h);
         } else {
             crate::keyhook::stop();
@@ -3698,6 +3721,10 @@ impl App {
                 if let Some(d) = &mut self.dock {
                     d.set_numbers(false);
                 }
+                return;
+            }
+            CMD_DESKTOP => {
+                sys::toggle_desktop_all();
                 return;
             }
             _ => {}
@@ -4661,7 +4688,12 @@ impl App {
         let (info, art, _) = m.snapshot();
         let has = info.as_ref().is_some_and(|i| !(i.title.is_empty() && i.artist.is_empty()));
         let playing = info.as_ref().is_some_and(|i| i.playing);
-        self.island.set_media(has, playing, Instant::now());
+        let now = Instant::now();
+        self.island.set_media(has, playing, now);
+        let song = |i: &Option<vitral_media::MediaInfo>| i.as_ref().map(|i| (i.title.clone(), i.artist.clone()));
+        if song(&info) != song(&self.media_info) {
+            self.island.media_changed(now);
+        }
         self.media_info = if has { info } else { None };
         self.media_art = if has { art } else { None };
         self.players = m.players();
@@ -6026,6 +6058,14 @@ impl App {
                 self.open_preferences();
                 crate::preferences::show_page("Aplicativos");
             }
+            "configuracoes-ilha" | "configuracoes-ia" | "configuracoes-atalhos" => {
+                self.open_preferences();
+                crate::preferences::show_page(match what {
+                    "configuracoes-ilha" => "Ilha dinâmica",
+                    "configuracoes-ia" => "Inteligência artificial",
+                    _ => "Atalhos",
+                });
+            }
             "configuracoes-mesa" => {
                 self.open_preferences();
                 crate::preferences::show_page("Área de trabalho");
@@ -6234,7 +6274,7 @@ impl App {
             "notch" => {
                 self.island.notch = true;
             }
-            "musica" | "musica-aberta" => {
+            "musica" | "musica-aberta" | "musica-encolhe" => {
                 // Música e letra inventadas, só para demonstração.
                 self.media_info = Some(MediaInfo {
                     title: "Manhã de Vidro".into(),
@@ -6259,6 +6299,7 @@ impl App {
                 self.lyrics_for = self.media_info.as_ref().map(|i| (i.title.clone(), i.artist.clone()));
                 self.island.has_lyrics = true;
                 self.island.set_media(true, true, Instant::now());
+                self.island.tuck_after = (what == "musica-encolhe").then_some(Duration::from_secs(5));
                 if what == "musica-aberta" {
                     self.island.pinned = true;
                 }
@@ -6348,6 +6389,13 @@ impl App {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let sf = if self.island.slim_idle { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, sf, CMD_SLIM, &crate::text::tw("Discreta quando parada (só uma linha fina)"));
+            if let Ok(tuck) = CreatePopupMenu() {
+                let now = tuck_index(&self.settings);
+                for (i, (_, label)) in TUCK_STEPS.iter().enumerate() {
+                    let _ = AppendMenuW(tuck, check(i == now), CMD_TUCK_BASE + i, &crate::text::tw(label));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, tuck.0 as usize, &crate::text::tw("Encolher com música"));
+            }
             let bf = if self.bars_on { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, bf, CMD_BARS, &crate::text::tw("Barrinhas que dançam com o som"));
             let lf = if self.lyrics_on { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -6438,6 +6486,14 @@ impl App {
                 self.island.slim_idle = !self.island.slim_idle;
                 self.settings.set_bool("ilha_discreta", self.island.slim_idle);
                 self.save_settings();
+            }
+            c if (CMD_TUCK_BASE..CMD_TUCK_BASE + TUCK_STEPS.len()).contains(&c) => {
+                self.settings.set("ilha_encolher_musica", &TUCK_STEPS[c - CMD_TUCK_BASE].0.to_string());
+                self.save_settings();
+                self.island.tuck_after = tuck_after(&self.settings);
+                // Conta a partir de agora, para dar para ver a ilha encolher.
+                self.island.media_changed(Instant::now());
+                self.dirty = true;
             }
             CMD_DOCK => {
                 let on = self.dock.is_none();
@@ -6586,7 +6642,8 @@ impl App {
             .get("papel_video")
             .and_then(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "Escolher".into());
-        let find_key = if self.search_key.is_empty() { "Sem atalho" } else { self.search_key };
+        let find_key = if self.search_key.is_empty() { "Sem atalho".to_string() } else { crate::assistant::key_text(self.search_key) };
+        let assistant = crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).value();
         let theme_name = crate::appearance::theme_name();
         let usage = format!("{:.0} MB", process_stats::memory().private_working_set as f64 / 1048576.0);
         let clip_age = match self.settings.get("historico_apagar_horas").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) {
@@ -6608,6 +6665,7 @@ impl App {
             (Action::Size, island_size),
             (Action::IslandOpen, if self.island.open_on_click_only { "Clique" } else { "Mouse" }),
             (Action::Slim, state(self.island.slim_idle)),
+            (Action::TuckMusic, TUCK_STEPS[tuck_index(&self.settings)].1),
             (Action::IslandActivities, state(self.island_activities)),
             (Action::IslandPriority, self.island.priority.label()),
             (Action::Lyrics, state(self.lyrics_on)),
@@ -6656,7 +6714,7 @@ impl App {
             (Action::MicNotice, state(flag("aviso_microfone", true))),
             (Action::Stats, state(flag("barra_cpu_memoria", false))),
             (Action::Tray, state(flag("barra_bandeja", true))),
-            (Action::SearchKey, find_key),
+            (Action::SearchKey, find_key.as_str()),
             (Action::AltTab, state(flag("alt_tab_vitral", true))),
             (Action::Converter, state(flag("conversor", true))),
             (Action::ExplorerApps, state(flag("menu_explorer_apps", true))),
@@ -6671,7 +6729,7 @@ impl App {
             (Action::PhotosList, state(crate::viewer::assoc::registered())),
             (Action::PhotosDefault, if crate::viewer::assoc::is_default("jpg") { "É o padrão" } else { "Escolher" }),
             (Action::Welcome, "Abrir"),
-            (Action::Assistant, crate::assistant::Mode::from_setting(self.settings.get(crate::assistant::KEY)).label()),
+            (Action::Assistant, assistant.as_str()),
             (Action::Tile, state(flag("janelas_teclado", true))),
             (Action::GameOverlay, state(flag("faixa_fps", false))),
             (Action::Browser, "Abrir"),
@@ -7148,6 +7206,7 @@ impl App {
             }
             IslandOpen => Some(if self.island.open_on_click_only { CMD_OPEN_HOVER } else { CMD_OPEN_CLICK }),
             Slim => Some(CMD_SLIM),
+            TuckMusic => Some(CMD_TUCK_BASE + (tuck_index(&self.settings) + 1) % TUCK_STEPS.len()),
             Lyrics => Some(CMD_LYRICS),
             Dock => Some(CMD_DOCK),
             Bar => Some(CMD_BAR),

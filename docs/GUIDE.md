@@ -52,6 +52,8 @@ Sits at the top of the main monitor, on Living Glass.
 - **Notifications** show the app's own icon, who sent the message and the text.
 - **AI agents** (Claude Code and others): see who is working and for how long. Setup is in [AGENTES.md](AGENTES.md), in Portuguese.
 - **Starts with Windows** by default. To change it: right-click the island. Disabling Vitral in Task Manager's Startup tab is respected.
+- **Shrink while music plays** (Settings → Dynamic island, or right-click the island): after 3, 5, 10 or 30 seconds it becomes a thin line and stops
+  covering browser tabs. It comes back when the song changes or the mouse rests at the top. Off by default.
 - Hides by itself in full screen and games.
 
 Rest the mouse on the island, or click it, to open it. Right-click for glass quality, shape (attached notch or floating island), size,

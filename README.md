@@ -18,7 +18,7 @@ A dock, a top bar and a dynamic island in one small native app for Windows 10 an
 </div>
 
 > [!NOTE]
-> **Current version: 0.12.0.** Vitral is constantly updated, with new features and improvements.
+> **Current version: 0.12.1.** Vitral is constantly updated, with new features and improvements.
 
 ## See it move
 
@@ -102,7 +102,9 @@ It installs for your user only and does not need administrator rights. To choose
 | `Ctrl+Alt+E` | File explorer |
 | `Ctrl+Alt+C` | Convert the selected files |
 | `Ctrl+Alt+P` | Preview the selected file |
+| `Ctrl+Alt+Space` | AI assistant (another free shortcut is used if this one is taken; see Settings › Shortcuts) |
 | `Ctrl+Alt+A` | AI actions on the selected text |
+| `Win+D` | Show the desktop on every monitor; press again to bring the windows back |
 | `Alt+1` to `Alt+9` | Open or focus a dock app |
 | `Ctrl+Alt+Shift+S` | Settings |
 | `Ctrl+Alt+Shift+I` | Hide or show the island |

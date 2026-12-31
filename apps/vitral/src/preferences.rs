@@ -72,6 +72,7 @@ pub enum Action {
     IslandActivities,
     IslandPriority,
     Slim,
+    TuckMusic,
     Lyrics,
     /// Capa pela internet quando o player não manda uma.
     CoverOnline,
@@ -294,7 +295,7 @@ const ROW_TILE: Row = Row(Action::Tile, "Organizar janelas", "Usa Win+Alt com as
 const ROW_GAMES: Row = Row(Action::Games, "Meus jogos", "O Vitral já reconhece a maioria e sai da frente deles. Se algum escapar, coloque aqui.");
 const ROW_GAME: Row = Row(Action::GameOverlay, "Faixa de jogos", "Ctrl+Alt+Shift+F · FPS, CPU e GPU.");
 const ROW_BROWSER: Row = Row(Action::Browser, "Navegador rápido", "Ctrl+Alt+Shift+B · abre sobre a janela atual.");
-const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse. O atalho aparece ao parar o mouse na bolinha da barra.");
+const ROW_ASSISTANT: Row = Row(Action::Assistant, "Assistente", "Abre com o atalho ao lado ou na bolinha da barra. Pergunte por texto ou voz: responde aqui ou abre no Google, Gemini, ChatGPT, Claude, DeepSeek, Duet, Dots ou Muse.");
 const ROW_EXPLORER: Row = Row(Action::Explorer, "Explorador de arquivos", "Ctrl+Alt+E e as pastas do dock e da busca abrem no explorador do Vitral, com abas. Desligado: no do Windows.");
 const ROW_QUICKLOOK: Row = Row(Action::QuickLook, "Prévia rápida de arquivos", "Ctrl+Alt+P mostra a imagem, o PDF ou o vídeo selecionado no Explorer, sem abrir programa.");
 const ROW_SOUNDS: Row = Row(Action::UiSounds, "Sons do vidro", "Um toque discreto ao abrir a ilha, fixar um app e soltar um ícone arrastado.");
@@ -385,6 +386,7 @@ const PAGES: [Page; 22] = [
             Row(Action::Shape, "Formato", "Notch colado no topo (padrão) ou ilha flutuante."),
             Row(Action::IslandPos, "Posição da ilha", "No meio do topo, nos cantos ou nas laterais da tela."),
             Row(Action::IslandOpen, "Abrir a ilha", "Escolha entre passar o mouse e clicar."),
+            Row(Action::TuckMusic, "Encolher com música", "Depois desse tempo, a ilha vira uma linha e não cobre as abas do navegador. Volta quando a música muda ou o mouse para no topo."),
             Row(Action::IslandActivities, "Atividades na ilha", "Cópias, instalações, downloads, pendrives e bateria dos periféricos."),
             Row(Action::IslandPriority, "Prioridade das atividades", "O que aparece primeiro. Shift + rodinha troca; botão do meio fixa."),
             Row(Action::Slim, "Ilha discreta", "Mostra uma linha quando não há nada acontecendo."),
@@ -580,6 +582,7 @@ const PAGES: [Page; 22] = [
         section: "Integrações",
         top: Top::None,
         rows: &[
+            ROW_ASSISTANT,
             Row(Action::AgentBoard, "Sessões de agentes", "Vê quem está trabalhando, aguardando ou concluiu."),
             Row(Action::ClaudeNotices, "Avisos do Claude Code", "A ilha mostra quando ele trabalha, termina ou precisa de você."),
             Row(Action::ClaudeAsk, "Permitir ou negar pela ilha", "Quando o Claude Code pedir permissão, responda na ilha, sem abrir o terminal."),
@@ -792,6 +795,8 @@ const SYNONYMS: &[(&str, &[&str])] = &[
     ("tela", &["monitor", "monitores"]),
     ("taskbar", &["barra"]),
     ("notch", &["ilha"]),
+    ("esconder", &["encolher", "ocultar"]),
+    ("sumir", &["encolher", "ocultar"]),
     ("animacao", &["movimento", "animacoes"]),
     ("animacoes", &["movimento"]),
     ("clipboard", &["transferencia"]),

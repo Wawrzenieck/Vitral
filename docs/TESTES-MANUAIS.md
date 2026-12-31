@@ -430,3 +430,11 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 3. Escolha `C:\Windows`: ele recusa com um aviso, e a pasta boa continua escolhida.
 4. **Atualizar**: o Vitral abre da pasta nova, os atalhos e o início com o Windows continuam funcionando, e as configurações são as mesmas.
 5. Para voltar: abra o instalador de novo › Configuração avançada › **Usar a pasta padrão** › Atualizar.
+
+## Win+D, atalho do assistente e ilha com música (31/12/2026)
+1. **Win+D:** com janelas abertas nos três monitores, aperte Win+D: todas minimizam. De novo: voltam, com a mesma na frente. O menu Iniciar não pode abrir. Segure as teclas: não pisca.
+2. Desligue o dock (a barra do Windows volta): Win+D continua funcionando, agora pelo Windows.
+3. **Ctrl+Win+D** ainda cria uma área de trabalho nova.
+4. **Assistente:** Configurações › Atalhos mostra o atalho que está valendo (Ctrl+Alt+Espaço). Aperte: o assistente abre.
+5. **Ilha:** Configurações › Ilha dinâmica › **Encolher com música** › Depois de 5 s. Toque uma música: em 5 segundos ela vira uma linha. Troque de música: ela volta por 5 segundos. Pare o mouse na linha: ela abre.
+6. Com ela encolhida, mude o volume: o aviso aparece e depois ela volta a ser linha.

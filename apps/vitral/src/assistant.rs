@@ -65,11 +65,16 @@ impl Mode {
             Mode::Pinned => "desligado",
         }
     }
-    pub fn label(self) -> &'static str {
+    /// O valor nas Configurações: mostra o atalho que está valendo.
+    pub fn value(self) -> String {
+        let key = match key_name() {
+            "" => vitral_core::i18n::tr("Sem atalho").into_owned(),
+            k => key_text(k),
+        };
         match self {
-            Mode::Off => "Desligado",
-            Mode::Shortcut => "Pelo atalho",
-            Mode::Pinned => "Atalho + fixo na área de trabalho",
+            Mode::Off => "Desligado".into(),
+            Mode::Shortcut => key,
+            Mode::Pinned => crate::text::trf("{} + fixo", &key),
         }
     }
 }
@@ -90,6 +95,11 @@ pub fn set_key(i: usize) {
 /// Nome do atalho que ficou ("" se nenhum).
 pub fn key_name() -> &'static str {
     KEYS.get(KEY_NOW.load(Ordering::Relaxed)).map_or("", |k| k.2)
+}
+
+/// Nome de um atalho no idioma da pessoa ("Alt+Espaço" → "Alt+Space").
+pub fn key_text(k: &str) -> String {
+    k.replace("Espaço", &vitral_core::i18n::tr("Espaço"))
 }
 
 /// Último destino usado (número de `TARGETS`).

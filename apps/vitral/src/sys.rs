@@ -522,6 +522,26 @@ pub fn toggle_desktop(hmon: HMONITOR) {
     }
 }
 
+/// Win+D: mostra a área de trabalho em todos os monitores; de novo, traz as janelas de volta.
+pub fn toggle_desktop_all() {
+    // O monitor da janela da frente fica por último: na volta, ela é a que recebe o foco.
+    let front = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST) };
+    let mut all = monitors();
+    all.sort_by_key(|m| *m == front);
+    if all.iter().any(|m| !windows_on(*m).is_empty()) {
+        // Começa uma lista nova: o que estava escondido de antes fica minimizado, como no Windows.
+        HIDDEN.lock().unwrap().clear();
+        for m in all {
+            clear_desktop(m);
+        }
+    } else {
+        let order: Vec<isize> = HIDDEN.lock().unwrap().iter().map(|(m, _)| *m).collect();
+        for m in order {
+            restore_desktop(HMONITOR(m as *mut _));
+        }
+    }
+}
+
 /// Minimiza as janelas à mostra neste monitor. Falso se já não havia nenhuma.
 pub fn clear_desktop(hmon: HMONITOR) -> bool {
     let shown = windows_on(hmon);
@@ -599,4 +619,47 @@ pub fn choose_programs(owner: HWND) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Win+D de verdade. Só roda numa área de trabalho separada, com janelas de teste abertas por
+    /// quem chama: na da pessoa, minimizaria as janelas dela.
+    #[test]
+    #[ignore = "precisa de uma área de trabalho de teste (VITRAL_TESTE_MESA)"]
+    fn win_d_hides_and_brings_back_every_window() {
+        if std::env::var_os("VITRAL_TESTE_MESA").is_none() {
+            return;
+        }
+        let shown = || monitors().into_iter().map(|m| windows_on(m).len()).collect::<Vec<_>>();
+        let wait = |want: &[usize]| {
+            for _ in 0..60 {
+                if shown() == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("esperava {want:?}, há {:?}", shown());
+        };
+        let before = shown();
+        assert!(before.iter().sum::<usize>() >= 3, "faltam janelas de teste: {before:?}");
+        let none = vec![0; before.len()];
+        for _ in 0..2 {
+            toggle_desktop_all();
+            wait(&none);
+            toggle_desktop_all();
+            wait(&before);
+        }
+        // O clique na barra (só um monitor) continua valendo depois do Win+D.
+        toggle_desktop_all();
+        wait(&none);
+        let k = before.iter().position(|n| *n > 0).unwrap();
+        toggle_desktop(monitors()[k]);
+        let mut one = none.clone();
+        one[k] = before[k];
+        wait(&one);
+        println!("janelas por monitor: {before:?}");
+    }
 }

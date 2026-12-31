@@ -304,6 +304,12 @@ pub struct Island {
     pub has_lyrics: bool,
     /// Parada e sem nada para mostrar, vira só uma linha fina (não cobre as abas do navegador).
     pub slim_idle: bool,
+    /// Só com música: depois deste tempo vira a linha fina (`None` = nunca).
+    pub tuck_after: Option<Duration>,
+    /// A música que toca apareceu na ilha neste momento (começou ou mudou).
+    media_since: Option<Instant>,
+    /// Encolhida agora por causa disso.
+    pub tucked: bool,
     pub media_playing: bool,
     /// Quando a música pausou (a ilha continua compacta por um tempo, sem piscar).
     paused_at: Option<Instant>,
@@ -365,6 +371,8 @@ struct Content {
     agents: usize,
     agents_panel: bool,
     slim: bool,
+    /// Encolhida com música tocando: linha fina, mesmo com indicadores.
+    tucked: bool,
     /// O aviso atual é uma notificação (duas linhas, mais largo).
     notice: bool,
     /// Linhas do pedido de permissão que está na tela.
@@ -382,6 +390,7 @@ struct Content {
 fn size_of(kind: Kind, c: Content) -> (f32, f32) {
     let extra = c.indicators as f32 * 22.0;
     match kind {
+        Kind::Idle if c.tucked => (110.0, 5.0),
         Kind::Idle if c.slim && c.indicators == 0 => (110.0, 5.0),
         Kind::Idle => (120.0 + extra, 30.0),
         Kind::Compact => {
@@ -439,6 +448,9 @@ impl Island {
             has_media: false,
             has_lyrics: false,
             slim_idle: false,
+            tuck_after: None,
+            media_since: None,
+            tucked: false,
             media_playing: false,
             paused_at: None,
             agents_working: 0,
@@ -480,6 +492,7 @@ impl Island {
             agents: if self.agents_panel { self.agents_shown } else { self.agents_working + self.agents_waiting },
             agents_panel: self.agents_panel,
             slim: self.slim_idle,
+            tucked: self.tucked,
             notice: matches!(self.popup, Some((Popup::Notice { .. } | Popup::Flow { .. } | Popup::Offer { .. } | Popup::Reminder { .. } | Popup::Meeting { .. }, _))),
             ask: match &self.popup {
                 Some((Popup::Ask { lines, .. }, _)) => Some(lines.len()),
@@ -737,11 +750,38 @@ impl Island {
         if self.media_playing && !playing {
             self.paused_at = Some(now);
         }
+        if !(has && playing) {
+            self.media_since = None;
+        } else if self.media_since.is_none() {
+            self.media_since = Some(now);
+        }
         if playing || !has {
             self.paused_at = None;
         }
         self.has_media = has;
         self.media_playing = has && playing;
+    }
+
+    /// Outra música começou: a ilha volta a aparecer por um tempo.
+    pub fn media_changed(&mut self, now: Instant) {
+        if self.media_playing {
+            self.media_since = Some(now);
+        }
+    }
+
+    /// Só há música tocando e ela já ficou à mostra o bastante? Outra atividade, câmera ou
+    /// microfone em uso e música fixada (botão do meio) mantêm a ilha à mostra.
+    fn tucks(&self, now: Instant) -> bool {
+        let (Some(after), Some(since)) = (self.tuck_after, self.media_since) else { return false };
+        // Aberta só por clique: parar o mouse na linha mostra a música.
+        let asked = self.open_on_click_only && self.hover_since.is_some_and(|s| now.saturating_duration_since(s) >= HOVER_DELAY);
+        self.media_playing
+            && now.saturating_duration_since(since) >= after
+            && !asked
+            && !self.camera
+            && !self.mic
+            && self.pin != Some(ActKey::Media)
+            && self.activities() == [ActKey::Media]
     }
 
     fn paused_recently(&self, now: Instant) -> bool {
@@ -866,6 +906,13 @@ impl Island {
                 }
             }
         }
+        if let (Some(after), Some(since)) = (self.tuck_after, self.media_since) {
+            // Hora de encolher; ou o mouse parado na linha, com a ilha aberta só por clique.
+            let t = if !self.tucked { Some(since + after) } else { self.hover_since.filter(|_| self.open_on_click_only).map(|s| s + HOVER_DELAY) };
+            if let Some(t) = t.filter(|t| *t > Instant::now()) {
+                d = Some(d.map_or(t, |x| x.min(t)));
+            }
+        }
         if let Some(t) = self.left_at {
             let t = t + LEAVE_GRACE;
             d = Some(d.map_or(t, |x| x.min(t)));
@@ -906,6 +953,8 @@ impl Island {
             Kind::Popup
         } else if open {
             Kind::Expanded
+        } else if self.tucks(now) {
+            Kind::Idle
         } else if self.has_media && (self.media_playing || self.paused_recently(now)) {
             Kind::Compact
         } else if !self.activities().is_empty() {
@@ -928,6 +977,7 @@ impl Island {
         self.prune_choices();
         self.track_appearances(now);
         let kind = if self.agents_panel { Kind::Expanded } else { self.wanted_kind(now) };
+        self.tucked = kind == Kind::Idle && self.tucks(now);
         let mut content = self.content();
         if kind == Kind::Compact {
             content.media = self.compact_media();
@@ -1063,6 +1113,83 @@ mod tests {
         i.keep_asks(&[], t0 + Duration::from_secs(12));
         assert!(matches!(i.popup, Some((Popup::Reminder { .. }, _))));
         assert!(!i.has_ask(1) && !i.has_ask(2));
+    }
+
+    #[test]
+    fn music_tucks_away_and_comes_back() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut i = Island::new();
+        i.set_media(true, true, t0);
+        i.update(t0 + s(600));
+        assert_eq!((i.kind, i.tucked), (Kind::Compact, false), "sem a opção, fica à mostra");
+        i.tuck_after = Some(s(5));
+        i.media_changed(t0);
+        i.update(t0 + s(4));
+        assert_eq!(i.kind, Kind::Compact);
+        assert!(i.next_deadline().is_some_and(|d| d <= t0 + s(5)), "acorda na hora de encolher");
+        i.update(t0 + s(5));
+        assert_eq!((i.kind, i.tucked, i.h.target), (Kind::Idle, true, 5.0));
+        // Repetir o mesmo estado não traz de volta; outra música traz.
+        i.set_media(true, true, t0 + s(20));
+        i.update(t0 + s(20));
+        assert!(i.tucked);
+        i.media_changed(t0 + s(30));
+        i.update(t0 + s(31));
+        assert_eq!(i.kind, Kind::Compact);
+        // Passar o mouse abre; ao sair, volta direto para a linha.
+        i.update(t0 + s(40));
+        i.set_hovered(true, t0 + s(41));
+        i.update(t0 + s(41));
+        assert!(i.tucked, "só passar pela borda não abre");
+        i.update(t0 + s(42));
+        assert_eq!(i.kind, Kind::Expanded);
+        i.set_hovered(false, t0 + s(50));
+        i.update(t0 + s(51));
+        assert!(i.tucked);
+        // Um aviso aparece normalmente e a linha volta depois.
+        i.show_popup(Popup::Volume { level: 0.5, muted: false }, t0 + s(60));
+        i.update(t0 + s(60));
+        assert_eq!(i.kind, Kind::Popup);
+        i.update(t0 + s(63));
+        assert!(i.tucked);
+        // Microfone em uso, temporizador ou música fixada: fica à mostra.
+        i.mic = true;
+        i.update(t0 + s(64));
+        assert!(!i.tucked);
+        i.mic = false;
+        i.timer = Some((t0 + s(900), s(900)));
+        i.update(t0 + s(65));
+        assert_eq!(i.kind, Kind::Compact);
+        i.timer = None;
+        i.toggle_pin(ActKey::Media);
+        i.update(t0 + s(66));
+        assert_eq!(i.kind, Kind::Compact);
+        i.toggle_pin(ActKey::Media);
+        // Pausar mostra a ilha por um instante, como antes.
+        i.set_media(true, false, t0 + s(70));
+        i.update(t0 + s(70));
+        assert_eq!((i.kind, i.tucked), (Kind::Compact, false));
+    }
+
+    #[test]
+    fn click_only_island_shows_the_music_when_the_mouse_rests() {
+        let t0 = Instant::now();
+        let mut i = Island::new();
+        i.open_on_click_only = true;
+        i.tuck_after = Some(Duration::from_secs(3));
+        i.set_media(true, true, t0);
+        let t = t0 + Duration::from_secs(10);
+        i.update(t);
+        i.set_hovered(true, t);
+        i.update(t);
+        assert!(i.tucked);
+        assert!(i.next_deadline().is_some_and(|d| d <= t + HOVER_DELAY));
+        i.update(t + HOVER_DELAY);
+        assert_eq!(i.kind, Kind::Compact);
+        i.set_hovered(false, t + Duration::from_secs(1));
+        i.update(t + Duration::from_secs(1));
+        assert!(i.tucked);
     }
 
     #[test]

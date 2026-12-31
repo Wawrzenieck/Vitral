@@ -52,6 +52,7 @@ O que ela faz:
 - **Permitir ou negar o Claude Code pela ilha** (desligado por padrão; Configurações → Inteligência artificial): o pedido aparece na ilha com os botões. Comandos longos demais para aparecer inteiros só podem ser respondidos no terminal. Para mudanças em arquivos, a ilha mostra o caminho e quantas linhas entram e saem, não o conteúdo.
 - **Entrar nas reuniões**: quando um compromisso da agenda com chamada de vídeo (Meet, Teams, Zoom, Webex e outros) está para começar, a ilha oferece **Entrar**. O mesmo botão fica no calendário. Desliga em Configurações → Aplicativos.
 - Mouse parado sobre a ilha (ou clique) abre: relógio, data e temporizador, ou o player completo. Ao tirar o mouse, ela espera um instante antes de fechar.
+- **Encolher com música** (Configurações → Ilha dinâmica, ou botão direito na ilha): depois de 3, 5, 10 ou 30 segundos, ela vira uma linha fina e deixa de cobrir as abas do navegador. Volta quando a música muda ou o mouse para no topo. Vem desligado.
 - Some sozinha em tela cheia e jogos.
 
 Atalhos: `Ctrl+Alt+Shift+I` esconde/mostra, `Ctrl+Alt+Shift+Q` fecha.

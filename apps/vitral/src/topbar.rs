@@ -2249,7 +2249,7 @@ impl TopBar {
                 let r = self.hits.iter().find(|(h, _)| *h == Hit::Assistant).map(|(_, r)| *r);
                 r.map(|r| {
                     let k = crate::assistant::key_name();
-                    (if k.is_empty() { vitral_core::i18n::tr("Assistente").into_owned() } else { crate::text::trf("Assistente ({})", k) }, r)
+                    (if k.is_empty() { vitral_core::i18n::tr("Assistente").into_owned() } else { crate::text::trf("Assistente ({})", &crate::assistant::key_text(k)) }, r)
                 })
             }
             (Some((h @ (Hit::Settings | Hit::Control | Hit::PowerMenu | Hit::Start), since)), _) if now.duration_since(since) >= TIP_DELAY && self.panel.is_none() => {

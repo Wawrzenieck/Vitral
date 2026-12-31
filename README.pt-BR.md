@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.12.0.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.12.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 
@@ -102,7 +102,9 @@ Ele instala só para o seu usuário e não pede administrador. Para escolher a p
 | `Ctrl+Alt+E` | Explorador de arquivos |
 | `Ctrl+Alt+C` | Converter os arquivos selecionados |
 | `Ctrl+Alt+P` | Prévia do arquivo selecionado |
+| `Ctrl+Alt+Espaço` | Assistente de IA (se já estiver em uso, vale outro livre; veja em Configurações › Atalhos) |
 | `Ctrl+Alt+A` | Ações de IA no texto selecionado |
+| `Win+D` | Mostrar a área de trabalho em todos os monitores; de novo, as janelas voltam |
 | `Alt+1` a `Alt+9` | Abrir ou trazer um app do dock |
 | `Ctrl+Alt+Shift+S` | Configurações |
 | `Ctrl+Alt+Shift+I` | Esconder ou mostrar a ilha |
