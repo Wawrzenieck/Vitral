@@ -683,3 +683,9 @@ Dock e ilha, 0.11.1 e 0.12.0 abertas ao mesmo tempo, memória reservada, 4 leitu
 O `vitral.exe` passou de 5,8 para 6,6 MB no disco.
 
 **Falta medir:** RAW, PSD e fotos acima de 24 MP, 1 hora de uso seguido e a 0.12.0 instalada no uso real. **Falta testar** no Windows 11.
+
+## 2026-12-31 — 0.12.1: Win+D, ilha que encolhe com música e pasta de instalação
+
+Dock e ilha paradas, 0.12.0 e 0.12.1 abertas ao mesmo tempo (duas de cada), memória reservada, em três rodadas: 59,0 a 60,5 MB contra 58,9 a 61,9 MB.
+Memória privada em uso igual nas duas; CPU parada igual (0,00% nas duas rodadas com a tela parada). Sem diferença que passe da variação entre rodadas.
+Testes: 352 passaram. **Falta testar:** o Win+D com as teclas de verdade e no Windows 11.
