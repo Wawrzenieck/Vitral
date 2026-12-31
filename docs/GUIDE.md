@@ -13,7 +13,7 @@ What each part does, its shortcuts and its options. The measurements, plan and p
 
 Download the installer from the [releases page](https://github.com/Wawrzenieck/Vitral/releases) and open it. It installs for your
 user only, without administrator rights, in `%LOCALAPPDATA%\Programs\Vitral`, with a Start menu shortcut and the option to start
-with Windows. To uninstall: Windows Settings › Apps › Vitral › Uninstall.
+with Windows. To keep it in another folder, choose **Advanced setup**; if Vitral is already installed, it moves there. To uninstall: Windows Settings › Apps › Vitral › Uninstall.
 
 To build the installer yourself:
 

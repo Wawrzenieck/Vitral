@@ -89,7 +89,7 @@ O Vitral abre no idioma do seu Windows.
 1. Baixe `Instalar-Vitral.exe` na [página da versão](https://github.com/Wawrzenieck/Vitral/releases/latest) e abra.
 2. O Windows pode mostrar "O Windows protegeu o computador", porque o programa ainda não tem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-Ele instala só para o seu usuário e não pede administrador. Para remover: Configurações do Windows › Aplicativos › Vitral.
+Ele instala só para o seu usuário e não pede administrador. Para escolher a pasta, use **Configuração avançada**. Para remover: Configurações do Windows › Aplicativos › Vitral.
 
 **Requisitos:** Windows 10 versão 2004 ou mais nova, ou Windows 11, 64 bits (x64).
 

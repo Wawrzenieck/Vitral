@@ -13,6 +13,7 @@ Tudo o que cada parte faz, os atalhos e as opções. Medições em [BENCHMARKS.m
 
 Baixe `Instalar Vitral.exe` (na [página de versões](https://github.com/Wawrzenieck/Vitral/releases)) e abra. Ele instala só para você, sem
 administrador, em `%LOCALAPPDATA%\Programs\Vitral`, com atalho no menu Iniciar e a opção de abrir com o Windows.
+Para guardar em outra pasta, clique em **Configuração avançada**. Se o Vitral já estiver instalado, ele se muda para a pasta nova.
 Para desinstalar: Configurações do Windows › Aplicativos › Vitral › Desinstalar.
 
 Para montar o instalador:

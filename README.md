@@ -89,7 +89,7 @@ Chinese. Vitral starts in the language of your Windows.
 1. Download `Instalar-Vitral.exe` from the [release page](https://github.com/Wawrzenieck/Vitral/releases/latest) and open it.
 2. Windows may show "Windows protected your PC", because the program is not digitally signed yet. Choose **More info**, then **Run anyway**.
 
-It installs for your user only and does not need administrator rights. To remove it: Windows Settings › Apps › Vitral.
+It installs for your user only and does not need administrator rights. To choose the folder, use **Advanced setup**. To remove it: Windows Settings › Apps › Vitral.
 
 **Requirements:** Windows 10 version 2004 or later, or Windows 11, 64-bit (x64).
 

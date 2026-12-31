@@ -95,6 +95,14 @@ pub fn register() -> bool {
     ok
 }
 
+/// O Vitral mudou de pasta: a lista do Windows ainda apontaria para o programa antigo.
+pub fn refresh() {
+    if read(&format!("Software\\Classes\\{PROG}\\shell\\open\\command"), "").is_some() && !registered() {
+        log::info!("visualizador: o Vitral mudou de pasta; atualizando o \"Abrir com\"");
+        register();
+    }
+}
+
 /// Tira o Vitral da lista (nada mais do Windows muda; a escolha volta a ser perguntada).
 pub fn unregister() {
     unsafe {
@@ -128,10 +136,19 @@ mod tests {
         // Só vale dentro deste processo, enquanto o teste roda.
         unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(k)).ok().unwrap() };
         let before = registered();
+        // Quem nunca pôs o Vitral na lista continua fora dela.
+        refresh();
+        let untouched = !registered();
         let ok = register();
         let (now, jpg) = (registered(), read(&format!("{CAPABILITIES}\\FileAssociations"), ".jpg"));
         let cmd = read(&format!("Software\\Classes\\{PROG}\\shell\\open\\command"), "");
         let with = read("Software\\Classes\\.png\\OpenWithProgids", PROG);
+        // Como se o Vitral tivesse mudado de pasta.
+        let command = format!("Software\\Classes\\{PROG}\\shell\\open\\command");
+        set(&command, &[("", "\"D:\\Antiga\\vitral.exe\" --ver \"%1\"")]);
+        let stale = !registered();
+        refresh();
+        let fixed = registered();
         unregister();
         let (after, gone) = (registered(), read("Software\\Classes\\.png\\OpenWithProgids", PROG));
         let left = read("Software\\RegisteredApplications", APP);
@@ -140,6 +157,7 @@ mod tests {
             let _ = RegCloseKey(k);
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&spot));
         }
+        assert!(untouched && stale && fixed);
         assert!(!before && ok && now && !after);
         assert_eq!(jpg.as_deref(), Some(PROG));
         assert!(cmd.unwrap().ends_with("--ver \"%1\""));

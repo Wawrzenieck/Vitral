@@ -2,7 +2,7 @@
 //! (os mesmos shaders do Vitral) e pequenas animações (entrada em cascata, botões com
 //! mola, chaves deslizantes, barra de progresso líquida e o "certo" no fim).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use windows::Win32::Foundation::*;
@@ -15,11 +15,11 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN};
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SHCreateMemStream, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -30,16 +30,18 @@ use vitral_glass::{GlassParams, GlassRenderer, Quality, ShapeRect};
 use vitral_render::{Gpu, Surface};
 use vitral_ui::spring::Spring;
 
-use crate::install::{self, Failure, Options, Step};
+use crate::install::{self, Failure, Options, Problem, Step};
 
 /// Tamanho do cartão (DIP) e margem para a sombra.
 const CW: f32 = 640.0;
-const CH: f32 = 480.0;
+const CH: f32 = 508.0;
 const M: f32 = 34.0;
 const RADIUS: f32 = 28.0;
 
 const WM_APP_STEP: u32 = WM_APP + 10;
 const WM_APP_FINISHED: u32 = WM_APP + 11;
+/// A janela de escolher pasta fechou (LPARAM: `Box<Option<PathBuf>>`).
+const WM_APP_PICKED: u32 = WM_APP + 12;
 
 const ICON_PNG: &[u8] = include_bytes!("../../../packaging/icone/vitral-512.png");
 
@@ -53,6 +55,8 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Welcome,
+    /// "Configuração avançada": a pasta de instalação.
+    Custom,
     Working,
     Done,
     Failed(Failure),
@@ -64,6 +68,12 @@ enum Hit {
     Primary,
     Secondary,
     Toggle(usize),
+    /// "Configuração avançada" na primeira página.
+    Advanced,
+    Back,
+    /// "Alterar…" e "Usar a pasta padrão".
+    Pick,
+    Standard,
 }
 
 /// Lugar de cada coisa na tela (DIP, relativo ao cartão).
@@ -175,6 +185,9 @@ struct Kit {
     button: IDWriteTextFormat,
     small: IDWriteTextFormat,
     small_left: IDWriteTextFormat,
+    /// Caminhos: cortados no meio, sem perder o nome da última pasta.
+    path: IDWriteTextFormat,
+    path_small: IDWriteTextFormat,
     icon: Option<ID2D1Bitmap1>,
 }
 
@@ -220,6 +233,16 @@ fn text_format(gpu: &Gpu, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, a
         f.SetTextAlignment(align)?;
         f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+        Ok(f)
+    }
+}
+
+fn path_format(gpu: &Gpu, family: &str, size: f32, align: DWRITE_TEXT_ALIGNMENT) -> windows_core::Result<IDWriteTextFormat> {
+    unsafe {
+        let f = text_format(gpu, family, size, DWRITE_FONT_WEIGHT_NORMAL, align)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let sign = gpu.dwrite.CreateEllipsisTrimmingSign(&f)?;
+        f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: '\\' as u32, delimiterCount: 2 }, &sign)?;
         Ok(f)
     }
 }
@@ -305,10 +328,23 @@ impl Kit {
                 button: text_format(gpu, fam, 15.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 small: text_format(gpu, fam, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 small_left: text_format(gpu, fam, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                path: path_format(gpu, fam, 14.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                path_small: path_format(gpu, fam, 12.5, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icon: load_icon(gpu),
             })
         }
     }
+}
+
+/// Tamanho arredondado para a tela ("17 MB", "110 GB").
+fn size_label(bytes: u64) -> String {
+    let mb = bytes.div_ceil(1 << 20);
+    if mb < 1024 { format!("{mb} MB") } else { format!("{} GB", bytes >> 30) }
+}
+
+/// Texto traduzido com os `{}` preenchidos na ordem.
+fn trf(s: &str, values: &[&str]) -> String {
+    values.iter().fold(tr(s).into_owned(), |t, v| t.replacen("{}", v, 1))
 }
 
 /// Todo o estado da tela.
@@ -322,8 +358,17 @@ pub struct Ui {
     t: f32,
     page_t: f32,
     progress: Spring,
-    hover: [Spring; 4],
+    hover: [Spring; 8],
     press: Option<Hit>,
+    /// Escolhido pelo teclado (Tab); some no primeiro clique.
+    focus: Option<Hit>,
+    /// Onde o Vitral já está instalado e quanto cabe no disco da pasta escolhida.
+    was: Option<PathBuf>,
+    free: Option<u64>,
+    /// A última pasta escolhida não serviu (a anterior continua valendo).
+    refused: Option<Problem>,
+    /// Quando a pasta mudou (para o caminho novo entrar com movimento).
+    changed: f32,
     toggles: [Spring; 2],
     cursor: Option<(f32, f32)>,
     glass: GlassParams,
@@ -347,7 +392,7 @@ impl Ui {
             Mode::Uninstall => [Spring::new(on(opts.wipe_settings), 0.28, 0.82), Spring::new(0.0, 0.28, 0.82)],
             _ => [Spring::new(on(opts.autostart), 0.28, 0.82), Spring::new(on(opts.desktop), 0.28, 0.82)],
         };
-        let spring = || Spring::new(0.0, 0.22, 0.7);
+        let spring = |_| Spring::new(0.0, 0.22, 0.7);
         Self {
             mode,
             page: Page::Welcome,
@@ -357,8 +402,13 @@ impl Ui {
             t: 0.0,
             page_t: 0.0,
             progress: Spring::new(0.0, 0.45, 0.95),
-            hover: [spring(), spring(), spring(), spring()],
+            hover: std::array::from_fn(spring),
             press: None,
+            focus: None,
+            was: install::installed_dir(),
+            free: None,
+            refused: None,
+            changed: -10.0,
             toggles,
             cursor: None,
             glass,
@@ -369,6 +419,15 @@ impl Ui {
         self.page = p;
         self.page_t = 0.0;
         self.press = None;
+        self.focus = None;
+        if p == Page::Custom {
+            match install::check_dir(&self.dir) {
+                Ok(free) => self.free = Some(free),
+                Err(e) => self.refused = Some(e),
+            }
+        } else {
+            self.refused = None;
+        }
         if p == Page::Working {
             self.progress.snap(0.0);
         }
@@ -395,7 +454,45 @@ impl Ui {
         self.toggles[i].target = if self.toggle_value(i) { 1.0 } else { 0.0 };
     }
 
+    fn standard(&self) -> bool {
+        self.dir == install::default_dir()
+    }
+
+    /// Guarda a pasta escolhida, se ela servir.
+    fn choose(&mut self, picked: &Path) {
+        let dir = install::own_folder(picked);
+        match install::check_dir(&dir) {
+            Ok(free) => {
+                log::info!("pasta escolhida: {}", dir.display());
+                (self.dir, self.free, self.refused) = (dir, Some(free), None);
+                self.changed = self.t;
+            }
+            Err(p) => {
+                log::warn!("pasta recusada: {} ({p:?})", dir.display());
+                self.refused = Some(p);
+                self.changed = self.t;
+            }
+        }
+    }
+
     // ---------- layout ----------
+
+    fn back_rect(&self) -> R {
+        R { x: 14.0, y: 14.0, w: 32.0, h: 32.0 }
+    }
+    fn advanced_rect(&self) -> R {
+        R { x: CW / 2.0 - 120.0, y: 444.0, w: 240.0, h: 28.0 }
+    }
+    fn folder_rect(&self) -> R {
+        R { x: CW / 2.0 - 260.0, y: 196.0, w: 520.0, h: 84.0 }
+    }
+    fn pick_rect(&self) -> R {
+        let f = self.folder_rect();
+        R { x: f.x + f.w - 138.0, y: f.y + 22.0, w: 120.0, h: 40.0 }
+    }
+    fn standard_rect(&self) -> R {
+        R { x: CW / 2.0 - 120.0, y: 334.0, w: 240.0, h: 28.0 }
+    }
 
     fn close_rect(&self) -> R {
         R { x: CW - 46.0, y: 14.0, w: 32.0, h: 32.0 }
@@ -412,7 +509,7 @@ impl Ui {
         let y = 390.0;
         let (w, h) = (220.0, 48.0);
         match self.page {
-            Page::Welcome => vec![(Hit::Primary, R { x: CW / 2.0 - w / 2.0, y, w, h })],
+            Page::Welcome | Page::Custom => vec![(Hit::Primary, R { x: CW / 2.0 - w / 2.0, y, w, h })],
             Page::Working => vec![],
             Page::Done if self.mode == Mode::Uninstall => vec![(Hit::Secondary, R { x: CW / 2.0 - w / 2.0, y, w, h })],
             Page::Done | Page::Failed(_) => vec![
@@ -430,8 +527,35 @@ impl Ui {
             for i in 0..self.toggle_count() {
                 v.push((Hit::Toggle(i), self.toggle_rect(i)));
             }
+            if self.mode != Mode::Uninstall {
+                v.push((Hit::Advanced, self.advanced_rect()));
+            }
+        }
+        if self.page == Page::Custom {
+            v.push((Hit::Back, self.back_rect()));
+            v.push((Hit::Pick, self.pick_rect()));
+            if !self.standard() {
+                v.push((Hit::Standard, self.standard_rect()));
+            }
         }
         v
+    }
+    /// Tab: o próximo controle, de cima para baixo.
+    fn focus_next(&mut self, back: bool) {
+        let mut v = self.hits();
+        v.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+        let n = v.len();
+        if n == 0 {
+            return;
+        }
+        let at = self.focus.and_then(|f| v.iter().position(|(h, _)| *h == f));
+        let next = match (at, back) {
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+            (None, false) => 0,
+            (None, true) => n - 1,
+        };
+        self.focus = Some(v[next].0);
     }
     fn hit_at(&self, p: (f32, f32)) -> Option<Hit> {
         self.hits().into_iter().find(|(_, r)| r.contains(p)).map(|(h, _)| h)
@@ -439,10 +563,11 @@ impl Ui {
 
     fn button_label(&self, h: Hit) -> String {
         let s = match (self.page, h, self.mode) {
-            (Page::Welcome, _, Mode::Install) => "Instalar",
-            (Page::Welcome, _, Mode::Update) => "Atualizar",
-            (Page::Welcome, _, Mode::Uninstall) => "Desinstalar",
+            (Page::Welcome | Page::Custom, _, Mode::Install) => "Instalar",
+            (Page::Welcome | Page::Custom, _, Mode::Update) => "Atualizar o Vitral",
+            (Page::Welcome | Page::Custom, _, Mode::Uninstall) => "Desinstalar",
             (Page::Done, Hit::Primary, _) => "Abrir o Vitral",
+            (Page::Failed(Failure::Folder(_)), Hit::Primary, _) => "Escolher outra pasta",
             (Page::Failed(_), Hit::Primary, _) => "Tentar de novo",
             _ => "Fechar",
         };
@@ -455,6 +580,10 @@ impl Ui {
             Hit::Secondary => 1,
             Hit::Close => 2,
             Hit::Toggle(_) => 3,
+            Hit::Advanced => 4,
+            Hit::Back => 5,
+            Hit::Pick => 6,
+            Hit::Standard => 7,
         }
     }
 
@@ -513,7 +642,7 @@ impl Ui {
     fn glass_shapes(&self) -> Vec<(R, f32)> {
         let mut v = Vec::new();
         let (a, dy) = self.appear(0);
-        if a > 0.01 && self.page != Page::Failed(Failure::Write) && !matches!(self.page, Page::Failed(_)) {
+        if a > 0.01 && !matches!(self.page, Page::Failed(_) | Page::Custom) {
             let bob = (self.t * 1.6).sin() * 4.0;
             v.push((R { x: CW / 2.0 - 58.0, y: 52.0 + dy + bob, w: 116.0, h: 116.0 }, 32.0));
         }
@@ -525,6 +654,16 @@ impl Ui {
                     o.y += dy;
                     v.push((o, 20.0));
                 }
+            }
+            Page::Custom => {
+                let (a, dy) = self.appear(2);
+                if a > 0.01 {
+                    let mut f = self.folder_rect();
+                    f.y += dy;
+                    v.push((f, 20.0));
+                }
+                let k = self.hover[Self::hover_index(Hit::Back)].value;
+                v.push((self.back_rect().grow(k * 2.0 - 4.0), 14.0 + k * 2.0));
             }
             Page::Working => {
                 let (_, dy) = self.appear(2);
@@ -620,6 +759,17 @@ impl Ui {
         }
     }
 
+    /// Largura do texto em uma linha só.
+    fn width(&self, gpu: &Gpu, s: &str, fmt: &IDWriteTextFormat) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            if let Ok(l) = gpu.dwrite.CreateTextLayout(&wide(s), fmt, CW, 40.0) {
+                let _ = l.GetMetrics(&mut m);
+            }
+        }
+        m.width
+    }
+
     fn draw_content(&self, gpu: &Gpu, kit: &Kit) {
         let d = &gpu.d2d;
         let white = |a: f32| color(1.0, 1.0, 1.0, a);
@@ -634,14 +784,27 @@ impl Ui {
                 d.DrawLine(v2(cx + k, cy - k), v2(cx - k, cy + k), &kit.solid, 1.6, &kit.round);
             }
         }
-        // Marca no canto.
-        self.text(gpu, kit, &tr("Instalador do Vitral"), &kit.small_left, R { x: 24.0, y: 16.0, w: 260.0, h: 28.0 }, white(0.5));
+        // Marca no canto (ou a seta de voltar).
+        if self.page == Page::Custom {
+            let b = self.back_rect();
+            let (cx, cy) = (b.x + b.w / 2.0 - 1.0, b.y + b.h / 2.0);
+            let k = 4.5 + self.hover[Self::hover_index(Hit::Back)].value * 0.5;
+            unsafe {
+                kit.solid.SetColor(&white(0.75 + 0.25 * self.hover[Self::hover_index(Hit::Back)].value));
+                d.DrawLine(v2(cx + k * 0.5, cy - k), v2(cx - k * 0.5, cy), &kit.solid, 1.6, &kit.round);
+                d.DrawLine(v2(cx - k * 0.5, cy), v2(cx + k * 0.5, cy + k), &kit.solid, 1.6, &kit.round);
+            }
+        }
+        let mark_x = if self.page == Page::Custom { 56.0 } else { 24.0 };
+        self.text(gpu, kit, &tr("Instalador do Vitral"), &kit.small_left, R { x: mark_x, y: 16.0, w: 260.0, h: 28.0 }, white(0.5));
 
         // Ícone (balança devagar) ou o "certo"/erro.
         let (a0, dy0) = self.appear(0);
         let bob = (self.t * 1.6).sin() * 4.0;
         let failed = matches!(self.page, Page::Failed(_));
-        if !failed {
+        if self.page == Page::Custom {
+            // Esta página é só a pasta: sem o ícone grande.
+        } else if !failed {
             if let Some(icon) = &kit.icon {
                 let s = 84.0;
                 let r = R { x: CW / 2.0 - s / 2.0, y: 52.0 + 58.0 - s / 2.0 + dy0 + bob, w: s, h: s };
@@ -663,19 +826,23 @@ impl Ui {
             (Page::Welcome, Mode::Uninstall) => (tr("Desinstalar o Vitral").into_owned(), tr("O Vitral sai deste computador. A barra do Windows volta ao normal.").into_owned()),
             (Page::Welcome, Mode::Update) => ("Vitral".to_string(), tr("Uma versão já está instalada. Suas configurações ficam.").into_owned()),
             (Page::Welcome, Mode::Install) => ("Vitral".to_string(), tr("Dock, barra superior e ilha dinâmica com Vidro Líquido.").into_owned()),
+            (Page::Custom, _) => (tr("Configuração avançada").into_owned(), tr("Escolha onde o Vitral fica guardado.").into_owned()),
             (Page::Working, Mode::Uninstall) => (tr("Desinstalando…").into_owned(), tr(self.step.label()).into_owned()),
             (Page::Working, _) => (tr("Instalando…").into_owned(), tr(self.step.label()).into_owned()),
             (Page::Done, Mode::Uninstall) => (tr("Tudo pronto!").into_owned(), tr("O Vitral foi removido.").into_owned()),
             (Page::Done, _) => (tr("Tudo pronto!").into_owned(), tr("O Vitral está instalado.").into_owned()),
             (Page::Failed(f), _) => (tr("Não deu certo").into_owned(), tr(f.label()).into_owned()),
         };
+        // Sem o ícone, o texto sobe.
+        let up = if self.page == Page::Custom { 92.0 } else { 0.0 };
         let (a, dy) = self.appear(1);
-        self.text(gpu, kit, &title, &kit.title, R { x: 40.0, y: 176.0 + dy, w: CW - 80.0, h: 48.0 }, white(0.97 * a));
+        self.text(gpu, kit, &title, &kit.title, R { x: 40.0, y: 176.0 - up + dy, w: CW - 80.0, h: 48.0 }, white(0.97 * a));
         let (a, dy) = self.appear(2);
-        self.text(gpu, kit, &sub, &kit.sub, R { x: 60.0, y: 228.0 + dy, w: CW - 120.0, h: 60.0 }, white(0.66 * a));
+        self.text(gpu, kit, &sub, &kit.sub, R { x: 60.0, y: 228.0 - up + dy, w: CW - 120.0, h: 60.0 }, white(0.66 * a));
 
         match self.page {
             Page::Welcome => self.draw_options(gpu, kit),
+            Page::Custom => self.draw_folder(gpu, kit),
             Page::Working => self.draw_progress(gpu, kit),
             _ => {}
         }
@@ -701,11 +868,101 @@ impl Ui {
             self.text(gpu, kit, &self.button_label(h), &kit.button, g, white(0.98 * a));
         }
 
-        // Rodapé.
+        // Rodapé: a opção avançada, discreta, e onde o Vitral vai ficar.
         if self.page == Page::Welcome && self.mode != Mode::Uninstall {
             let (a, _) = self.appear(5);
-            let note = tr("Instala só para você, sem administrador.").into_owned();
-            self.text(gpu, kit, &note, &kit.small, R { x: 30.0, y: 446.0, w: CW - 60.0, h: 24.0 }, white(0.42 * a));
+            self.draw_link(gpu, kit, Hit::Advanced, self.advanced_rect(), "Configuração avançada", a);
+        }
+        if matches!(self.page, Page::Welcome | Page::Custom) && self.mode != Mode::Uninstall {
+            let (a, _) = self.appear(5);
+            let r = R { x: 40.0, y: 474.0, w: CW - 80.0, h: 22.0 };
+            if self.page == Page::Welcome && !self.standard() {
+                self.text(gpu, kit, &trf("Fica em {}", &[&self.dir.display().to_string()]), &kit.path_small, r, white(0.5 * a));
+            } else {
+                self.text(gpu, kit, &tr("Instala só para você, sem administrador."), &kit.small, r, white(0.42 * a));
+            }
+        }
+        // Contorno de quem está usando o teclado.
+        if let Some((_, r)) = self.focus.and_then(|f| self.hits().into_iter().find(|(h, _)| *h == f)) {
+            let g = r.grow(4.0);
+            let rad = (g.h / 2.0).min(26.0);
+            unsafe {
+                kit.solid.SetColor(&white(0.85));
+                d.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: g.d2d(), radiusX: rad, radiusY: rad }, &kit.solid, 1.8, None);
+            }
+        }
+    }
+
+    /// Botão discreto: só o texto, com um fundo leve quando o mouse passa.
+    fn draw_link(&self, gpu: &Gpu, kit: &Kit, h: Hit, r: R, label: &str, a: f32) {
+        let k = self.hover[Self::hover_index(h)].value.clamp(0.0, 1.0);
+        let g = if self.press == Some(h) { r.grow(-1.5) } else { r };
+        unsafe {
+            kit.solid.SetColor(&color(1.0, 1.0, 1.0, 0.10 * k * a));
+            gpu.d2d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: g.d2d(), radiusX: g.h / 2.0, radiusY: g.h / 2.0 }, &kit.solid);
+        }
+        self.text(gpu, kit, &tr(label), &kit.small, g, color(1.0, 1.0, 1.0, (0.72 + 0.26 * k) * a));
+    }
+
+    /// O cartão com a pasta, o espaço em disco e o aviso quando a pasta não serve.
+    fn draw_folder(&self, gpu: &Gpu, kit: &Kit) {
+        let d = &gpu.d2d;
+        let (a, dy) = self.appear(2);
+        let f = self.folder_rect();
+        let y = f.y + dy;
+        // Pasta desenhada (traço, no estilo dos outros ícones).
+        let (x0, y0) = (f.x + 22.0, y + 31.0);
+        unsafe {
+            kit.solid.SetColor(&color(1.0, 1.0, 1.0, 0.85 * a));
+            let pts = [(0.0, 3.0), (0.0, 22.0), (28.0, 22.0), (28.0, 4.5), (14.0, 4.5), (11.0, 0.0), (0.0, 0.0), (0.0, 3.0)];
+            for p in pts.windows(2) {
+                d.DrawLine(v2(x0 + p[0].0, y0 + p[0].1), v2(x0 + p[1].0, y0 + p[1].1), &kit.solid, 1.7, &kit.round);
+            }
+        }
+        let tw = self.pick_rect().x - f.x - 66.0 - 14.0;
+        self.text(gpu, kit, &tr("Pasta de instalação"), &kit.small_left, R { x: f.x + 66.0, y: y + 18.0, w: tw, h: 22.0 }, color(1.0, 1.0, 1.0, 0.55 * a));
+        let settled = ease_out((self.t - self.changed) / 0.35);
+        let slide = if self.refused.is_none() { (1.0 - settled) * 10.0 } else { 0.0 };
+        let shown = if self.refused.is_none() { settled } else { 1.0 };
+        self.text(gpu, kit, &self.dir.display().to_string(), &kit.path, R { x: f.x + 66.0 + slide, y: y + 40.0, w: tw, h: 26.0 }, color(1.0, 1.0, 1.0, 0.95 * a * shown));
+
+        // "Alterar…": o único destaque do cartão.
+        let k = self.hover[Self::hover_index(Hit::Pick)].value;
+        let mut p = self.pick_rect().grow(k * 2.0 - if self.press == Some(Hit::Pick) { 2.0 } else { 0.0 });
+        p.y += dy;
+        let rr = D2D1_ROUNDED_RECT { rect: p.d2d(), radiusX: p.h / 2.0, radiusY: p.h / 2.0 };
+        unsafe {
+            kit.solid.SetColor(&color(1.0, 1.0, 1.0, (0.16 + 0.10 * k) * a));
+            d.FillRoundedRectangle(&rr, &kit.solid);
+            kit.solid.SetColor(&color(1.0, 1.0, 1.0, 0.22 * a));
+            d.DrawRoundedRectangle(&rr, &kit.solid, 1.0, None);
+        }
+        self.text(gpu, kit, &tr("Alterar…"), &kit.button, p, color(1.0, 1.0, 1.0, 0.98 * a));
+
+        // Situação: espaço, mudança de pasta ou por que não serviu.
+        let (a, dy) = self.appear(3);
+        let line = R { x: 40.0, y: f.y + f.h + 12.0 + dy, w: CW - 80.0, h: 24.0 };
+        if let Some(p) = self.refused {
+            // Um "não" curto com a cabeça, que para logo.
+            let since = self.t - self.changed;
+            let shake = (since * 38.0).sin() * 6.0 * (1.0 - since / 0.4).clamp(0.0, 1.0);
+            let label = tr(p.label());
+            let w = self.width(gpu, &label, &kit.small) + 36.0;
+            let pill = R { x: CW / 2.0 - w / 2.0 + shake, y: line.y - 2.0, w, h: 28.0 };
+            unsafe {
+                kit.solid.SetColor(&color(0.16, 0.02, 0.05, 0.62 * a));
+                d.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pill.d2d(), radiusX: 14.0, radiusY: 14.0 }, &kit.solid);
+            }
+            self.text(gpu, kit, &label, &kit.small, pill, color(1.0, 0.84, 0.82, a));
+        } else if self.was.as_ref().is_some_and(|w| *w != self.dir) {
+            self.text(gpu, kit, &tr("O Vitral sai da pasta antiga e vem para esta."), &kit.small, line, color(1.0, 1.0, 1.0, 0.86 * a));
+        } else if let Some(free) = self.free {
+            let disk: String = self.dir.display().to_string().chars().take(2).collect();
+            let s = trf("Ocupa {} · {} livres em {}", &[&size_label(install::needed()), &size_label(free), &disk]);
+            self.text(gpu, kit, &s, &kit.small, line, color(1.0, 1.0, 1.0, 0.78 * a));
+        }
+        if !self.standard() {
+            self.draw_link(gpu, kit, Hit::Standard, self.standard_rect(), "Usar a pasta padrão", a);
         }
     }
 
@@ -823,6 +1080,8 @@ struct App {
     last: Instant,
     worker_busy: bool,
     close_after: bool,
+    /// A janela de escolher pasta está aberta.
+    picking: bool,
 }
 
 static mut APP: Option<*mut App> = None;
@@ -875,7 +1134,12 @@ impl App {
                 let _ = DestroyWindow(self.hwnd);
             },
             (Hit::Toggle(i), Page::Welcome) => self.ui.flip(i),
-            (Hit::Primary, Page::Welcome) | (Hit::Primary, Page::Failed(_)) => self.start_work(),
+            (Hit::Advanced, Page::Welcome) => self.ui.set_page(Page::Custom),
+            (Hit::Back, Page::Custom) => self.ui.set_page(Page::Welcome),
+            (Hit::Pick, Page::Custom) => self.pick(),
+            (Hit::Standard, Page::Custom) => self.ui.choose(&install::default_dir()),
+            (Hit::Primary, Page::Failed(Failure::Folder(_))) => self.ui.set_page(Page::Custom),
+            (Hit::Primary, Page::Welcome | Page::Custom | Page::Failed(_)) => self.start_work(),
             (Hit::Primary, Page::Done) => {
                 install::launch(&self.ui.dir);
                 unsafe {
@@ -889,8 +1153,27 @@ impl App {
         }
     }
 
+    /// Abre a janela do Windows de escolher pasta em outra thread (a nossa continua animando).
+    fn pick(&mut self) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let hwnd = self.hwnd.0 as isize;
+        let start = self.ui.dir.clone();
+        std::thread::spawn(move || unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let owner = HWND(hwnd as *mut _);
+            let picked = pick_folder(owner, &start);
+            let lp = Box::into_raw(Box::new(picked)) as isize;
+            if PostMessageW(Some(owner), WM_APP_PICKED, WPARAM(0), LPARAM(lp)).is_err() {
+                drop(Box::from_raw(lp as *mut Option<PathBuf>));
+            }
+        });
+    }
+
     fn start_work(&mut self) {
-        if self.worker_busy {
+        if self.worker_busy || self.picking {
             return;
         }
         self.worker_busy = true;
@@ -920,8 +1203,29 @@ impl App {
                 Ok(()) => 0,
                 Err(Failure::StillRunning) => 1,
                 Err(Failure::Write) => 2,
+                Err(Failure::Folder(p)) => 3 + p as usize,
             });
         });
+    }
+}
+
+fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        let _ = dlg.SetTitle(&HSTRING::from(tr("Escolha onde o Vitral fica guardado.").as_ref()));
+        // Começa na pasta de hoje, ou na de cima se ela ainda não existe.
+        if let Some(d) = start.ancestors().skip(1).find(|d| d.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(d.as_os_str()), None) {
+                let _ = dlg.SetFolder(&item);
+            }
+        }
+        dlg.Show(Some(owner)).ok()?;
+        let name = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(name.0 as *const _));
+        path
     }
 }
 
@@ -959,6 +1263,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDOWN => {
             let c = a.card_point(client());
+            a.ui.focus = None;
             a.ui.press = a.ui.hit_at(c);
             unsafe {
                 SetCapture(hwnd);
@@ -978,9 +1283,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_KEYDOWN => {
             let vk = wp.0 as u16;
-            if vk == VK_RETURN.0 && a.ui.page != Page::Working {
-                a.activate(Hit::Primary);
-            } else if vk == VK_ESCAPE.0 && a.ui.page != Page::Working {
+            if a.ui.page == Page::Working || a.picking {
+                return LRESULT(0);
+            }
+            // Segurar a tecla não repete a ação.
+            let held = lp.0 & (1 << 30) != 0;
+            if vk == VK_TAB.0 {
+                a.ui.focus_next(unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+            } else if vk == VK_RETURN.0 && !held {
+                let main = if a.ui.buttons().iter().any(|(h, _)| *h == Hit::Primary) { Hit::Primary } else { Hit::Secondary };
+                a.activate(a.ui.focus.unwrap_or(main));
+            } else if vk == VK_SPACE.0 && !held {
+                if let Some(h) = a.ui.focus {
+                    a.activate(h);
+                }
+            } else if vk == VK_ESCAPE.0 && a.ui.page == Page::Custom {
+                a.ui.set_page(Page::Welcome);
+            } else if vk == VK_ESCAPE.0 {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -996,8 +1315,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             a.ui.set_page(match wp.0 {
                 0 => Page::Done,
                 1 => Page::Failed(Failure::StillRunning),
+                n if n >= 3 => Page::Failed(Failure::Folder(Problem::ALL[(n - 3).min(3)])),
                 _ => Page::Failed(Failure::Write),
             });
+            LRESULT(0)
+        }
+        WM_APP_PICKED => {
+            let picked = unsafe { Box::from_raw(lp.0 as *mut Option<PathBuf>) };
+            a.picking = false;
+            if let Some(p) = *picked {
+                a.ui.choose(&p);
+            }
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -1126,6 +1454,7 @@ pub fn run(mode: Mode, dir: PathBuf, opts: Options) -> i32 {
             last: Instant::now(),
             worker_busy: false,
             close_after: false,
+            picking: false,
         });
         APP = Some(&mut *a as *mut App);
         a.frame();
@@ -1187,7 +1516,7 @@ pub fn photos(out: &std::path::Path, dir: PathBuf) -> windows_core::Result<()> {
     let rtv = rtv.unwrap();
     let target = Target { rtv: &rtv, bmp: &bmp, w, h };
     let opts = Options { autostart: true, desktop: false, wipe_settings: false };
-    let shots: [(&str, Mode, Page, Step, Option<(f32, f32)>); 7] = [
+    let shots: [(&str, Mode, Page, Step, Option<(f32, f32)>); 13] = [
         ("1-instalar", Mode::Install, Page::Welcome, Step::Closing, Some((CW / 2.0 + 60.0, 380.0))),
         ("2-atualizar", Mode::Update, Page::Welcome, Step::Closing, None),
         ("3-instalando", Mode::Install, Page::Working, Step::Copying, None),
@@ -1195,10 +1524,31 @@ pub fn photos(out: &std::path::Path, dir: PathBuf) -> windows_core::Result<()> {
         ("5-erro", Mode::Install, Page::Failed(Failure::StillRunning), Step::Closing, None),
         ("6-desinstalar", Mode::Uninstall, Page::Welcome, Step::Closing, None),
         ("7-removido", Mode::Uninstall, Page::Done, Step::Done, None),
+        ("8-avancada", Mode::Install, Page::Custom, Step::Closing, None),
+        ("9-outra-pasta", Mode::Install, Page::Custom, Step::Closing, Some((CW / 2.0 + 180.0, 240.0))),
+        ("10-recusada", Mode::Install, Page::Custom, Step::Closing, None),
+        ("11-mudar", Mode::Update, Page::Custom, Step::Closing, None),
+        ("12-outra-pasta-inicio", Mode::Install, Page::Welcome, Step::Closing, Some((CW / 2.0, 456.0))),
+        ("13-erro-pasta", Mode::Install, Page::Failed(Failure::Folder(Problem::Space)), Step::Closing, None),
     ];
     for (name, mode, page, step, cursor) in shots {
         let mut ui = Ui::new(mode, dir.clone(), opts);
+        ui.was = None;
         ui.set_page(page);
+        if page == Page::Custom {
+            (ui.free, ui.refused) = (Some(110 << 30), None);
+        }
+        let n: u32 = name.split('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        if matches!(n, 9 | 11 | 12) {
+            ui.dir = PathBuf::from("D:\\Programas e ferramentas\\Coisas do dia a dia\\Utilitários\\Vitral");
+        }
+        if n == 10 {
+            ui.refused = Some(Problem::Denied);
+            ui.focus = Some(Hit::Pick);
+        }
+        if n == 11 {
+            ui.was = Some(install::default_dir());
+        }
         ui.step = step;
         ui.cursor = cursor;
         for _ in 0..180 {

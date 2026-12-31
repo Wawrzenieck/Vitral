@@ -3946,6 +3946,7 @@ impl App {
 
     /// Liga ou desliga o item "Vitral" (pôr nos apps / no dock) do botão direito do Explorer.
     fn apply_explorer_apps(&mut self) {
+        crate::viewer::assoc::refresh();
         if self.settings.get_bool("menu_explorer_apps", true) {
             crate::ctxmenu::install_apps();
         } else {

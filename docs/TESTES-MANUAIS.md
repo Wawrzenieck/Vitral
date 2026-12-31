@@ -423,3 +423,10 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 5. **Comparar:** no explorador do Vitral, escolha duas fotos, botão direito › **Comparar no Vitral**.
 6. **Imprimir** (Ctrl+P) e **usar como papel de parede**: confira o resultado.
 7. **Fotos suas:** uma foto do celular (HEIC, se tiver), uma da câmera (RAW) e um PSD.
+
+## Instalador: escolher a pasta (31/12/2026)
+1. Abra o `Instalar Vitral.exe` e clique em **Configuração avançada**. Aparece a pasta de hoje.
+2. **Alterar…** › escolha uma pasta sua (por exemplo, no D:). O instalador cria uma pasta `Vitral` dentro dela e avisa que o Vitral sai da antiga.
+3. Escolha `C:\Windows`: ele recusa com um aviso, e a pasta boa continua escolhida.
+4. **Atualizar**: o Vitral abre da pasta nova, os atalhos e o início com o Windows continuam funcionando, e as configurações são as mesmas.
+5. Para voltar: abra o instalador de novo › Configuração avançada › **Usar a pasta padrão** › Atualizar.

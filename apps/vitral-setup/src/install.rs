@@ -1,6 +1,6 @@
 //! O que o instalador faz de verdade: tudo só para o usuário atual, sem administrador.
 //!
-//! - Programas em `%LOCALAPPDATA%\Programs\Vitral`.
+//! - Programas em `%LOCALAPPDATA%\Programs\Vitral`, ou na pasta escolhida em "Configuração avançada".
 //! - Atalho no menu Iniciar (e, se pedido, na área de trabalho).
 //! - "Abrir com o Windows" em `HKCU\...\Run` (o mesmo valor que o Vitral usa).
 //! - Entrada em "Aplicativos instalados" (`HKCU\...\Uninstall\Vitral`).
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -21,7 +22,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowW, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
 use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -36,8 +37,117 @@ pub const SETUP_NAME: &str = "vitral-setup.exe";
 
 /// Pasta padrão: `%LOCALAPPDATA%\Programs\Vitral`.
 pub fn default_dir() -> PathBuf {
+    // Nos testes, nunca a pasta de verdade: ali está o Vitral que a pessoa usa.
+    #[cfg(test)]
+    return tests::sandbox().join("padrao").join("Vitral");
+    #[cfg(not(test))]
+    real_default_dir()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn real_default_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Programs").join("Vitral")
+}
+
+/// Onde o Vitral está instalado hoje: a pasta anotada em "Aplicativos instalados" ou a padrão.
+pub fn installed_dir() -> Option<PathBuf> {
+    let noted = read_string(UNINSTALL, w!("InstallLocation")).map(PathBuf::from).filter(|d| d.is_absolute());
+    noted.into_iter().chain(Some(default_dir())).find(|d| installed(d))
+}
+
+/// A pasta do próprio programa, quando ele é o `vitral-setup.exe` guardado junto do Vitral
+/// (é assim que "Aplicativos instalados" chama a desinstalação).
+pub fn own_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf).filter(|d| installed(d))
+}
+
+/// Escolheram "D:\Programas": o Vitral vai para "D:\Programas\Vitral", nunca solto no meio
+/// de outros arquivos.
+pub fn own_folder(picked: &Path) -> PathBuf {
+    let named = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Vitral"));
+    if named || installed(picked) { picked.to_path_buf() } else { picked.join("Vitral") }
+}
+
+/// Por que uma pasta não serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// Não dá para gravar ali sem administrador.
+    Denied,
+    /// Rede, pen drive ou CD: some do computador, e o Vitral abre com o Windows.
+    Drive,
+    Space,
+    /// A pasta das configurações (`%APPDATA%\Vitral`).
+    Settings,
+}
+
+impl Problem {
+    pub const ALL: [Problem; 4] = [Problem::Denied, Problem::Drive, Problem::Space, Problem::Settings];
+    pub fn label(self) -> &'static str {
+        match self {
+            Problem::Denied => "Essa pasta pede administrador. Escolha outra.",
+            Problem::Drive => "Escolha uma pasta em um disco deste computador.",
+            Problem::Space => "Falta espaço nesse disco. Escolha outro.",
+            Problem::Settings => "Essa pasta guarda as configurações do Vitral. Escolha outra.",
+        }
+    }
+}
+
+/// Espaço que a instalação ocupa (os dois programas e o próprio instalador).
+pub fn needed() -> u64 {
+    let me = std::env::current_exe().ok().and_then(|p| p.metadata().ok()).map_or(0, |m| m.len());
+    (VITRAL.len() + GUARD.len()) as u64 + me
+}
+
+/// A pasta serve? Devolve o espaço livre no disco dela. Não deixa nada gravado.
+pub fn check_dir(dir: &Path) -> Result<u64, Problem> {
+    use std::path::{Component, Prefix};
+    let root = match dir.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(l) => format!("{}:\\", l as char),
+            _ => return Err(Problem::Drive),
+        },
+        _ => return Err(Problem::Drive),
+    };
+    // 3 = disco fixo (interno, ou externo que o Windows trata como um).
+    if unsafe { GetDriveTypeW(&HSTRING::from(&root)) } != 3 {
+        return Err(Problem::Drive);
+    }
+    // Na raiz do disco, ou tão fundo que o Windows não abre o programa.
+    if dir.parent().is_none() || dir.as_os_str().len() > 200 {
+        return Err(Problem::Denied);
+    }
+    if let Some(cfg) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Vitral")) {
+        if dir.ancestors().any(|a| same_dir(a, &cfg)) {
+            return Err(Problem::Settings);
+        }
+    }
+    if !writable(dir) {
+        return Err(Problem::Denied);
+    }
+    let mut free = 0u64;
+    if unsafe { GetDiskFreeSpaceExW(&HSTRING::from(&root), Some(&mut free), None, None) }.is_err() {
+        return Err(Problem::Drive);
+    }
+    // Folga para os arquivos temporários da troca.
+    if free < needed() * 2 { Err(Problem::Space) } else { Ok(free) }
+}
+
+/// Dá para gravar? Testa de verdade: as permissões do Windows têm exceções demais para adivinhar.
+fn writable(dir: &Path) -> bool {
+    let name = format!("vitral-teste-{}.tmp", std::process::id());
+    if dir.is_dir() {
+        let probe = dir.join(name);
+        let ok = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+        return ok && std::fs::remove_file(&probe).is_ok();
+    }
+    // Ainda não existe: tenta criar uma pasta no lugar mais fundo que já existe.
+    let Some(base) = dir.ancestors().find(|a| a.exists()) else { return false };
+    if !base.is_dir() {
+        return false;
+    }
+    let probe = base.join(name);
+    std::fs::create_dir(&probe).is_ok() && std::fs::remove_dir(&probe).is_ok()
 }
 
 /// Já existe um Vitral nessa pasta?
@@ -93,6 +203,7 @@ impl Step {
 pub enum Failure {
     StillRunning,
     Write,
+    Folder(Problem),
 }
 
 impl Failure {
@@ -100,6 +211,7 @@ impl Failure {
         match self {
             Failure::StillRunning => "Não deu para fechar o Vitral aberto. Feche-o e tente de novo.",
             Failure::Write => "Não deu para gravar os arquivos. Feche o Vitral e tente de novo.",
+            Failure::Folder(p) => p.label(),
         }
     }
 }
@@ -164,6 +276,10 @@ unsafe extern "system" fn collect_island(hwnd: HWND, lp: LPARAM) -> BOOL {
 /// recebe WM_CLOSE, o Vitral sai e o vigia devolve a barra do Windows.
 /// Só força o fechamento de programas dentro de `dir` (os que vamos trocar).
 pub fn close_running(dir: &Path) -> bool {
+    // Um teste não fecha programa nenhum.
+    if cfg!(test) {
+        return true;
+    }
     let mut windows: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(collect_island), LPARAM(&mut windows as *mut _ as isize));
@@ -258,7 +374,11 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn known_folder(id: &windows_core::GUID) -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(tests::sandbox().join(if *id == FOLDERID_Desktop { "mesa" } else { "iniciar" }));
+    #[cfg(not(test))]
     unsafe {
+        use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let s = p.to_string().ok();
         windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
@@ -311,10 +431,14 @@ fn open_key(path: PCWSTR) -> Option<HKEY> {
 }
 
 fn read_run() -> Option<String> {
+    read_string(RUN, w!("Vitral"))
+}
+
+fn read_string(key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN, w!("Vitral"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size))
+        RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size))
     };
     if r.is_err() {
         return None;
@@ -326,6 +450,11 @@ fn read_run() -> Option<String> {
 /// "Abrir com o Windows" já está ligado (por qualquer cópia do Vitral)?
 pub fn autostart_on() -> bool {
     read_run().is_some()
+}
+
+/// Já existe o atalho da área de trabalho para o Vitral desta pasta?
+pub fn desktop_on(dir: &Path) -> bool {
+    desktop_link().is_some_and(|l| l.exists() && link_points_into(&l, dir))
 }
 
 fn set_autostart(exe: &Path, on: bool) {
@@ -371,13 +500,52 @@ fn register_uninstall(dir: &Path) {
 
 // ---------- instalar e desinstalar ----------
 
-/// Instala (ou atualiza). `step` é chamado a cada etapa.
+/// Instala, atualiza ou muda de pasta. `step` é chamado a cada etapa.
 pub fn install(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Result<(), Failure> {
+    check_dir(dir).map_err(|p| {
+        log::error!("a pasta {} não serve: {p:?}", dir.display());
+        Failure::Folder(p)
+    })?;
+    // Mudou de pasta: o Vitral antigo só sai depois que o novo estiver inteiro.
+    let old = installed_dir().filter(|o| !same_dir(o, dir));
+    let fresh = !installed(dir);
     step(Step::Closing);
-    if !close_running(dir) {
+    if !close_running(dir) || old.as_ref().is_some_and(|o| !close_running(o)) {
         return Err(Failure::StillRunning);
     }
     step(Step::Copying);
+    if let Err(f) = copy_programs(dir) {
+        if fresh {
+            remove_programs(dir);
+        }
+        return Err(f);
+    }
+    step(Step::Shortcuts);
+    let exe = dir.join("vitral.exe");
+    if let Some(l) = start_menu_link() {
+        make_link(&l, &exe, dir);
+    }
+    if let Some(l) = desktop_link() {
+        let ours = |d: &Path| l.exists() && link_points_into(&l, d);
+        if opts.desktop {
+            make_link(&l, &exe, dir);
+        } else if ours(dir) || old.as_deref().is_some_and(ours) {
+            let _ = std::fs::remove_file(&l);
+        }
+    }
+    step(Step::Registering);
+    set_autostart(&exe, opts.autostart);
+    register_uninstall(dir);
+    if let Some(o) = old {
+        log::info!("saindo da pasta antiga: {}", o.display());
+        remove_programs(&o);
+    }
+    log::info!("instalado em {} (versão {VERSION})", dir.display());
+    step(Step::Done);
+    Ok(())
+}
+
+fn copy_programs(dir: &Path) -> Result<(), Failure> {
     std::fs::create_dir_all(dir).map_err(|e| {
         log::error!("criando {}: {e}", dir.display());
         Failure::Write
@@ -393,24 +561,27 @@ pub fn install(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Result<
             Failure::Write
         })?;
     }
-    step(Step::Shortcuts);
-    let exe = dir.join("vitral.exe");
-    if let Some(l) = start_menu_link() {
-        make_link(&l, &exe, dir);
-    }
-    if let Some(l) = desktop_link() {
-        if opts.desktop {
-            make_link(&l, &exe, dir);
-        } else if l.exists() && link_points_into(&l, dir) {
-            let _ = std::fs::remove_file(&l);
+    Ok(())
+}
+
+/// Apaga só os nossos três arquivos, e a pasta se ela ficou vazia (nunca o que não é nosso).
+fn remove_programs(dir: &Path) {
+    #[cfg(test)]
+    assert!(dir.starts_with(tests::sandbox()), "um teste ia apagar {}", dir.display());
+    let me = std::env::current_exe().unwrap_or_default();
+    for name in ["vitral.exe", "vitral-guard.exe", SETUP_NAME] {
+        let p = dir.join(name);
+        // Um programa aberto não se apaga; insistir só faria esperar.
+        if same_file(&p, &me) {
+            continue;
+        }
+        let mut tries = 0;
+        while p.exists() && std::fs::remove_file(&p).is_err() && tries < 20 {
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
-    step(Step::Registering);
-    set_autostart(&exe, opts.autostart);
-    register_uninstall(dir);
-    log::info!("instalado em {} (versão {VERSION})", dir.display());
-    step(Step::Done);
-    Ok(())
+    let _ = std::fs::remove_dir(dir);
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -494,16 +665,7 @@ pub fn uninstall(dir: &Path, opts: Options, step: &mut dyn FnMut(Step)) -> Resul
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, w!("Software\\RegisteredApplications"), w!("Vitral"));
         forget_open_with();
     }
-    for name in ["vitral.exe", "vitral-guard.exe", SETUP_NAME] {
-        let p = dir.join(name);
-        let mut tries = 0;
-        while p.exists() && std::fs::remove_file(&p).is_err() && tries < 20 {
-            tries += 1;
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-    // Só apaga a pasta se ficou vazia (nunca apaga arquivos que não são nossos).
-    let _ = std::fs::remove_dir(dir);
+    remove_programs(dir);
     if opts.wipe_settings {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let cfg = PathBuf::from(appdata).join("Vitral");
@@ -547,4 +709,95 @@ pub fn delete_self_later() {
         .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", me.display()))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+    use windows::Win32::System::Registry::RegOverridePredefKey;
+
+    /// Tudo o que os testes gravam ou apagam fica aqui dentro.
+    pub fn sandbox() -> &'static Path {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(|| std::env::temp_dir().join(format!("vitral setup ção {}", std::process::id())))
+    }
+
+    #[test]
+    fn picked_folder_gets_its_own_vitral_folder() {
+        assert_eq!(own_folder(Path::new("D:\\Programas")), Path::new("D:\\Programas\\Vitral"));
+        assert_eq!(own_folder(Path::new("D:\\")), Path::new("D:\\Vitral"));
+        assert_eq!(own_folder(Path::new("D:\\vitral")), Path::new("D:\\vitral"));
+    }
+
+    #[test]
+    fn refuses_folders_that_would_break_later() {
+        assert_eq!(check_dir(Path::new("\\\\servidor\\pasta\\Vitral")), Err(Problem::Drive));
+        assert_eq!(check_dir(Path::new("Vitral")), Err(Problem::Drive));
+        assert_eq!(check_dir(Path::new("C:\\")), Err(Problem::Denied));
+        let cfg = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("Vitral");
+        assert_eq!(check_dir(&cfg), Err(Problem::Settings));
+        assert_eq!(check_dir(&cfg.join("Vitral")), Err(Problem::Settings));
+        let ok = std::env::temp_dir().join(format!("vitral-check-{}", std::process::id())).join("a").join("Vitral");
+        assert!(check_dir(&ok).is_ok());
+        assert!(!ok.exists() && !ok.parent().unwrap().exists(), "a conferência não deixa nada gravado");
+    }
+
+    /// Instala numa pasta escolhida, muda para outra e desinstala. Registro, atalhos e pastas são
+    /// de teste: nada do usuário é tocado.
+    #[test]
+    fn installs_moves_and_uninstalls_from_a_chosen_folder() {
+        let base = sandbox().to_path_buf();
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["mesa", "iniciar"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let spot = format!("Software\\VitralTesteSetup-{}", std::process::id());
+        let mut k = HKEY::default();
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(&spot), None, None, REG_OPTION_NON_VOLATILE, KEY_WRITE | KEY_READ, None, &mut k, None).ok().unwrap();
+            RegOverridePredefKey(HKEY_CURRENT_USER, Some(k)).ok().unwrap();
+        }
+        let r = std::panic::catch_unwind(|| {
+            let (a, b) = (base.join("um").join("Vitral"), base.join("dois").join("Vitral"));
+            let link = |n: &str, d: &Path| link_points_into(&base.join(n).join("Vitral.lnk"), d);
+            let opts = Options { autostart: true, desktop: true, wipe_settings: false };
+            let noted = || read_string(UNINSTALL, w!("InstallLocation")).map(PathBuf::from);
+            let mut none = |_: Step| {};
+
+            install(&a, opts, &mut none).unwrap();
+            assert!(installed(&a) && a.join("vitral-guard.exe").exists() && a.join(SETUP_NAME).exists());
+            assert_eq!(noted(), Some(a.clone()));
+            assert_eq!(installed_dir(), Some(a.clone()));
+            assert!(read_run().unwrap().contains(&a.display().to_string()));
+            assert!(link("iniciar", &a) && link("mesa", &a) && desktop_on(&a));
+
+            // Um arquivo da pessoa na pasta antiga: a mudança não pode levar embora.
+            std::fs::write(a.join("minhas notas.txt"), "oi").unwrap();
+            install(&b, opts, &mut none).unwrap();
+            assert!(installed(&b) && !installed(&a) && !a.join(SETUP_NAME).exists());
+            assert!(a.join("minhas notas.txt").exists());
+            assert_eq!(installed_dir(), Some(b.clone()));
+            assert!(read_run().unwrap().contains(&b.display().to_string()));
+            assert!(link("iniciar", &b) && link("mesa", &b));
+
+            // Uma pasta que não serve não mexe no que já estava instalado.
+            assert_eq!(install(Path::new("C:\\"), opts, &mut none), Err(Failure::Folder(Problem::Denied)));
+            assert!(installed(&b));
+
+            uninstall(&b, opts, &mut none).unwrap();
+            assert!(!b.exists() && noted().is_none() && read_run().is_none());
+            assert!(!base.join("iniciar").join("Vitral.lnk").exists() && !base.join("mesa").join("Vitral.lnk").exists());
+        });
+        unsafe {
+            RegOverridePredefKey(HKEY_CURRENT_USER, None).ok().unwrap();
+            let _ = RegCloseKey(k);
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&spot));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        if let Err(e) = r {
+            std::panic::resume_unwind(e);
+        }
+    }
 }
