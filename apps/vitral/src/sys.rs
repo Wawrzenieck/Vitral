@@ -68,6 +68,18 @@ pub fn monitor_scale(h: HMONITOR) -> f32 {
     x.max(48) as f32 / 96.0
 }
 
+/// `v` entre `lo` e `hi`. Quando o espaço não chega (`hi` menor que `lo`), fica em `lo`; o `clamp`
+/// da linguagem derruba o programa nesse caso (monitor estreito com escala alta, por exemplo).
+pub fn limit<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
+    if v < lo || hi < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
 pub fn monitor_info(h: HMONITOR) -> MONITORINFO {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {

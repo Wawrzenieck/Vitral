@@ -148,8 +148,8 @@ pub fn show(owner: HWND, source: HWND, action: usize, text: &str) {
         let scale = crate::sys::monitor_scale(mon);
         let px = |v: f32| (v * scale).round() as i32;
         let (w, h) = (px(520.0), px(360.0));
-        let x = (p.x - w / 2).clamp(work.left + px(8.0), work.right - w - px(8.0));
-        let y = (p.y + px(16.0)).clamp(work.top + px(8.0), work.bottom - h - px(8.0));
+        let x = crate::sys::limit(p.x - w / 2, work.left + px(8.0), work.right - w - px(8.0));
+        let y = crate::sys::limit(p.y + px(16.0), work.top + px(8.0), work.bottom - h - px(8.0));
         let title = HSTRING::from(format!("{} — Vitral", tr(ACTIONS[action.min(ACTIONS.len() - 1)].0)));
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

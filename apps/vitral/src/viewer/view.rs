@@ -559,9 +559,11 @@ impl Viewer {
         let width = |v: &[Option<(Hit, &str, bool, bool)>]| v.iter().map(|b| match b { None => sep, Some((Hit::ZoomText, ..)) => zw + gap, _ => bw + gap }).sum::<f32>() - gap + 12.0 * s;
         // Janela estreita: saem os menos usados (continuam no menu).
         let room = l.canvas.right - l.canvas.left - 16.0 * s;
-        for drop in [Hit::Slides, Hit::Compare, Hit::Mirror, Hit::TurnLeft, Hit::Trash, Hit::ZoomIn, Hit::ZoomOut] {
+        for drop in [Hit::Slides, Hit::Compare, Hit::Mirror, Hit::TurnLeft, Hit::Trash, Hit::ZoomIn, Hit::ZoomOut, Hit::TurnRight, Hit::ZoomText] {
             if width(&v) > room && !comparing {
                 v.retain(|b| b.is_none_or(|b| b.0 != drop));
+                // Um grupo que ficou vazio leva o seu separador junto.
+                v.dedup_by(|b, a| a.is_none() && b.is_none());
             }
         }
         let w = width(&v);
@@ -1131,7 +1133,8 @@ impl Viewer {
         // Escurece o que vai sair.
         c.color(0.0, 0.0, 0.0, 0.56);
         let a = canvas;
-        let inner = D2D_RECT_F { left: r.left.clamp(a.left, a.right), top: r.top.clamp(a.top, a.bottom), right: r.right.clamp(a.left, a.right), bottom: r.bottom.clamp(a.top, a.bottom) };
+        let (x, y) = (|v: f32| crate::sys::limit(v, a.left, a.right), |v: f32| crate::sys::limit(v, a.top, a.bottom));
+        let inner = D2D_RECT_F { left: x(r.left), top: y(r.top), right: x(r.right), bottom: y(r.bottom) };
         unsafe {
             for b in [
                 D2D_RECT_F { bottom: inner.top, ..a },

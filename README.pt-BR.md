@@ -18,7 +18,7 @@ Dock, barra superior e ilha dinâmica num só app leve e nativo, para Windows 10
 </div>
 
 > [!NOTE]
-> **Versão atual: 0.12.1.** O Vitral é atualizado constantemente, com novidades e melhorias.
+> **Versão atual: 0.12.2.** O Vitral é atualizado constantemente, com novidades e melhorias.
 
 ## Veja em movimento
 

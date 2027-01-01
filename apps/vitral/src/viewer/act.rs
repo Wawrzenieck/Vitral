@@ -629,7 +629,7 @@ impl Viewer {
         let (c, v, z) = (self.canvas_of(0), self.view_of(0), self.zoom);
         let one = |at: f32, from: f32, len: f32, room: f32| {
             let half = room / 2.0 / z;
-            if len <= half * 2.0 { from + len / 2.0 } else { at.clamp(from + half, from + len - half) }
+            if len <= half * 2.0 { from + len / 2.0 } else { crate::sys::limit(at, from + half, from + len - half) }
         };
         self.center = (one(self.center.0, v.x, v.w, c.right - c.left), one(self.center.1, v.y, v.h, c.bottom - c.top));
     }
@@ -1787,8 +1787,8 @@ impl Viewer {
                 let mut want = drag_crop(start, edge, q.0 - from.0, q.1 - from.1, ratio);
                 let a = self.edit.angle;
                 if a == 0.0 && edge == (0, 0) {
-                    want.x = want.x.clamp(0.0, fw - want.w);
-                    want.y = want.y.clamp(0.0, fh - want.h);
+                    want.x = crate::sys::limit(want.x, 0.0, fw - want.w);
+                    want.y = crate::sys::limit(want.y, 0.0, fh - want.h);
                 } else if a == 0.0 && ratio <= 0.0 {
                     let (r, b) = ((want.x + want.w).min(fw), (want.y + want.h).min(fh));
                     (want.x, want.y) = (want.x.max(0.0), want.y.max(0.0));

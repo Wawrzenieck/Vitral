@@ -689,3 +689,8 @@ O `vitral.exe` passou de 5,8 para 6,6 MB no disco.
 Dock e ilha paradas, 0.12.0 e 0.12.1 abertas ao mesmo tempo (duas de cada), memória reservada, em três rodadas: 59,0 a 60,5 MB contra 58,9 a 61,9 MB.
 Memória privada em uso igual nas duas; CPU parada igual (0,00% nas duas rodadas com a tela parada). Sem diferença que passe da variação entre rodadas.
 Testes: 352 passaram. **Falta testar:** o Win+D com as teclas de verdade e no Windows 11.
+
+## 2027-01-01 — 0.12.2: visualizador em monitor estreito
+
+Visualizador com a mesma foto e o painel Luz e cor, 0.12.1 e 0.12.2 intercaladas, 10 amostras de cada, memória reservada: média de 70,5 MB nas duas (69,4 a 71,5 contra 69,1 a 71,6). CPU parada 0,00% nas duas.
+Testes: 354 passaram. Janela aberta nos três monitores com a escala fingida em 200%, 300% e 500%, sem fechar. **Falta testar:** um monitor com a escala do Windows em 200% de verdade e o Windows 11.

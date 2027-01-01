@@ -438,3 +438,8 @@ Antes: seus ícones estão escondidos pelo Windows hoje (botão direito na área
 4. **Assistente:** Configurações › Atalhos mostra o atalho que está valendo (Ctrl+Alt+Espaço). Aperte: o assistente abre.
 5. **Ilha:** Configurações › Ilha dinâmica › **Encolher com música** › Depois de 5 s. Toque uma música: em 5 segundos ela vira uma linha. Troque de música: ela volta por 5 segundos. Pare o mouse na linha: ela abre.
 6. Com ela encolhida, mude o volume: o aviso aparece e depois ela volta a ser linha.
+
+## Visualizador em monitor estreito (01/01/2027)
+1. Num monitor em pé, com a escala do Windows em 200% ou mais, abra uma foto: a janela aparece inteira na tela.
+2. Encolha a janela ao mínimo e abra **Editar**: a barra de baixo não cobre o botão **Fechar**.
+3. Aumente a foto e arraste até os cantos; depois, em **Cortar**, arraste o corte inteiro até as bordas: nada fecha sozinho.

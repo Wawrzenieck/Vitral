@@ -583,6 +583,13 @@ pub fn run(opts: crate::options::Options) -> i32 {
     code
 }
 
+/// Largura (ou altura) ao abrir: a pedida, nem menor que o mínimo nem maior que o monitor. Num monitor
+/// onde nem o mínimo cabe, quem manda é o monitor.
+fn first_size(want: f32, min: f32, room: f32, s: f32) -> f32 {
+    let most = (room - 16.0 * s).max(1.0);
+    crate::sys::limit(want, (min * s).min(most), most)
+}
+
 fn open(settings: Settings, files: Vec<PathBuf>, opts: &crate::options::Options) -> windows_core::Result<()> {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -613,8 +620,8 @@ fn open(settings: Settings, files: Vec<PathBuf>, opts: &crate::options::Options)
     let s = crate::sys::monitor_scale(hmon);
     let num = |k: &str| settings.get(k).and_then(|v| v.parse::<f32>().ok());
     let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
-    let w = (num("largura").map_or(aw * 0.62, |v| v * s)).clamp((MIN_W * s).min(aw), aw - 16.0 * s) as i32;
-    let h = (num("altura").map_or(ah * 0.80, |v| v * s)).clamp((MIN_H * s).min(ah), ah - 16.0 * s) as i32;
+    let w = first_size(num("largura").map_or(aw * 0.62, |v| v * s), MIN_W, aw, s) as i32;
+    let h = first_size(num("altura").map_or(ah * 0.80, |v| v * s), MIN_H, ah, s) as i32;
     let (left, top) = (area.left + (aw as i32 - w) / 2, area.top + (ah as i32 - h) / 2);
     let rect = RECT { left, top, right: left + w, bottom: top + h };
     let gpu = new_gpu(hmon)?;
@@ -850,8 +857,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_GETMINMAXINFO => {
                 let m = &mut *(lp.0 as *mut MINMAXINFO);
-                let s = crate::sys::monitor_scale(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-                m.ptMinTrackSize = POINT { x: (MIN_W * s) as i32, y: (MIN_H * s) as i32 };
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let (s, a) = (crate::sys::monitor_scale(mon), crate::sys::monitor_info(mon).rcWork);
+                let least = |min: f32, room: i32| first_size(0.0, min, room as f32, s) as i32;
+                m.ptMinTrackSize = POINT { x: least(MIN_W, a.right - a.left), y: least(MIN_H, a.bottom - a.top) };
                 return LRESULT(0);
             }
             // Movendo ou esticando: o Windows roda o próprio laço, e nós seguimos animando.
@@ -890,5 +899,35 @@ fn after_soon(hwnd: HWND) {
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abre_em_qualquer_monitor() {
+        // Em pé (1080 de largura) a 200%: o mínimo (1120) não cabe, e a janela fica na tela.
+        assert_eq!(first_size(1080.0 * 0.62, MIN_W, 1080.0, 2.0), 1048.0);
+        for room in [480.0, 720.0, 768.0, 1080.0, 1440.0, 2560.0, 3840.0f32] {
+            for s in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 5.0f32] {
+                for want in [0.0, room * 0.62, room * 3.0] {
+                    for min in [MIN_W, MIN_H] {
+                        let v = first_size(want, min, room, s);
+                        assert!(v >= 1.0 && v <= room, "{room} a {s}: {v}");
+                        assert!(min * s > room - 16.0 * s || v >= min * s);
+                    }
+                }
+            }
+        }
+        // Com espaço de sobra, nada muda.
+        assert_eq!(first_size(900.0, MIN_W, 1920.0, 1.0), 900.0);
+    }
+
+    #[test]
+    fn limite_sem_espaco_fica_no_comeco() {
+        use crate::sys::limit;
+        assert_eq!((limit(5, 0, 10), limit(-3, 0, 10), limit(30, 0, 10), limit(5, 8, 2)), (5, 0, 10, 8));
     }
 }
